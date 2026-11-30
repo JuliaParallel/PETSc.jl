@@ -217,6 +217,79 @@ function post_initialize(petsclib)
     _reset_stale_register_flags(petsclib)
     register_finalize_at_exit(petsclib)
     apply_blas_num_threads(petsclib)
+    setup_device_keeping_signal_handlers(petsclib)
+    return nothing
+end
+
+# Workaround for PETSc's check for GPU-aware MPI, which PETSc runs while setting up
+# a CUDA or HIP device: it installs a temporary SIGSEGV handler, and on removing it
+# (`PetscPopSignalHandler`) resets the signals below to their default instead of
+# restoring the previous handlers. Julia catches its own GC-safepoint faults with its
+# SIGSEGV handler, so without it the process crashes at the next such fault, which
+# shows up at exit. When a GPU extension is loaded, the device is therefore set up
+# during `initialize`, and Julia's handlers are put back right after.
+# TODO: drop once PETSc restores the previous handlers.
+
+# SIGHUP, SIGQUIT, SIGILL, SIGBUS, SIGFPE, SIGSEGV and SIGPIPE, the signals
+# `PetscPopSignalHandler` resets, numbered as on Linux. PETSc has CUDA and HIP builds
+# only for Linux.
+const PETSC_RESET_SIGNALS = Sys.islinux() ? Cint[1, 3, 4, 7, 8, 11, 13] : Cint[]
+
+"""
+    signal_handlers()
+
+The current `sigaction` of each signal in `PETSC_RESET_SIGNALS`, as `signal => bytes`.
+"""
+function signal_handlers()
+    return map(PETSC_RESET_SIGNALS) do sig
+        act = zeros(UInt8, 256)  # larger than `struct sigaction` on any Linux
+        ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{UInt8}), sig, C_NULL, act) == 0 ||
+            Base.systemerror("sigaction")
+        sig => act
+    end
+end
+
+"""
+    restore_signal_handlers(saved)
+
+Install the handlers that [`signal_handlers`](@ref) returned.
+"""
+function restore_signal_handlers(saved)
+    for (sig, act) in saved
+        ccall(:sigaction, Cint, (Cint, Ptr{UInt8}, Ptr{Cvoid}), sig, act, C_NULL) == 0 ||
+            Base.systemerror("sigaction")
+    end
+    return nothing
+end
+
+"""
+    gpu_aware_mpi(petsclib) -> Bool
+
+PETSc's `use_gpu_aware_mpi` after `PetscInitialize`: on unless `-use_gpu_aware_mpi 0`.
+"""
+function gpu_aware_mpi(petsclib)
+    handle, _ = ensure_library_handle(petsclib)
+    return unsafe_load(Ptr{Cint}(Libdl.dlsym(library_ptr(handle), :use_gpu_aware_mpi))) != 0
+end
+
+"""
+    setup_device_keeping_signal_handlers(petsclib)
+
+Set up the CUDA or HIP device of `petsclib` now, if a GPU extension is loaded and PETSc
+will check for GPU-aware MPI while doing so, and keep Julia's signal handlers, which that
+check resets. Without a GPU extension the device stays lazy, so a CUDA or HIP build used
+only on the CPU never runs the check.
+"""
+function setup_device_keeping_signal_handlers(petsclib)
+    type = has_symbol(petsclib, :VecCreateSeqCUDA) ? LibPETSc.PETSC_DEVICE_CUDA :
+           has_symbol(petsclib, :VecCreateSeqHIP) ? LibPETSc.PETSC_DEVICE_HIP : nothing
+    (type === nothing || isempty(device_option_hooks) || !gpu_aware_mpi(petsclib)) && return nothing
+    saved = signal_handlers()
+    try
+        LibPETSc.PetscDeviceInitialize(petsclib, type)
+    finally
+        restore_signal_handlers(saved)
+    end
     return nothing
 end
 

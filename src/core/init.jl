@@ -230,10 +230,10 @@ end
 # during `initialize`, and Julia's handlers are put back right after.
 # TODO: drop once PETSc restores the previous handlers.
 
-# SIGHUP, SIGQUIT, SIGILL, SIGBUS, SIGFPE, SIGSEGV and SIGPIPE, the signals
-# `PetscPopSignalHandler` resets, numbered as on Linux. PETSc has CUDA and HIP builds
-# only for Linux.
-const PETSC_RESET_SIGNALS = Sys.islinux() ? Cint[1, 3, 4, 7, 8, 11, 13] : Cint[]
+# SIGHUP, SIGQUIT, SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGSEGV, SIGPIPE, SIGTERM, SIGURG
+# and SIGSYS, the signals `PetscPopSignalHandler` resets, numbered as on Linux. PETSc
+# has CUDA and HIP builds only for Linux.
+const PETSC_RESET_SIGNALS = Sys.islinux() ? Cint[1, 3, 4, 5, 7, 8, 11, 13, 15, 23, 31] : Cint[]
 
 """
     signal_handlers()

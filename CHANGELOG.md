@@ -11,7 +11,7 @@
 
 ### Fixed
 
-- With a CUDA or HIP build, GPU-aware MPI, and CUDA.jl or AMDGPU.jl loaded, Julia no longer crashes with a segmentation fault at exit. PETSc's check for GPU-aware MPI, which runs when it sets up the device, reset Julia's signal handlers to the defaults. `initialize` now sets up the device itself and puts the handlers back, so PETSc's "your MPI is not GPU-aware" error comes at `initialize`. Without a GPU package loaded, or with `-use_gpu_aware_mpi 0`, the device is set up when first needed, as before.
+- With a CUDA or HIP build, GPU-aware MPI, and CUDA.jl or AMDGPU.jl loaded, Julia no longer crashes with a segmentation fault at exit. PETSc's check for GPU-aware MPI, which runs when it sets up the device, reset Julia's signal handlers to the defaults. `initialize` now sets up the device itself and puts the handlers back, so PETSc's "your MPI is not GPU-aware" error comes at `initialize`. With `-use_gpu_aware_mpi 0` the check doesn't run, and the device is set up when first needed, as before. Without a GPU package loaded the device is also set up when first needed, so device Vecs used from host code (`-vec_type cuda` or `hip`) can still crash at exit: pass `-use_gpu_aware_mpi 0` there.
 - `any(f, v)` and `all(f, v)` on a PetscVec or PetscMat take a callable object that is not a `Function`, and reduce over the entries each rank owns, as they do for a `Function`.
 - `array_type` for a `PetscMemType` that no loaded GPU package handles throws an `ArgumentError` naming the package to load, instead of an `ErrorException`.
 - `show` on a `PetscOptions` writes the options to the `io` it is given, one per line and sorted. It printed PETSc's table to C's stdout instead, so `sprint(show, opts)` and a redirected `show` lost them.

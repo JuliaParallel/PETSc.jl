@@ -285,3 +285,46 @@ using PETSc
     end
 end
 
+
+@testset "signal handlers" begin
+    # What the kernel keeps of a `struct sigaction` on Linux: the handler, the 64-bit
+    # signal mask and the flags. glibc fills the rest of the 128-byte mask and
+    # `sa_restorer` with whatever its stack holds. glibc also adds SA_RESTORER to the
+    # flags on every `sigaction` call, so a signal never touched since exec differs
+    # from the same signal written back only in that flag.
+    SA_RESTORER = 0x04000000
+    flags(act) = reinterpret(UInt32, act[137:140])[1] & ~SA_RESTORER
+    kept(handlers) = [(sig, act[1:16], flags(act)) for (sig, act) in handlers]
+
+    # signal_handlers and restore_signal_handlers round-trip. SIGHUP is set to
+    # SIG_IGN in between, which is harmless while the test runs.
+    saved = PETSc.signal_handlers()
+    @test length(saved) == length(PETSc.PETSC_RESET_SIGNALS)
+    if Sys.islinux()
+        ccall(:signal, Ptr{Cvoid}, (Cint, Ptr{Cvoid}), 1, Ptr{Cvoid}(1))  # SIGHUP, SIG_IGN
+        @test kept(PETSc.signal_handlers()) != kept(saved)
+        PETSc.restore_signal_handlers(saved)
+        @test kept(PETSc.signal_handlers()) == kept(saved)
+    end
+
+    # initialize keeps the handlers, also when it sets up a CUDA or HIP device. The
+    # hook stands in for a loaded GPU extension, which makes initialize set it up.
+    hook = _ -> Pair{String, String}[]
+    push!(PETSc.device_option_hooks, hook)
+    try
+        for petsclib in PETSc.petsclibs
+            PETSc.initialize(petsclib)
+            @test PETSc.gpu_aware_mpi(petsclib) isa Bool
+            # Set up the device as the first GPU object would
+            for (fn, type) in ((:VecCreateSeqCUDA, PETSc.LibPETSc.PETSC_DEVICE_CUDA),
+                               (:VecCreateSeqHIP, PETSc.LibPETSc.PETSC_DEVICE_HIP))
+                PETSc.has_symbol(petsclib, fn) && PETSc.LibPETSc.PetscDeviceInitialize(petsclib, type)
+            end
+            @test kept(PETSc.signal_handlers()) == kept(saved)
+            PETSc.finalize(petsclib)
+            @test kept(PETSc.signal_handlers()) == kept(saved)
+        end
+    finally
+        filter!(!=(hook), PETSc.device_option_hooks)
+    end
+end

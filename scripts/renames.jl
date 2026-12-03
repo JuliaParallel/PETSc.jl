@@ -194,6 +194,12 @@ const INTERNAL = Set{Symbol}([
     :apply_blas_num_threads,
     :finalize_at_exit,
     :register_finalize_at_exit,
+    # workaround for PETSc resetting signal handlers during GPU device setup
+    :PETSC_RESET_SIGNALS,
+    :signal_handlers,
+    :restore_signal_handlers,
+    :gpu_aware_mpi,
+    :setup_device_keeping_signal_handlers,
     :BLAS_THREAD_VARIABLES,
     :ranks_on_node,
     :_local_arrays,

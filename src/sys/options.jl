@@ -157,6 +157,9 @@ function Base.getindex(opts::AbstractPetscOptions{PetscLib}, key) where {PetscLi
     return val
 end
 
+# An option starts with '-' followed by a name; "-0.5" or "-.5" is a value, as PETSc reads it
+isoption(s) = length(s) > 1 && s[1] == '-' && !(isdigit(s[2]) || s[2] == '.')
+
 """
     parse_options(args::Vector{String})
 
@@ -167,9 +170,6 @@ the PETSc solvers.
 julia --project file.jl -ksp_monitor -pc_type mg -ksp_view -da_refine=1
 ```
 """
-# An option starts with '-' followed by a name; "-0.5" or "-.5" is a value, as PETSc reads it
-isoption(s) = length(s) > 1 && s[1] == '-' && !(isdigit(s[2]) || s[2] == '.')
-
 function parse_options(args::Vector{String})
     i = 1
     opts = Dict{Symbol, Union{String, Nothing}}()

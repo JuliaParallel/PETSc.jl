@@ -36,11 +36,9 @@ PETSc_jll = "3.25"
 Pkg = "^1.10"
 Preferences = "1"
 SparseArrays = "1.10"
-UnicodePlots = "3.0"
 julia = "^1.12"
 
 [extras]
-CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 Gmsh = "705231aa-382f-11e9-3f0c-b7cb4346fdeb"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
@@ -49,9 +47,7 @@ MPIPreferences = "3da0fdf6-3ccc-4f1b-acd9-58baa6c99267"
 Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
-SparseDiffTools = "47a9eef4-7e08-11e9-0b38-333d64bd3804"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
-UnicodePlots = "b8865327-cd53-5732-bb35-84acbb429228"
 
 [targets]
-test = ["ForwardDiff", "Gmsh", "UnicodePlots", "Test", "SparseDiffTools", "Printf", "Random", "CairoMakie", "KernelAbstractions", "Logging", "MPIPreferences", "Pkg"]
+test = ["ForwardDiff", "Gmsh", "Test", "Printf", "Random", "KernelAbstractions", "Logging", "MPIPreferences", "Pkg"]

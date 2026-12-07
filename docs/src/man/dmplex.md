@@ -246,26 +246,21 @@ err = PETSc.l2diff(dm, t, [exact_vel_ptr, exact_pres_ptr], nothing, u)
 # Wire FEM residual/Jacobian assembly into the SNES
 PETSc.set_snes_local_fem!(dm)
 
-# Constant-pressure null space (for incompressible flow)
-null_vec = PETSc.global_vec(dm)
-PETSc.project_function!(null_vec, dm, 0.0, [zero_vel_ptr, one_pres_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
-LibPETSc.VecNormalize(petsclib, null_vec)
-nullspace = GC.@preserve null_vec PETSc.mat_nullspace_create(petsclib, comm, (null_vec,))
-PETSc.set_jacobian_nullspace!(snes, nullspace)
+# The constant pressure (field 1) is the null space of the Jacobian and of the
+# pressure block of a fieldsplit
+PETSc.set_constant_nullspace!(dm, 1)
 
 # Attach constant null space directly to the pressure FE
 PETSc.compose_constant_nullspace!(fe_pres)
 
-# Propagate discretisation to coarser MG levels
-let cdm = dm
+# Propagate the discretization and the null space to coarser MG levels
+let cdm = PETSc.coarse_dm(dm)
     while convert(Ptr{Cvoid}, cdm) != C_NULL
         PETSc.copy_disc!(cdm, dm)
+        PETSc.set_constant_nullspace!(cdm, 1)
         cdm = PETSc.coarse_dm(cdm)
     end
 end
-
-# Cleanup
-PETSc.destroy!(nullspace)
 ```
 
 ---

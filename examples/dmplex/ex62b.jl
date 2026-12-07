@@ -192,7 +192,6 @@ out_τII(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t
 
 copy_velocity(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, v) = (v .= u[1:dim]; nothing)
 zero_fn(t, x, u, ctx) = (fill!(u, 0); nothing)
-one_fn(t, x, u, ctx) = (fill!(u, 1); nothing)
 
 # Integrand of ∫p dx on the pressure-only subDM
 function pressure_density(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, obj)
@@ -204,7 +203,6 @@ const trig_u_ptr           = PETSc.@simple_fn(petsclib, trig_u)
 const trig_p_ptr           = PETSc.@simple_fn(petsclib, trig_p)
 const pure_shear_u_ptr     = PETSc.@simple_fn(petsclib, pure_shear_u)
 const zero_fn_ptr          = PETSc.@simple_fn(petsclib, zero_fn)
-const one_fn_ptr           = PETSc.@simple_fn(petsclib, one_fn)
 const f0_trig_u_ptr        = PETSc.@residual_fn(petsclib, f0_trig_u, dim_)
 const f0_zero_u_ptr        = PETSc.@residual_fn(petsclib, f0_zero_u, dim_)
 const f0_gravity_u_ptr     = PETSc.@residual_fn(petsclib, f0_gravity_u, dim_)
@@ -302,25 +300,6 @@ function clone_with_fields(dm, fe_q, fes)
     return new
 end
 
-# The constant pressure, as the null space PETSc attaches to each matrix it
-# creates from the DM. `field` is the pressure's index in `dm`. Signature of
-# DMSetNullSpaceConstructor.
-function pressure_nullspace(dmp::Ptr{Cvoid}, ::PetscInt, field::PetscInt, nsp::Ptr{LibPETSc.CMatNullSpace})::Cint
-    dm = LibPETSc.PetscDM{typeof(petsclib)}(dmp)
-    v = PETSc.global_vec(dm)
-    funcs = fill(zero_fn_ptr, field + 1)
-    funcs[field+1] = one_fn_ptr
-    PETSc.project_function!(v, dm, 0.0, funcs; mode = LibPETSc.INSERT_ALL_VALUES)
-    LibPETSc.VecNormalize(petsclib, v)
-    sp = PETSc.mat_nullspace_create(petsclib, PETSc.comm(dm), (v,))
-    PETSc.destroy!(v)
-    # PETSc takes over the null space, which keeps its own reference to v
-    sp.own = false
-    unsafe_store!(nsp, sp.ptr)
-    return 0
-end
-const pressure_nullspace_ptr = @cfunction(pressure_nullspace, Cint, (Ptr{Cvoid}, PetscInt, PetscInt, Ptr{LibPETSc.CMatNullSpace}))
-
 # Velocity and pressure fields, residuals, Jacobians and the Dirichlet condition on `dm`
 function set_stokes!(dm, dim, constants, f0_u, u_b; vel_degree, pres_degree)
     fe_u = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, false; degree = vel_degree, prefix = "vel_")
@@ -343,7 +322,7 @@ function set_stokes!(dm, dim, constants, f0_u, u_b; vel_degree, pres_degree)
     PETSc.set_jacobian_preconditioner!(ds, 1, 1, g0_pp_ptr, C_NULL, C_NULL, C_NULL)
 
     PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "walls", PETSc.label(dm, "Face Sets"), [3], 0, Int[], u_b)
-    LibPETSc.DMSetNullSpaceConstructor(petsclib, dm, 1, pressure_nullspace_ptr)
+    PETSc.set_constant_nullspace!(dm, 1)
     return fe_u
 end
 

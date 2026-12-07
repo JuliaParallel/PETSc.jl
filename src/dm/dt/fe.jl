@@ -108,6 +108,47 @@ function compose_constant_nullspace!(
 end
 
 """
+    set_constant_nullspace!(dm, field)
+
+Tell PETSc that the constants on field `field` (0-based, as in [`set_field!`](@ref)) are the null space of the operators it builds from `dm`: the Jacobian, and the matching block of a fieldsplit.
+Use it for a pressure fixed only up to a constant.
+The null-space vector sets every degree of freedom of the field to 1, which is the constant function for Lagrange elements, continuous or discontinuous.
+Coarse DMs of a multigrid hierarchy need their own call.
+Returns `dm`.
+
+# External Links
+$(doc_external("DM/DMSetNullSpaceConstructor"))
+"""
+function set_constant_nullspace! end
+
+# DMSetNullSpaceConstructor callback of set_constant_nullspace!
+mutable struct ConstantNullspaceFn{PetscLib} end
+function (::ConstantNullspaceFn{PetscLib})(dm_ptr, _, field, nsp_ptr) where {PetscLib}
+    run_callback("set_constant_nullspace!") do
+        petsclib = getlib(PetscLib)
+        dm = LibPETSc.PetscDM{PetscLib}(dm_ptr; own = false)
+        _, _, fields = LibPETSc.DMCreateFieldIS(petsclib, dm)
+        v = global_vec(dm)
+        fill!(v, 0)
+        LibPETSc.VecISSet(petsclib, v, fields[field+1], one(petsclib.PetscScalar))
+        LibPETSc.VecNormalize(petsclib, v)
+        nsp = mat_nullspace_create(petsclib, comm(dm), (v,))
+        # PETSc takes over the null space, which keeps its own reference to v
+        nsp.own = false
+        unsafe_store!(nsp_ptr, nsp.ptr)
+        foreach(destroy!, (v, fields...))
+        return nothing
+    end
+end
+
+LibPETSc.@for_petsc function set_constant_nullspace!(dm::LibPETSc.AbstractPetscDM{$PetscLib}, field::Integer)
+    fptr = @cfunction(ConstantNullspaceFn{$PetscLib}(), LibPETSc.PetscErrorCode,
+        (LibPETSc.CDM, $PetscInt, $PetscInt, Ptr{LibPETSc.CMatNullSpace}))
+    LibPETSc.DMSetNullSpaceConstructor($PetscLib, dm, $PetscInt(field), fptr)
+    return dm
+end
+
+"""
     destroy!(fe::PetscFE)
 
 Destroy a `PetscFE` created by [`fe_create_default`](@ref) or

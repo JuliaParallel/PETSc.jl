@@ -194,6 +194,7 @@ const INTERNAL = Set{Symbol}([
     :apply_blas_num_threads,
     :set_openmp_threads,
     :check_not_bare_flag,
+    :ConstantNullspaceFn,
     :finalize_at_exit,
     :register_finalize_at_exit,
     # workaround for PETSc resetting signal handlers during GPU device setup
@@ -378,6 +379,7 @@ const UNCHANGED_PUBLIC = Symbol[
     :AbstractPetscDS,
     :add_boundary!,
     :add_natural_boundary!,
+    :set_constant_nullspace!,       # new in v0.6.1
     :fe_create_default,
     :fe_create_lagrange,
     :set_constants!,

@@ -135,8 +135,6 @@ function g0_pp(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, 
     return
 end
 
-zero_fn(t, x, u, ctx) = (fill!(u, 0); nothing)
-one_fn(t, x, u, ctx) = (fill!(u, 1); nothing)
 
 # Integrand of ∫p dx on the pressure-only subDM
 function pressure_density(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, obj)
@@ -148,8 +146,6 @@ const quadratic_u_ptr    = PETSc.@simple_fn(petsclib, quadratic_u)
 const quadratic_p_ptr    = PETSc.@simple_fn(petsclib, quadratic_p)
 const trig_u_ptr         = PETSc.@simple_fn(petsclib, trig_u)
 const trig_p_ptr         = PETSc.@simple_fn(petsclib, trig_p)
-const zero_fn_ptr        = PETSc.@simple_fn(petsclib, zero_fn)
-const one_fn_ptr         = PETSc.@simple_fn(petsclib, one_fn)
 const f0_quadratic_u_ptr = PETSc.@residual_fn(petsclib, f0_quadratic_u, dim_)
 const f0_trig_u_ptr      = PETSc.@residual_fn(petsclib, f0_trig_u, dim_)
 const f1_u_ptr           = PETSc.@residual_fn(petsclib, f1_u, dim_ * dim_)
@@ -169,26 +165,6 @@ const SOLUTIONS = Dict(
 # ============================================================================
 #   Discretization
 # ============================================================================
-# The constant pressure, as the null space PETSc attaches to each matrix it
-# creates from the DM, the Jacobian and the pressure block of a fieldsplit.
-# `field` is the pressure's index in `dm`: 1 on the full DM, 0 on the pressure-only
-# subDM. Signature of DMSetNullSpaceConstructor.
-function pressure_nullspace(dmp::Ptr{Cvoid}, ::PetscInt, field::PetscInt, nsp::Ptr{LibPETSc.CMatNullSpace})::Cint
-    dm = LibPETSc.PetscDM{typeof(petsclib)}(dmp)
-    v = PETSc.global_vec(dm)
-    funcs = fill(zero_fn_ptr, field + 1)
-    funcs[field+1] = one_fn_ptr
-    PETSc.project_function!(v, dm, 0.0, funcs; mode = LibPETSc.INSERT_ALL_VALUES)
-    LibPETSc.VecNormalize(petsclib, v)
-    sp = PETSc.mat_nullspace_create(petsclib, PETSc.comm(dm), (v,))
-    PETSc.destroy!(v)
-    # PETSc takes over the null space, which keeps its own reference to v
-    sp.own = false
-    unsafe_store!(nsp, sp.ptr)
-    return 0
-end
-const pressure_nullspace_ptr = @cfunction(pressure_nullspace, Cint, (Ptr{Cvoid}, PetscInt, PetscInt, Ptr{LibPETSc.CMatNullSpace}))
-
 # Velocity and pressure fields, residuals, Jacobians and the Dirichlet condition on `dm`
 function set_stokes!(dm, dim, simplex, μ, f0_u, u_e, p_e; vel_degree, pres_degree)
     fe_u = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, simplex; degree = vel_degree, prefix = "vel_")
@@ -215,7 +191,7 @@ function set_stokes!(dm, dim, simplex, μ, f0_u, u_e, p_e; vel_degree, pres_degr
 
     # The box mesh marks every boundary face with value 1 of the label "marker"
     PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "wall", PETSc.label(dm, "marker"), [1], 0, Int[], u_e)
-    LibPETSc.DMSetNullSpaceConstructor(petsclib, dm, 1, pressure_nullspace_ptr)
+    PETSc.set_constant_nullspace!(dm, 1)
     return dm
 end
 
@@ -282,7 +258,7 @@ function solve_ex62(; dim = 2, N = 4, simplex = toint(dim) == 2, sol = "trig", �
     cdm = PETSc.coarse_dm(dm)
     while cdm.ptr != C_NULL
         PETSc.copy_disc!(cdm, dm)
-        LibPETSc.DMSetNullSpaceConstructor(petsclib, cdm, 1, pressure_nullspace_ptr)
+        PETSc.set_constant_nullspace!(cdm, 1)
         cdm = PETSc.coarse_dm(cdm)
     end
 

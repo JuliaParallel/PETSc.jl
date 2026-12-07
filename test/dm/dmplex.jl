@@ -813,6 +813,33 @@ for petsclib in PETSc.petsclibs
         PETSc.destroy!(dm)
     end
 
+    # Projecting the constants out of x = 1 zeroes the pressure and leaves the velocity
+    @testset "set_constant_nullspace!" begin
+        dm = PETSc.DMPlex(petsclib, _TC, 2, false, [3, 3])
+        for (field, degree) in ((0, 2), (1, 1))
+            fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, degree)
+            PETSc.set_field!(dm, field, fe)
+            PETSc.destroy!(fe)
+        end
+        PETSc.create_ds!(dm)
+        @test PETSc.set_constant_nullspace!(dm, 1) === dm
+
+        A = PETSc.PetscMat(dm)
+        nsp = LibPETSc.MatNullSpace{typeof(petsclib)}(C_NULL; own = false)
+        LibPETSc.MatGetNullSpace(petsclib, A, nsp)
+        @test nsp.ptr != C_NULL
+        x = PETSc.global_vec(dm)
+        fill!(x, 1)
+        LibPETSc.MatNullSpaceRemove(petsclib, nsp, x)
+        _, _, (is_u, is_p) = LibPETSc.DMCreateFieldIS(petsclib, dm)
+        for (is, expected) in ((is_u, 1), (is_p, 0))
+            sub = LibPETSc.VecGetSubVector(petsclib, x, is)
+            @test all(v -> isapprox(v, expected; atol = 1e-12), sub[:])
+            LibPETSc.VecRestoreSubVector(petsclib, x, is, sub)
+        end
+        foreach(PETSc.destroy!, (is_u, is_p, x, A, dm))
+    end
+
     # ── add_boundary! ────────────────────────────────────────────────────────
     @testset "add_boundary!" begin
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])

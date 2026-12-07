@@ -33,38 +33,8 @@ using PETSc: LibPETSc
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
-# ============================================================================
-#   GPU selection (-gpu cuda or -gpu hip)
-# ============================================================================
-# Rank number within its node, to give each rank of a node its own GPU
-function node_rank()
-    MPI.Initialized() || MPI.Init()
-    node = MPI.Comm_split_type(MPI.COMM_WORLD, MPI.COMM_TYPE_SHARED, 0)
-    r = MPI.Comm_rank(node)
-    MPI.free(node)
-    return r
-end
-
-const gpu = get(PETSc.parse_options(cli), :gpu, "none")
-if gpu == "cuda"
-    using CUDA
-elseif gpu == "hip"
-    using AMDGPU
-elseif gpu != "none"
-    error("-gpu takes cuda or hip, got $gpu")
-end
-
-# The DM gets device Vec and Mat types; PETSc uses the GPU selected here, so
-# this comes before PETSc.initialize
-if gpu == "cuda"
-    CUDA.device!(node_rank() % length(CUDA.devices()))
-    const gpu_options = (; dm_vec_type = "cuda", dm_mat_type = "aijcusparse")
-elseif gpu == "hip"
-    AMDGPU.device!(AMDGPU.devices()[node_rank() % length(AMDGPU.devices()) + 1])
-    const gpu_options = (; dm_vec_type = "hip", dm_mat_type = "aijhipsparse")
-else
-    const gpu_options = (;)
-end
+# -gpu cuda or -gpu hip: defines gpu, backend and gpu_options
+include(joinpath(@__DIR__, "..", "gpu.jl"))
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 PETSc.initialize(petsclib; options = cli)

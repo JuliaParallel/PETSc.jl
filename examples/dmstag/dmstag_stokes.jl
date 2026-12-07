@@ -205,39 +205,9 @@ function stokes_system(petsclib, comm, n, problem; opts...)
     return dm, A, P, b
 end
 
-# ============================================================================
-#   GPU selection (-gpu cuda or -gpu hip)
-# ============================================================================
-# Rank number within its node, to give each rank of a node its own GPU
-function node_rank()
-    MPI.Initialized() || MPI.Init()
-    node = MPI.Comm_split_type(MPI.COMM_WORLD, MPI.COMM_TYPE_SHARED, 0)
-    r = MPI.Comm_rank(node)
-    MPI.free(node)
-    return r
-end
-
-const gpu = get(PETSc.parse_options(cli), :gpu, "none")
-if gpu == "cuda"
-    using CUDA
-elseif gpu == "hip"
-    using AMDGPU
-elseif gpu != "none"
-    error("-gpu takes cuda or hip, got $gpu")
-end
-
-# Each rank picks a GPU, and the DM gets GPU Vec and Mat types. PETSc uses the GPU
-# selected here, so this comes before PETSc.initialize. The multigrid smoothers
-# must run on the GPU too: Chebyshev with Jacobi instead of SOR.
-if gpu == "cuda"
-    CUDA.device!(node_rank() % length(CUDA.devices()))
-    const gpu_options = (; dm_vec_type = "cuda", dm_mat_type = "aijcusparse")
-elseif gpu == "hip"
-    AMDGPU.device!(AMDGPU.devices()[node_rank() % length(AMDGPU.devices()) + 1])
-    const gpu_options = (; dm_vec_type = "hip", dm_mat_type = "aijhipsparse")
-else
-    const gpu_options = (;)
-end
+# -gpu cuda or -gpu hip: defines gpu, backend and gpu_options
+include(joinpath(@__DIR__, "..", "gpu.jl"))
+# The multigrid smoothers must run on the GPU too: Chebyshev with Jacobi instead of SOR
 const gpu_smoother = gpu == "none" ? (;) : (; fieldsplit_u_mg_levels_pc_type = "jacobi")
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)

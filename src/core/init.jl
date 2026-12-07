@@ -76,8 +76,9 @@ to `n` threads.
 Without that option, when several MPI ranks share a node, `initialize` sets the
 pool to one thread. Each rank owns a pool, and its busy-waiting threads would
 otherwise compete with the ranks for cores: a solve can run many times slower
-with the right answer. A set `OPENBLAS_NUM_THREADS` or `OMP_NUM_THREADS` also
-leaves the pool as it is. Serial runs, and runs with one rank per node, are
+with the right answer. The OpenMP pool of the libraries PETSc calls, such as
+MUMPS, gets one thread too. A set `OPENBLAS_NUM_THREADS` or `OMP_NUM_THREADS`
+leaves both pools as they are. Serial runs, and runs with one rank per node, are
 unaffected. This changes Julia's process-wide BLAS setting, which `finalize`
 does not restore. `initialize` sets the pool only once, so a later
 `BLAS.set_num_threads(n)` takes effect as usual.
@@ -321,7 +322,20 @@ function apply_blas_num_threads(petsclib)
     elseif shared && !any(v -> haskey(ENV, v), BLAS_THREAD_VARIABLES)
         LinearAlgebra.BLAS.set_num_threads(1)
         LibPETSc.PetscBLASSetNumThreads(petsclib, petsclib.PetscInt(1))
+        set_openmp_threads(petsclib, 1)
     end
+    return nothing
+end
+
+# MUMPS, the parallel LU of PETSc_jll, runs an OpenMP pool with a thread per core,
+# and its spinning threads slow a 4-rank solve 12 times. The runtime has read
+# OMP_NUM_THREADS when it was loaded, so the pool is sized by a call. The call sets
+# the calling thread's count, the one the PETSc calls of the main task use. A PETSc
+# build without an OpenMP runtime has no pool to size.
+function set_openmp_threads(petsclib, n)
+    handle, _ = ensure_library_handle(petsclib)
+    p = Libdl.dlsym_e(library_ptr(handle), :omp_set_num_threads)
+    p == C_NULL || ccall(p, Cvoid, (Cint,), n)
     return nothing
 end
 

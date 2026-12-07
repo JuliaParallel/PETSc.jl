@@ -7,6 +7,7 @@ using MPI
 MPI.Initialized() || MPI.Init()
 using PETSc
 using LinearAlgebra: BLAS
+using Libdl
 
 @testset "BLAS threads under MPI" begin
     petsclib = PETSc.petsclibs[1]
@@ -19,6 +20,12 @@ using LinearAlgebra: BLAS
     BLAS.set_num_threads(4)
     PETSc.initialize(petsclib)
     @test BLAS.get_num_threads() == (shared && !environment_sets_it ? 1 : 4)
+    # and so does the OpenMP pool of MUMPS, where PETSc loads an OpenMP runtime
+    handle, _ = PETSc.ensure_library_handle(petsclib)
+    omp_get_max_threads = Libdl.dlsym_e(PETSc.library_ptr(handle), :omp_get_max_threads)
+    if omp_get_max_threads != C_NULL && shared && !environment_sets_it
+        @test ccall(omp_get_max_threads, Cint, ()) == 1
+    end
     # the user can still resize the pool after initialize
     BLAS.set_num_threads(3)
     @test BLAS.get_num_threads() == 3

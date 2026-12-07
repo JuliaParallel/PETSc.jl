@@ -338,9 +338,9 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
         N          = toint(get(db, :N, 4)),
         degree     = toint(get(db, :displacement_petscspace_degree, 1)),
         sol_type   = get(db, :sol_type, "elas_quad"),
-        μ          = get(db, :mu, 1),
-        λ          = get(db, :lambda, 1),
-        N_traction = get(db, :N_traction, -1),
+        μ          = get(db, :mu, 1.0),
+        λ          = get(db, :lambda, 1.0),
+        N_traction = get(db, :N_traction, -1.0),
     )
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
     expected = expected_order(params.sol_type, params.degree)

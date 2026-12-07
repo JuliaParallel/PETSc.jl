@@ -296,9 +296,9 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     params = (;
         N           = toint(get(db, :cells, 4)),
         simplex     = get(db, :simplex, false),
-        m           = get(db, :m, 1),
+        m           = get(db, :m, 1.0),
         n           = get(db, :n, 1),
-        B           = get(db, :B, 1),
+        B           = get(db, :B, 1.0),
         vel_degree  = toint(get(db, :vel_petscspace_degree, 2)),
         pres_degree = toint(get(db, :pres_petscspace_degree, 1)),
     )

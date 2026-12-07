@@ -127,7 +127,7 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     opts = PETSc.parse_options(ARGS)
     db = PETSc.global_options(petsclib)
     params = (;
-        mu         = get(db, :mu, 1000),
+        mu         = get(db, :mu, 1000.0),
         imex       = get(db, :imex, true),
         monitor    = get(db, :monitor, false),
         final_time = get(db, :final_time, 0.5),

@@ -193,6 +193,7 @@ const INTERNAL = Set{Symbol}([
     :TSMonitorSetFn,
     :apply_blas_num_threads,
     :set_openmp_threads,
+    :check_not_bare_flag,
     :finalize_at_exit,
     :register_finalize_at_exit,
     # workaround for PETSc resetting signal handlers during GPU device setup

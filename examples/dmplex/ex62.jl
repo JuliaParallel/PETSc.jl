@@ -308,7 +308,7 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
         N           = toint(get(db, :N, 4)),
         simplex     = get(db, :simplex, dim == 2),
         sol         = get(db, :sol, "trig"),
-        μ           = get(db, :mu, 1),
+        μ           = get(db, :mu, 1.0),
         vel_degree  = get(db, :vel_petscspace_degree, 2),
         pres_degree = get(db, :pres_petscspace_degree, 1),
     )

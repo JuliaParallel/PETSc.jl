@@ -241,6 +241,9 @@ const INTERNAL = Set{Symbol}([
     :KSPSetPreSolveFn,
     :_taoterm_resettable,
     :_reset_stale_register_flags,
+    :register_ksp_types,
+    :KSP_MAT_TYPES,
+    :KSP_GUESS_TYPES,
     :_PETSC_ERR_LIB,
     # defined into `PETSc` at runtime, the first time `check_wrappers_version`
     # includes src/autowrapped/petsc_wrappers_version.jl

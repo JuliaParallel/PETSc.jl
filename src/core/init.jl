@@ -353,17 +353,44 @@ PETSc binaries (false on Windows with PETSc 3.25.x, see `_reset_stale_register_f
 """
 tao_usable_after_reinitialize() = _taoterm_resettable[] !== false
 
+# The types KSPMatRegisterAll and KSPGuessRegisterAll register (PETSc 3.25.x), with their
+# constructors. After a finalize/initialize cycle PETSc registers them no more, and
+# `-pc_fieldsplit_type schur` fails with "Unknown Mat type given: schurcomplement".
+const KSP_MAT_TYPES = (
+    "schurcomplement" => :MatCreate_SchurComplement, "lmvmdfp" => :MatCreate_LMVMDFP,
+    "lmvmddfp" => :MatCreate_LMVMDDFP, "lmvmbfgs" => :MatCreate_LMVMBFGS,
+    "lmvmdbfgs" => :MatCreate_LMVMDBFGS, "lmvmdqn" => :MatCreate_LMVMDQN,
+    "lmvmsr1" => :MatCreate_LMVMSR1, "lmvmbroyden" => :MatCreate_LMVMBrdn,
+    "lmvmbadbroyden" => :MatCreate_LMVMBadBrdn, "lmvmsymbroyden" => :MatCreate_LMVMSymBrdn,
+    "lmvmsymbadbroyden" => :MatCreate_LMVMSymBadBrdn, "lmvmdiagbroyden" => :MatCreate_LMVMDiagBrdn,
+)
+const KSP_GUESS_TYPES = ("fischer" => :KSPGuessCreate_Fischer, "pod" => :KSPGuessCreate_POD)
+
+# Register the KSP package's Mat and KSPGuess types; an existing entry of the same name
+# is replaced. The constructors are internal symbols: on Windows, where they are not
+# exported, these types work only in the first initialize/finalize cycle of a process.
+function register_ksp_types(petsclib, lib)
+    for (name, constructor) in KSP_MAT_TYPES
+        p = Libdl.dlsym_e(lib, constructor)
+        p == C_NULL || LibPETSc.MatRegister(petsclib, name, p)
+    end
+    for (name, constructor) in KSP_GUESS_TYPES
+        p = Libdl.dlsym_e(lib, constructor)
+        p == C_NULL || LibPETSc.KSPGuessRegister(petsclib, name, p)
+    end
+    return nothing
+end
+
 function _reset_stale_register_flags(petsclib)
     handle, _ = ensure_library_handle(petsclib)
     lib = library_ptr(handle)
     # PETSc 3.25.x: these packages destroy their type lists at PetscFinalize without resetting
     # the RegisterAll flag (TaoFinalizePackage for Tao and TaoTerm; TSTrajectory likewise).
     # TSIRKRegisterAllCalled is `static`, but the public TSIRKRegisterDestroy resets it.
-    # Two more are `static` with no reset at all, so they cannot be fixed from here and their
-    # types work only in the first initialize/finalize cycle of a process:
-    # KSPMatRegisterAllCalled (the LMVM matrix types behind the `lmvm` Tao types) and
-    # KSPGuessRegisterAllCalled (`-ksp_guess_type`). All six belong in an upstream fix.
+    # KSPMatRegisterAllCalled and KSPGuessRegisterAllCalled are `static` with no reset, so
+    # the types they guard are registered here directly. All six belong in an upstream fix.
     LibPETSc.TSIRKRegisterDestroy(petsclib)
+    register_ksp_types(petsclib, lib)
     ok = true
     for sym in (:TaoRegisterAllCalled, :TaoTermRegisterAllCalled, :TSTrajectoryRegisterAllCalled)
         p = Libdl.dlsym_e(lib, sym)

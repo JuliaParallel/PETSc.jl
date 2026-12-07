@@ -1,5 +1,6 @@
 using Test
-using PETSc
+using PETSc, MPI, Libdl
+using SparseArrays: sparse
 
 @testset "init" begin
     for petsclib in PETSc.petsclibs
@@ -267,6 +268,31 @@ using PETSc
             PETSc.finalize(petsclib)
         end
         @test length(Base.atexit_hooks) == hooks
+    end
+
+    # PETSc 3.25 registers the KSP package's Mat and KSPGuess types once per process; the
+    # package registers them again at every initialize. Only where the constructors are
+    # exported (not on Windows).
+    @testset "Schur fieldsplit and KSPGuess types after finalize/initialize" begin
+        petsclib = PETSc.petsclibs[1]
+        handle, _ = PETSc.ensure_library_handle(petsclib)
+        if Libdl.dlsym_e(PETSc.library_ptr(handle), :MatCreate_SchurComplement) != C_NULL
+            # The saddle point [4 1 1; 1 3 1; 1 1 0] u = (1, 2, 3) has u = (1, 2, −5); ILU, the
+            # default, fails on the zero diagonal entry
+            A = sparse([4.0 1 1; 1 3 1; 1 1 0])
+            solve(; options...) = PETSc.with_destroy() do list
+                ksp = PETSc.track!(list, PETSc.KSP(petsclib, MPI.COMM_SELF, A; ksp_rtol = 1e-12, pc_type = "none", options...))
+                ksp \ [1.0, 2.0, 3.0]
+            end
+            PETSc.initialize(petsclib)
+            solve()                      # the KSP package registers its types
+            PETSc.finalize(petsclib)
+            PETSc.initialize(petsclib)
+            @test solve(; pc_type = "fieldsplit", pc_fieldsplit_type = "schur",
+                pc_fieldsplit_detect_saddle_point = nothing) ≈ [1, 2, -5]
+            @test solve(; ksp_guess_type = "fischer") ≈ [1, 2, -5]
+            PETSc.finalize(petsclib)
+        end
     end
 
     # user input raises `ArgumentError`, not a bare `error`.

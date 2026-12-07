@@ -55,6 +55,13 @@ function _dm_f1(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
 end
 const _dm_f1_ptr = PETSc.@residual_fn(_dmplex_petsclib, _dm_f1, dim_)
 
+# Copies the first auxiliary field into the output
+function _dm_copy_aux(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
+                      aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, out)
+    out[1] = a[aOff[1]+1]
+end
+const _dm_copy_aux_ptr = PETSc.@residual_fn(_dmplex_petsclib, _dm_copy_aux, 1)
+
 # g3: identity stiffness tensor (Laplacian Jacobian)
 function _dm_g3(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
                 aOff, aOff_x, a, a_t, a_x, t, utS, x, nC, cst, g3)
@@ -889,6 +896,31 @@ for petsclib in PETSc.petsclibs
 
         PETSc.destroy!(u)
         PETSc.destroy!(dm)
+    end
+
+    # ── set_auxiliary_vec! ───────────────────────────────────────────────────
+    @testset "set_auxiliary_vec!" begin
+        # The pointwise functions of dm see the attached field as `a`: projecting a
+        # copy of it gives back the u = x₁ + x₂ put in, exact in Q1
+        dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
+        fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
+        PETSc.set_field!(dm, 0, fe)
+        PETSc.create_ds!(dm)
+        dm_aux = PETSc.clone(dm)
+        PETSc.set_field!(dm_aux, 0, fe)
+        PETSc.create_ds!(dm_aux)
+        PETSc.destroy!(fe)
+
+        aux = PETSc.global_vec(dm_aux)
+        PETSc.project_function!(aux, dm_aux, 0.0, [_dm_exact_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
+        aux_local = PETSc.global_to_local!(PETSc.local_vec(dm_aux), dm_aux, aux)
+        @test PETSc.set_auxiliary_vec!(dm, aux_local) === dm
+
+        u, v = PETSc.global_vec(dm), PETSc.global_vec(dm)
+        PETSc.project_field!(v, dm, 0.0, u, [_dm_copy_aux_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
+        @test PETSc.l2diff(dm, 0.0, [_dm_exact_ptr], nothing, v) ≈ 0.0 atol = 1e-12
+
+        foreach(PETSc.destroy!, (u, v, aux_local, aux, dm_aux, dm))
     end
     end # PetscScalar_t == Float64
 

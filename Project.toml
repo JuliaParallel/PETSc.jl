@@ -25,6 +25,7 @@ PETScCUDAExt = "CUDA"
 AMDGPU = "1, 2"
 CUDA = "5, 6"
 ForwardDiff = "0.10, 1"
+Gmsh = "0.3"
 Libdl = "^1.10"
 LinearAlgebra = "^1.10"
 MPI = "0.20"
@@ -41,6 +42,7 @@ julia = "^1.12"
 [extras]
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
+Gmsh = "705231aa-382f-11e9-3f0c-b7cb4346fdeb"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 MPIPreferences = "3da0fdf6-3ccc-4f1b-acd9-58baa6c99267"
@@ -52,4 +54,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 UnicodePlots = "b8865327-cd53-5732-bb35-84acbb429228"
 
 [targets]
-test = ["ForwardDiff", "UnicodePlots", "Test", "SparseDiffTools", "Printf", "Random", "CairoMakie", "KernelAbstractions", "Logging", "MPIPreferences", "Pkg"]
+test = ["ForwardDiff", "Gmsh", "UnicodePlots", "Test", "SparseDiffTools", "Printf", "Random", "CairoMakie", "KernelAbstractions", "Logging", "MPIPreferences", "Pkg"]

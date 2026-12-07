@@ -54,6 +54,17 @@ const P1_DISC = `-pres_petscspace_poly_tensor 0 -pres_petscdualspace_lagrange_co
         @test run_script(joinpath(DMPLEX, "ex69.jl"), args)
     end
 
+    # The default run, the trig order check, is in examples.jl. Each bg run checks
+    # τ_II = 2η ε_II (1 − r^k) in every cell: power law, cutoffs, Maxwell, 3D
+    @testset "ex62b.jl $args" for args in (
+            `-sol bg -n_bg 3 -G_bg 1 -dt 0.1 -nsteps 5`,
+            `-sol bg -n_bg 3 -eps0_bg 0.5 -eta_min_bg 0.1 -eta_max_bg 3 -G_bg 2 -dt 0.05 -nsteps 3 -exx_bg 0.3 -eyy_bg -0.3`,
+            `-sol bg -dim 3 -mesh_h 1.0 -exx_bg 1 -eyy_bg 0.5 -G_bg 1 -nsteps 2`,
+            `-sol grav -rho_inclusion 2 -mu_inclusion 100 -G_bg 10 -dt 0.05 -nsteps 2`,
+        )
+        @test run_script(joinpath(DMPLEX, "ex62b.jl"), args)
+    end
+
     # ex69.c's q2p1fetidp test: FETI-DP on a MATIS operator, one subdomain per rank
     @testset "ex69.jl FETI-DP, 4 ranks" begin
         args = `-dm_mat_type is -mat_is_localmat_type aij -petscpartitioner_type simple $P1_DISC

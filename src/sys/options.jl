@@ -108,7 +108,7 @@ end
 PETSc's global options database for `petsclib`: the one `PetscInitialize`,
 `PETSC_OPTIONS` and `initialize(; options)` fill, and that every PETSc object
 reads unless an options database was pushed on top of it. Read and set entries
-with `opts[key]` and `opts[key] = val`.
+with `opts[key]`, `get(opts, key, default)` and `opts[key] = val`.
 
 $(doc_borrowed())
 """
@@ -155,6 +155,17 @@ function Base.getindex(opts::AbstractPetscOptions{PetscLib}, key) where {PetscLi
         throw(KeyError(key))
     end
     return val
+end
+
+"""
+    get(opts::AbstractPetscOptions, key, default)
+
+The value of option `-key` in `opts` as a `String`, `""` for a flag given without a value, or `default` when the option is not set.
+Reading an option marks it used, so PETSc leaves it out of the unused options it lists at finalize.
+"""
+function Base.get(opts::AbstractPetscOptions{PetscLib}, key, default) where {PetscLib}
+    val = LibPETSc.PetscOptionsGetString(PetscLib, opts, C_NULL, string('-', key))
+    return val === false ? default : val
 end
 
 # An option starts with '-' followed by a name; "-0.5" or "-.5" is a value, as PETSc reads it

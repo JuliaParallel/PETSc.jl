@@ -27,6 +27,9 @@
 =#
 using PETSc, MPI, Printf, OffsetArrays
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 # ============================================================================
 #   Physics
 # ============================================================================
@@ -114,11 +117,7 @@ end
 #   Solve
 # ============================================================================
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-# The command line goes into the options database, so -snes_monitor and the like apply
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
-
-toint(n) = n isa Integer ? Int(n) : parse(Int, n)
-toreal(a) = a isa Real ? Float64(a) : parse(Float64, a)
+PETSc.initialize(petsclib; options = cli)
 
 # Jacobian by colored finite differences; a solve that fails stops the run
 const DEFAULT_SNES = (snes_fd_color = nothing, snes_error_if_not_converged = nothing, snes_rtol = "1e-10")
@@ -132,7 +131,7 @@ Take `steps` backward-Euler steps of size `dt` on `N` points along x (`N − 1` 
 Returns `(; N, M, newton)`, with `E` = ∫(ϕ − 1)² dV and the total number of Newton iterations.
 """
 function solve_porosity_waves(N = 121; dim = 1, steps = 10, dt = 0.01, uniform = false, opts...)
-    N, dim, steps, Δt = toint(N), toint(dim), toint(steps), toreal(dt)
+    Δt = dt
     1 <= dim <= 3 || throw(ArgumentError("-dim takes 1, 2 or 3, got $dim"))
     # Same spacing in every direction: 2 HALF_WIDTH / LX = 1/10 of the points
     (N - 1) % 10 == 0 || throw(ArgumentError("-N − 1 must be a multiple of 10, got N = $N"))
@@ -148,7 +147,7 @@ function solve_porosity_waves(N = 121; dim = 1, steps = 10, dt = 0.01, uniform =
     PETSc.set_dm!(snes, da)
 
     x, x⁰, F = PETSc.global_vec(da), PETSc.global_vec(da), PETSc.global_vec(da)
-    PETSc.set_function!((F, snes, x) -> (residual!(F, PETSc.dm(snes), x, x⁰, Δt); 0), snes, F)
+    PETSc.set_function!((F, snes, x) -> residual!(F, PETSc.dm(snes), x, x⁰, Δt), snes, F)
     set_initial_state!(x, da; uniform)
 
     newton = 0
@@ -167,10 +166,10 @@ function solve_porosity_waves(N = 121; dim = 1, steps = 10, dt = 0.01, uniform =
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(ARGS)
+    opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
-    N = toint(get(db, :N, 121))
-    dim = toint(get(db, :dim, 1))
+    N = get(db, :N, 121)
+    dim = get(db, :dim, 1)
     params = (; dim, steps = get(db, :steps, 10), dt = get(db, :dt, 0.01))
     r = [solve_porosity_waves(k; opts..., params...) for k in (N, 2N - 1, 4N - 3)]
     # h halves from one grid to the next: (E₁ − E₂)/(E₂ − E₃) = 2^p

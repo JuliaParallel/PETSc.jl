@@ -20,9 +20,11 @@
 using PETSc, MPI, Printf
 using PETSc: LibPETSc
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-# The command line goes into the options database, so -ksp_monitor and the like apply
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+PETSc.initialize(petsclib; options = cli)
 
 exact(x, y) = sin(2π * x) * sin(2π * y)
 # f = −∇²u
@@ -50,7 +52,7 @@ function assemble_operator!(A, _, ksp)
         end
     end
     PETSc.assemble!(A)
-    return 0
+    return A
 end
 
 # f inside, 0 on the boundary
@@ -63,7 +65,7 @@ function assemble_rhs!(b, ksp)
             b_array[k] = on_boundary(I, N) ? 0.0 : forcing(coordinates(I, N)...)
         end
     end
-    return 0
+    return b
 end
 
 """
@@ -99,10 +101,10 @@ function solve_dmda_laplacian(N = 65; opts...)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(ARGS)
+    opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
     # Without -N, grids that solve in well under a second
-    N = parse(Int, string(get(db, :N, 65)))
+    N = get(db, :N, 65)
     e₁, e₂ = solve_dmda_laplacian(N; opts...).max_error, solve_dmda_laplacian(2N - 1; opts...).max_error
     order = log2(e₁ / e₂)
     MPI.Comm_rank(MPI.COMM_WORLD) == 0 && @printf("Observed order %.3f, expected 2\n", order)

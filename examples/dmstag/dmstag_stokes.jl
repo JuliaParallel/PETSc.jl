@@ -26,8 +26,8 @@
 using PETSc, MPI, ForwardDiff
 using PETSc: LibPETSc
 
-# The command line, when this file runs as the program and not from `include`
-const args = (!isinteractive() && abspath(PROGRAM_FILE) == @__FILE__) ? ARGS : String[]
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
 # ============================================================================
 #   Physics
@@ -215,7 +215,7 @@ function node_rank()
     return r
 end
 
-const gpu = get(PETSc.parse_options(args), :gpu, "none")
+const gpu = get(PETSc.parse_options(cli), :gpu, "none")
 if gpu == "cuda"
     using CUDA
 elseif gpu == "hip"
@@ -240,7 +240,7 @@ const gpu_smoother = gpu == "none" ? (;) : (; fieldsplit_u_mg_levels_pc_type = "
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 # The command line goes into the options database, so -stag_grid_x, -log_view and the like apply
-PETSc.initialize(petsclib; options = args)
+PETSc.initialize(petsclib; options = cli)
 
 # ============================================================================
 #   Solver
@@ -374,9 +374,6 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-toint(n)   = n isa Integer ? Int(n) : parse(Int, n)
-tofloat(x) = x isa Real ? Float64(x) : parse(Float64, x)
-
 # Multigrid levels: halve the grid while it stays even and at least 8 cells per side
 default_levels(n) = iseven(n) && n ≥ 16 ? 1 + default_levels(n ÷ 2) : 1
 
@@ -384,7 +381,7 @@ default_levels(n) = iseven(n) && n ≥ 16 ? 1 + default_levels(n ÷ 2) : 1
     solve_stokes(; n = 32, problem = "sinker", contrast = 1e4, levels = nothing, opts...)
 
 Solve the Stokes problem `"sinker"` or `"mms"` on an `n × n` grid; `opts` are PETSc
-options for the DMStag and the KSP. Numbers may be given as strings, as on the command line.
+options for the DMStag and the KSP.
 `levels = nothing` halves the grid down to 8 cells per side or an odd count.
 Returns `(; n, iterations, max_v, max_div, errors)`: the largest |v|, the largest
 |∇·v| h / max|v| over the cells, and the L² errors `(; vx, vy, P)` for `"mms"`
@@ -392,13 +389,13 @@ Returns `(; n, iterations, max_v, max_div, errors)`: the largest |v|, the larges
 """
 function solve_stokes(; n = 32, problem = "sinker", contrast = 1e4, levels = nothing, opts...)
     comm = MPI.COMM_WORLD
-    setup = problem == "sinker" ? sinker(tofloat(contrast)) :
+    setup = problem == "sinker" ? sinker(contrast) :
             problem == "mms"    ? manufactured() :
             error("-problem takes sinker or mms, got $problem")
     opts = (; opts..., gpu_options...)
-    dm, A, P, b = stokes_system(petsclib, comm, toint(n), setup; opts...)
+    dm, A, P, b = stokes_system(petsclib, comm, n, setup; opts...)
     n = size(dm)[1]
-    levels = isnothing(levels) ? default_levels(n) : toint(levels)
+    levels = isnothing(levels) ? default_levels(n) : levels
 
     ksp = stokes_solver(dm, A, P; levels, opts...)
     x = PETSc.global_vec(dm)
@@ -415,13 +412,14 @@ function solve_stokes(; n = 32, problem = "sinker", contrast = 1e4, levels = not
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(ARGS)
+    opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
+    levels = get(db, :levels, nothing)
     params = (;
         n        = get(db, :n, 32),
         problem  = get(db, :problem, "sinker"),
         contrast = get(db, :contrast, 1e4),
-        levels   = get(db, :levels, nothing),
+        levels   = isnothing(levels) ? nothing : parse(Int, levels),
     )
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
     r = solve_stokes(; opts..., params...)

@@ -32,11 +32,11 @@ include(joinpath(@__DIR__, "ex50.jl"))
 # Driver options, read through the database so PETSc counts them as used
 db            = PETSc.global_options(petsclib)
 example       = get(db, :example, "ex50")
-dim           = parse(Int, get(db, :dim, example == "ex50" ? "2" : "3"))
-N_start       = parse(Int, get(db, :N_start, "9"))
+dim           = get(db, :dim, example == "ex50" ? 2 : 3)
+N_start       = get(db, :N_start, 9)
 ns_opt        = get(db, :Ns, nothing)
 levels_opt    = get(db, :levels, nothing)
-reverse_order = get(db, :reverse, nothing) !== nothing
+reverse_order = get(db, :reverse, false)
 
 if ns_opt !== nothing
     Ns = [parse(Int, strip(s)) for s in split(string(ns_opt), ",") if strip(s) != ""]

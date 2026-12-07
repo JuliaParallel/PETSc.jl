@@ -24,8 +24,11 @@
 using PETSc, MPI, Printf
 using PETSc: LibPETSc
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+PETSc.initialize(petsclib; options = cli)
 
 # ============================================================================
 #   Physics
@@ -66,13 +69,11 @@ function set_implicit_form!(ts, J)
     return nothing
 end
 
-toreal(v) = v isa Real ? Float64(v) : parse(Float64, v)
-
 """
     solve_ex51(; form = "rhs", dt = 0.25, opts...)
 
 Integrate to t = 1 with constant steps `dt`, with the ODE in the `form` "rhs" or "implicit".
-`opts` are PETSc TS options; values may be strings, as on the command line.
+`opts` are PETSc TS options.
 Returns `(; error, steps, type)`, where `error` is the 2-norm of the error at t = 1.
 """
 function solve_ex51(; form = "rhs", dt = 0.25, opts...)
@@ -89,7 +90,7 @@ function solve_ex51(; form = "rhs", dt = 0.25, opts...)
     # Constant steps, as in ex51.c
     PETSc.set_adapt_type!(ts, :none)
     PETSc.set_max_time!(ts, 1.0)
-    PETSc.set_timestep!(ts, toreal(dt))
+    PETSc.set_timestep!(ts, dt)
     PETSc.solve!(u, ts)
 
     result = (; error = hypot((u[:] .- exact(1.0))...), steps = PETSc.step_number(ts),
@@ -99,11 +100,11 @@ function solve_ex51(; form = "rhs", dt = 0.25, opts...)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(ARGS)
+    opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
     # The default -order 3 is that of the default scheme, ra34pw2
-    expected = toreal(get(db, :order, 3))
-    dt = toreal(get(db, :dt, 0.25))
+    expected = get(db, :order, 3.0)
+    dt = get(db, :dt, 0.25)
     form = get(db, :form, "rhs")
     e₁ = solve_ex51(; opts..., form, dt)
     e₂ = solve_ex51(; opts..., form, dt = dt / 2)

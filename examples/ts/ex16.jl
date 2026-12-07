@@ -22,8 +22,11 @@
 using PETSc, MPI, Printf
 using PETSc: LibPETSc
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+PETSc.initialize(petsclib; options = cli)
 
 # ============================================================================
 #   Physics
@@ -64,10 +67,6 @@ end
 # Once per PETSc session: registering a name twice is a PETSc error
 register_myark2()
 
-toreal(v) = v isa Real ? Float64(v) : parse(Float64, v)
-# A flag given without a value is on
-tobool(v) = v in (nothing, "") || (v isa Bool ? v : parse(Bool, v))
-
 # Print the solution at multiples of 0.1, interpolated inside the step just taken
 function print_outputs(ts, step, t, next_output, work)
     while next_output[] <= min(t, PETSc.max_time(ts))
@@ -82,11 +81,11 @@ end
     solve_ex16(; mu = 1000, imex = true, monitor = false, final_time = 0.5, dt = 0.01, opts...)
 
 Integrate the van der Pol system to `final_time` with backward Euler, or the stepper `opts` select.
-`opts` are PETSc TS options; values may be strings, as on the command line.
+`opts` are PETSc TS options.
 Returns `(; u, steps, final_time, mu, imex, type)`.
 """
 function solve_ex16(; mu = 1000, imex = true, monitor = false, final_time = 0.5, dt = 0.01, opts...)
-    μ, split = toreal(mu), tobool(imex)
+    μ = mu
     ts = PETSc.TS(petsclib, MPI.COMM_SELF;
         exact_final_time = LibPETSc.TS_EXACTFINALTIME_STEPOVER, opts...)
     PETSc.set_type!(ts, :beuler)
@@ -96,19 +95,19 @@ function solve_ex16(; mu = 1000, imex = true, monitor = false, final_time = 0.5,
 
     PETSc.set_rhs_function!(ts) do G, _, _, x
         PETSc.with_local_array!((x, G); write = (false, true)) do x, G
-            G .= rhs(x, split)
+            G .= rhs(x, imex)
         end
     end
     PETSc.set_ifunction!(ts) do F, _, _, x, ẋ
         PETSc.with_local_array!((x, ẋ, F); write = (false, false, true)) do x, ẋ, F
-            F .= residual(ẋ, x, μ, split)
+            F .= residual(ẋ, x, μ, imex)
         end
     end
     PETSc.set_ijacobian!(ts, J) do A, _, _, _, x, _, a
-        A[1:2, 1:2] = PETSc.with_local_array!(x -> ijacobian(x, a, μ, split), x; write = false)
+        A[1:2, 1:2] = PETSc.with_local_array!(x -> ijacobian(x, a, μ, imex), x; write = false)
         PETSc.assemble!(A)
     end
-    if tobool(monitor)
+    if monitor
         next_output = Ref(0.0)
         PETSc.set_monitor!((ts, step, t, _) -> print_outputs(ts, step, t, next_output, work), ts)
     end
@@ -118,13 +117,13 @@ function solve_ex16(; mu = 1000, imex = true, monitor = false, final_time = 0.5,
     PETSc.solve!(u, ts)
 
     result = (; u = u[:], steps = PETSc.step_number(ts), final_time = PETSc.solve_time(ts),
-        mu = μ, imex = split, type = PETSc.type_name(ts))
+        mu = μ, imex, type = PETSc.type_name(ts))
     foreach(PETSc.destroy!, (work, J, u, ts))
     return result
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(ARGS)
+    opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
     params = (;
         mu         = get(db, :mu, 1000.0),

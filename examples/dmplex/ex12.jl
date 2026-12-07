@@ -30,8 +30,8 @@
 using PETSc, MPI, Printf
 using PETSc: LibPETSc
 
-# Command-line arguments when run as a script; none when included (tests, REPL)
-const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? collect(String, ARGS) : String[]
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
 # ============================================================================
 #   GPU selection (-gpu cuda or -gpu hip)
@@ -191,17 +191,14 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-toint(n) = n isa Integer ? Int(n) : parse(Int, n)
-
 """
     solve_ex12(; dim = 2, N = 8, degree = 1, coeff = "field", bc = "dirichlet", opts...)
 
 Solve the problem on a box mesh with `N` cells per side and Lagrange elements of degree `degree`.
-`opts` are PETSc options for the mesh and the solver; sizes may be strings, as on the command line.
-Returns `(; L2, iterations, h)`, with `L2` the L² error against u_e = |x|².
+`opts` are PETSc options for the mesh and the solver.
+Returns `(; L2, niter, h)`, with `L2` the L² error against u_e = |x|².
 """
 function solve_ex12(; dim = 2, N = 8, degree = 1, coeff = "field", bc = "dirichlet", opts...)
-    dim, N, degree = toint(dim), toint(N), toint(degree)
     dim in (2, 3) || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
     coeff in ("field", "nonlinear") || throw(ArgumentError("-coeff takes field or nonlinear, got $coeff"))
     bc in ("dirichlet", "neumann") || throw(ArgumentError("-bc takes dirichlet or neumann, got $bc"))
@@ -240,13 +237,13 @@ function solve_ex12(; dim = 2, N = 8, degree = 1, coeff = "field", bc = "dirichl
 
     # Zero initial guess; the assembly inserts the Dirichlet values
     PETSc.solve!(u, snes)
-    iterations = PETSc.iteration_number(snes)
+    niter = PETSc.iteration_number(snes)
 
     bc == "neumann" && remove_offset!(u, dm)
     L2 = PETSc.l2diff(dm, 0.0, [u_exact_ptr], nothing, u)
 
     foreach(PETSc.destroy!, (nullspace, u, snes, dm))
-    return (; L2, iterations, h = 1 / N)
+    return (; L2, niter, h = 1 / N)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
@@ -254,17 +251,17 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     db = PETSc.global_options(petsclib)
     params = (;
         dim    = get(db, :dim, 2),
-        N      = toint(get(db, :N, 8)),
-        degree = toint(get(db, :petscspace_degree, 1)),
+        N      = get(db, :N, 8),
+        degree = get(db, :petscspace_degree, 1),
         coeff  = get(db, :coeff, "field"),
         bc     = get(db, :bc, "dirichlet"),
     )
-    coarse = solve_ex12(; params..., opts...)
-    fine   = solve_ex12(; params..., opts..., N = 2params.N)
+    coarse = solve_ex12(; opts..., params...)
+    fine   = solve_ex12(; opts..., params..., N = 2params.N)
     order  = log2(coarse.L2 / fine.L2)
     if MPI.Comm_rank(MPI.COMM_WORLD) == 0
-        @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", params.N, coarse.L2, coarse.iterations)
-        @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", 2params.N, fine.L2, fine.iterations)
+        @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", params.N, coarse.L2, coarse.niter)
+        @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", 2params.N, fine.L2, fine.niter)
         params.degree == 1 && @printf("observed order %.2f (expected 2)\n", order)
     end
     if params.degree == 1

@@ -30,8 +30,8 @@ using PETSc: LibPETSc
 
 include("ex69_exact.jl")
 
-# Command-line arguments when run as a script; none when included (tests, REPL)
-const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? collect(String, ARGS) : String[]
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 const PetscInt = PETSc.inttype(petsclib)
@@ -204,9 +204,6 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-toint(n) = n isa Integer ? Int(n) : parse(Int, n)
-tofloat(v) = v isa Real ? Float64(v) : parse(Float64, v)
-
 # GMRES with a full Schur-complement fieldsplit, LU on the velocity block and on
 # the 1/η-scaled pressure mass matrix. Applied only when neither -ksp_type nor
 # -pc_type is given, so a run that picks its own solver gets exactly that.
@@ -227,12 +224,9 @@ solver_options(opts) = haskey(opts, :pc_type) || haskey(opts, :ksp_type) ? opts 
     solve_ex69(; N = 4, simplex = false, m = 1, n = 1, B = 1, vel_degree = 2, pres_degree = 1, opts...)
 
 Solve SolKx with `N` cells per side; `opts` are PETSc options for the mesh and the solver.
-Returns `(; L2_u, L2_p, iterations, h)`, the L² errors of velocity and pressure.
+Returns `(; L2_u, L2_p, niter, h)`, the L² errors of velocity and pressure.
 """
 function solve_ex69(; N = 4, simplex = false, m = 1, n = 1, B = 1, vel_degree = 2, pres_degree = 1, opts...)
-    N = toint(N)
-    simplex = simplex isa Bool ? simplex : toint(simplex) != 0
-    m, n, B = tofloat(m), toint(n), tofloat(B)
     0 < N || throw(ArgumentError("-cells must be positive, got $N"))
     SOLKX[] = (; m, n, B)
     comm = MPI.COMM_WORLD
@@ -241,7 +235,7 @@ function solve_ex69(; N = 4, simplex = false, m = 1, n = 1, B = 1, vel_degree = 
     dm = PETSc.DMPlex(petsclib, comm; dm_plex_dim = 2, dm_plex_simplex = Int(simplex),
         dm_plex_box_faces = "$N,$N", dm_plex_separate_marker = nothing, opts...)
     create_split_boundary_labels!(dm)
-    set_stokes!(dm, simplex, m, n, B; vel_degree = toint(vel_degree), pres_degree = toint(pres_degree))
+    set_stokes!(dm, simplex, m, n, B; vel_degree, pres_degree)
 
     # The coarse levels of -dm_refine_hierarchy (geometric multigrid) need the same problem
     cdm = PETSc.coarse_dm(dm)
@@ -257,12 +251,12 @@ function solve_ex69(; N = 4, simplex = false, m = 1, n = 1, B = 1, vel_degree = 
     PETSc.set_snes_local_fem!(dm)
     u = PETSc.global_vec(dm)
     PETSc.solve!(u, snes)
-    iterations = PETSc.iteration_number(snes)
+    niter = PETSc.iteration_number(snes)
     L2_u = field_l2diff!(u, dm, 0, exact_u_ptr)
     L2_p = field_l2diff!(u, dm, 1, exact_p_ptr)
 
     foreach(PETSc.destroy!, (u, snes, dm))
-    return (; L2_u, L2_p, iterations, h = 1 / N)
+    return (; L2_u, L2_p, niter, h = 1 / N)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
@@ -270,21 +264,21 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     db = PETSc.global_options(petsclib)
     # Options left off the command line take the defaults of `solve_ex69`
     params = (;
-        N           = toint(get(db, :cells, 4)),
+        N           = get(db, :cells, 4),
         simplex     = get(db, :simplex, false),
         m           = get(db, :m, 1.0),
         n           = get(db, :n, 1),
         B           = get(db, :B, 1.0),
-        vel_degree  = toint(get(db, :vel_petscspace_degree, 2)),
-        pres_degree = toint(get(db, :pres_petscspace_degree, 1)),
+        vel_degree  = get(db, :vel_petscspace_degree, 2),
+        pres_degree = get(db, :pres_petscspace_degree, 1),
     )
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
-    coarse = solve_ex69(; params..., opts...)
-    fine = solve_ex69(; params..., opts..., N = 2params.N)
+    coarse = solve_ex69(; opts..., params...)
+    fine = solve_ex69(; opts..., params..., N = 2params.N)
     order_u, order_p = log2(coarse.L2_u / fine.L2_u), log2(coarse.L2_p / fine.L2_p)
     expected_u, expected_p = params.vel_degree + 1, params.pres_degree + 1
     for r in (coarse, fine)
-        rank0 && @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n", round(Int, 1 / r.h), r.iterations, r.L2_u, r.L2_p)
+        rank0 && @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n", round(Int, 1 / r.h), r.niter, r.L2_u, r.L2_p)
     end
     rank0 && @printf("observed order u %.2f (expected %d), p %.2f (expected %d)\n", order_u, expected_u, order_p, expected_p)
     order_u > expected_u - 0.3 || error("ex69: velocity L2 error converges with order $order_u, expected $expected_u")

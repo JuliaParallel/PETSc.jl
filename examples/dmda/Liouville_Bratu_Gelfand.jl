@@ -23,6 +23,9 @@
 using PETSc, MPI, Printf, OffsetArrays
 using LinearAlgebra: norm
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 # ============================================================================
 #   Physics
 # ============================================================================
@@ -103,11 +106,7 @@ end
 #   Solve
 # ============================================================================
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-# The command line goes into the options database, so -snes_monitor and the like apply
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
-
-toint(n) = n isa Integer ? Int(n) : parse(Int, n)
-toreal(a) = a isa Real ? Float64(a) : parse(Float64, a)
+PETSc.initialize(petsclib; options = cli)
 
 """
     solve_bratu(N = 17; dim = 2, lambda = 3, opts...)
@@ -117,7 +116,7 @@ Returns `(; N, niter, ψ_max, max_error)`, where `max_error` is the error agains
 """
 function solve_bratu(N = 17; dim = 2, lambda = 3.0, opts...)
     comm = MPI.COMM_WORLD
-    N, dim, λ = toint(N), toint(dim), toreal(lambda)
+    λ = lambda
     1 <= dim <= 3 || throw(ArgumentError("-dim takes 1, 2 or 3, got $dim"))
     da = PETSc.DMDA(
         petsclib, comm, ntuple(_ -> PETSc.DM_BOUNDARY_NONE, dim), ntuple(_ -> N, dim), 1;
@@ -127,8 +126,8 @@ function solve_bratu(N = 17; dim = 2, lambda = 3.0, opts...)
     PETSc.set_dm!(snes, da)
 
     F, J = PETSc.global_vec(da), PETSc.PetscMat(da)
-    PETSc.set_function!((F, snes, x) -> (residual!(F, PETSc.dm(snes), x, λ); 0), snes, F)
-    PETSc.set_snes_jacobian!((J, snes, x) -> (jacobian!(J, PETSc.dm(snes), x, λ); 0), snes, J)
+    PETSc.set_function!((F, snes, x) -> residual!(F, PETSc.dm(snes), x, λ), snes, F)
+    PETSc.set_snes_jacobian!((J, snes, x) -> jacobian!(J, PETSc.dm(snes), x, λ), snes, J)
 
     x = PETSc.global_vec(da)
     fill!(x, 0)
@@ -155,10 +154,10 @@ function solve_bratu(N = 17; dim = 2, lambda = 3.0, opts...)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(ARGS)
+    opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
     # Without -N, grids that solve in a few seconds in every dimension
-    N = toint(get(db, :N, 17))
+    N = get(db, :N, 17)
     params = (; dim = get(db, :dim, 2), lambda = get(db, :lambda, 3.0))
     r = [solve_bratu(n; opts..., params...) for n in (N, 2N - 1, 4N - 3)]
     # h halves from one grid to the next: errors e₁/e₂ = 2^p in 1-D, and in

@@ -32,8 +32,8 @@
 using PETSc, MPI, Printf
 using PETSc: LibPETSc
 
-# Command-line arguments when run as a script; none when included (tests, REPL)
-const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? collect(String, ARGS) : String[]
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 const PetscInt = PETSc.inttype(petsclib)
@@ -215,9 +215,6 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-toint(n) = n isa Integer ? Int(n) : parse(Int, n)
-tofloat(v) = v isa Real ? Float64(v) : parse(Float64, v)
-
 # GMRES with a full Schur-complement fieldsplit, LU on the velocity block and on
 # the 1/μ-scaled pressure mass matrix. Applied only when neither -ksp_type nor
 # -pc_type is given, so a run that picks its own solver gets exactly that.
@@ -238,12 +235,9 @@ solver_options(opts) = haskey(opts, :pc_type) || haskey(opts, :ksp_type) ? opts 
     solve_ex62(; dim = 2, N = 4, simplex = dim == 2, sol = "trig", μ = 1, vel_degree = 2, pres_degree = 1, opts...)
 
 Solve with `N` cells per side; `opts` are PETSc options for the mesh and the solver.
-Returns `(; L2_u, L2_p, iterations, h)`, the L² errors of velocity and pressure.
+Returns `(; L2_u, L2_p, niter, h)`, the L² errors of velocity and pressure.
 """
-function solve_ex62(; dim = 2, N = 4, simplex = toint(dim) == 2, sol = "trig", μ = 1, vel_degree = 2, pres_degree = 1, opts...)
-    dim, N = toint(dim), toint(N)
-    simplex = simplex isa Bool ? simplex : toint(simplex) != 0
-    μ = tofloat(μ)
+function solve_ex62(; dim = 2, N = 4, simplex = dim == 2, sol = "trig", μ = 1, vel_degree = 2, pres_degree = 1, opts...)
     dim in (2, 3) || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
     haskey(SOLUTIONS, sol) || throw(ArgumentError("-sol takes quadratic or trig, got $sol"))
     0 < μ < Inf || throw(ArgumentError("-mu must be positive and finite, got $μ"))
@@ -252,7 +246,7 @@ function solve_ex62(; dim = 2, N = 4, simplex = toint(dim) == 2, sol = "trig", �
 
     f0_u, u_e, p_e = SOLUTIONS[sol]
     dm = PETSc.DMPlex(petsclib, comm, dim, simplex, fill(N, dim); opts...)
-    set_stokes!(dm, dim, simplex, μ, f0_u, u_e, p_e; vel_degree = toint(vel_degree), pres_degree = toint(pres_degree))
+    set_stokes!(dm, dim, simplex, μ, f0_u, u_e, p_e; vel_degree, pres_degree)
 
     # The coarse levels of -dm_refine_hierarchy (geometric multigrid) need the same problem
     cdm = PETSc.coarse_dm(dm)
@@ -267,21 +261,21 @@ function solve_ex62(; dim = 2, N = 4, simplex = toint(dim) == 2, sol = "trig", �
     PETSc.set_snes_local_fem!(dm)
     u = PETSc.global_vec(dm)
     PETSc.solve!(u, snes)
-    iterations = PETSc.iteration_number(snes)
+    niter = PETSc.iteration_number(snes)
     L2_u = field_l2diff!(u, dm, 0, u_e)
     L2_p = field_l2diff!(u, dm, 1, p_e)
 
     foreach(PETSc.destroy!, (u, snes, dm))
-    return (; L2_u, L2_p, iterations, h = 1 / N)
+    return (; L2_u, L2_p, niter, h = 1 / N)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
-    dim = toint(get(db, :dim, 2))
+    dim = get(db, :dim, 2)
     params = (;
         dim,
-        N           = toint(get(db, :N, 4)),
+        N           = get(db, :N, 4),
         simplex     = get(db, :simplex, dim == 2),
         sol         = get(db, :sol, "trig"),
         μ           = get(db, :mu, 1.0),
@@ -289,14 +283,14 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
         pres_degree = get(db, :pres_petscspace_degree, 1),
     )
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
-    coarse = solve_ex62(; params..., opts...)
-    rank0 && @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n", params.N, coarse.iterations, coarse.L2_u, coarse.L2_p)
+    coarse = solve_ex62(; opts..., params...)
+    rank0 && @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n", params.N, coarse.niter, coarse.L2_u, coarse.L2_p)
     if params.sol == "quadratic"
         max(coarse.L2_u, coarse.L2_p) < 1e-8 || error("ex62: Taylor-Hood must reproduce the quadratic solution, L2 errors $(coarse.L2_u), $(coarse.L2_p)")
     else
-        fine = solve_ex62(; params..., opts..., N = 2params.N)
+        fine = solve_ex62(; opts..., params..., N = 2params.N)
         order_u, order_p = log2(coarse.L2_u / fine.L2_u), log2(coarse.L2_p / fine.L2_p)
-        rank0 && @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n", 2params.N, fine.iterations, fine.L2_u, fine.L2_p)
+        rank0 && @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n", 2params.N, fine.niter, fine.L2_u, fine.L2_p)
         rank0 && @printf("observed order u %.2f (expected 3), p %.2f (expected 2)\n", order_u, order_p)
         2.7 < order_u < 3.4 || error("ex62: velocity L2 error converges with order $order_u, expected 3")
         1.7 < order_p < 2.5 || error("ex62: pressure L2 error converges with order $order_p, expected 2")

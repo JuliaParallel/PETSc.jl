@@ -55,8 +55,8 @@ import Gmsh: gmsh
 
 include("vtk_tensor.jl")
 
-# Command-line arguments when run as a script; none when included (tests, REPL)
-const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? collect(String, ARGS) : String[]
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 const PetscInt = PETSc.inttype(petsclib)
@@ -393,9 +393,6 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-toint(n) = n isa Integer ? Int(n) : parse(Int, n)
-tofloat(v) = v isa Real ? Float64(v) : parse(Float64, v)
-
 # GMRES with a full Schur-complement fieldsplit, LU on the velocity block and on
 # the 1/η_ve-scaled pressure mass matrix. Applied only when neither -ksp_type nor
 # -pc_type is given, so a run that picks its own solver gets exactly that.
@@ -427,10 +424,10 @@ const MATERIAL_OPTIONS = (
     (:rho_bg, :rho_inclusion, 1.0), (:G_bg, :G_inclusion, Inf),
 )
 
-# Material constants of both phases, from the options
-function material_constants(opts)
-    matrix    = [tofloat(get(opts, name, default)) for (name, _, default) in MATERIAL_OPTIONS]
-    inclusion = [tofloat(get(opts, name, m)) for ((_, name, _), m) in zip(MATERIAL_OPTIONS, matrix)]
+# Material constants of both phases, from the options database `db`
+function material_constants(db)
+    matrix    = [get(db, name, default) for (name, _, default) in MATERIAL_OPTIONS]
+    inclusion = [get(db, name, m) for ((_, name, _), m) in zip(MATERIAL_OPTIONS, matrix)]
     for (η₀, ε₀, n, η_min, η_max, ρ, G) in (matrix, inclusion)
         0 <  η₀    <  Inf || throw(ArgumentError("-mu must be positive and finite, got $η₀"))
         0 <  ε₀    <  Inf || throw(ArgumentError("-eps0 must be positive and finite, got $ε₀"))
@@ -448,22 +445,20 @@ linear_viscous(law) = law[3] == 1 && law[4] == 0 && law[5] == Inf && law[7] == I
 
 """
     solve_ex62b(; dim = 2, sol = "trig", mesh_h = 0.25, mesh_h_inclusion = mesh_h / 2, R = 0.3,
-                exx_bg = 1, eyy_bg = -1, gravity = 1, dt = 1, nsteps = 1,
-                vel_degree = 2, pres_degree = 1, vtk_output = nothing, opts...)
+                exx_bg = 1.0, eyy_bg = -1.0, gravity = 1.0, dt = 1.0, nsteps = 1,
+                vel_degree = 2, pres_degree = 1, vtk_output = nothing,
+                materials = material_constants(PETSc.global_options(petsclib)), opts...)
 
-Take `nsteps` steps of `dt`; `opts` are the material options (see the header)
-and PETSc options for the mesh and the solver. Returns `(; L2_u, L2_p, iterations, τII)`:
-the L² errors of velocity and pressure (NaN for bg and grav), the Newton iterations
-of each step, and the smallest and largest τ_II over the cells after the last step.
+Take `nsteps` steps of `dt`; `materials` are the constants of the matrix and the inclusion, by default from the material options (see the header), and `opts` are PETSc options for the mesh and the solver.
+Returns `(; L2_u, L2_p, iterations, τII)`: the L² errors of velocity and pressure (NaN for bg and grav), the Newton iterations of each step, and the smallest and largest τ_II over the cells after the last step.
 """
-function solve_ex62b(; dim = 2, sol = "trig", mesh_h = 0.25, mesh_h_inclusion = nothing, R = 0.3,
-        exx_bg = 1, eyy_bg = -1, gravity = 1, dt = 1, nsteps = 1,
-        vel_degree = 2, pres_degree = 1, vtk_output = nothing, opts...)
-    dim, nsteps = toint(dim), toint(nsteps)
-    h, R, g, Δt = tofloat(mesh_h), tofloat(R), tofloat(gravity), tofloat(dt)
-    h_inclusion = mesh_h_inclusion === nothing ? h / 2 : tofloat(mesh_h_inclusion)
-    rates = (tofloat(exx_bg), tofloat(eyy_bg), -tofloat(exx_bg) - tofloat(eyy_bg))
-    matrix, inclusion = material_constants(opts)
+function solve_ex62b(; dim = 2, sol = "trig", mesh_h = 0.25, mesh_h_inclusion = mesh_h / 2, R = 0.3,
+        exx_bg = 1.0, eyy_bg = -1.0, gravity = 1.0, dt = 1.0, nsteps = 1,
+        vel_degree = 2, pres_degree = 1, vtk_output = nothing,
+        materials = material_constants(PETSc.global_options(petsclib)), opts...)
+    h, h_inclusion, g, Δt = mesh_h, mesh_h_inclusion, gravity, dt
+    rates = (exx_bg, eyy_bg, -exx_bg - eyy_bg)
+    matrix, inclusion = materials
     dim in (2, 3)          || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
     haskey(PROBLEMS, sol)  || throw(ArgumentError("-sol takes trig, bg or grav, got $sol"))
     0 < R < 1              || throw(ArgumentError("-R must lie in (0, 1), got $R"))
@@ -479,7 +474,7 @@ function solve_ex62b(; dim = 2, sol = "trig", mesh_h = 0.25, mesh_h_inclusion = 
     # Mesh, Stokes problem, and the auxiliary field [phase, τ_old] on a clone
     dm = load_inclusion_mesh(comm; dim, h, h_inclusion, R, opts...)
     f0_u, u_b, p_e = PROBLEMS[sol]
-    fe_u = set_stokes!(dm, dim, [matrix; inclusion; g; Δt], f0_u, u_b; vel_degree = toint(vel_degree), pres_degree = toint(pres_degree))
+    fe_u = set_stokes!(dm, dim, [matrix; inclusion; g; Δt], f0_u, u_b; vel_degree, pres_degree)
     dm_aux = clone_with_fields(dm, fe_u, (discontinuous_fe(dim, 1, 0, "phase_"), discontinuous_fe(dim, dim^2, 0, "tau_")))
     aux, aux_next = initial_aux!(PETSc.local_vec(dm_aux), dm_aux), PETSc.global_vec(dm_aux)
     foreach(d -> PETSc.set_auxiliary_vec!(d, aux), (dm, dm_aux))
@@ -542,16 +537,16 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
     params = (;
-        dim              = toint(get(db, :dim, 2)),
+        dim              = get(db, :dim, 2),
         sol              = get(db, :sol, "trig"),
         mesh_h           = get(db, :mesh_h, 0.25),
-        mesh_h_inclusion = get(db, :mesh_h_inclusion, nothing),
+        mesh_h_inclusion = get(db, :mesh_h_inclusion, get(db, :mesh_h, 0.25) / 2),
         R                = get(db, :R, 0.3),
-        exx_bg           = tofloat(get(db, :exx_bg, 1.0)),
-        eyy_bg           = tofloat(get(db, :eyy_bg, -1.0)),
+        exx_bg           = get(db, :exx_bg, 1.0),
+        eyy_bg           = get(db, :eyy_bg, -1.0),
         gravity          = get(db, :gravity, 1.0),
-        dt               = tofloat(get(db, :dt, 1.0)),
-        nsteps           = toint(get(db, :nsteps, 1)),
+        dt               = get(db, :dt, 1.0),
+        nsteps           = get(db, :nsteps, 1),
         vel_degree       = get(db, :vel_degree, 2),
         pres_degree      = get(db, :pres_degree, 1),
         vtk_output       = get(db, :vtk_output, nothing),
@@ -560,7 +555,7 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
     if sol == "trig"
         # Without -dm_refine, the Gmsh mesh refined once and twice
-        refine = toint(get(db, :dm_refine, 1))
+        refine = get(db, :dm_refine, 1)
         coarse = solve_ex62b(; opts..., params..., dm_refine = refine)
         fine = solve_ex62b(; opts..., params..., dm_refine = refine + 1)
         order_u, order_p = log2(coarse.L2_u / fine.L2_u), log2(coarse.L2_p / fine.L2_p)
@@ -570,7 +565,7 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
         order_p > 1.7 || error("ex62b: pressure L2 error converges with order $order_p, expected 2")
     else
         result = solve_ex62b(; opts..., params...)
-        matrix, inclusion = material_constants(opts)
+        matrix, inclusion = material_constants(db)
         if sol == "bg" && uniform(matrix, inclusion)
             # Backward Euler Maxwell in a uniform flow: τ_II = 2η ε_II (1 − r^k), r = η/(η + GΔt)
             η₀, ε₀, n, η_min, η_max, _, G = matrix

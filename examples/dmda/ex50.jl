@@ -26,6 +26,9 @@
 =#
 using PETSc, MPI, Printf, OffsetArrays
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 # ============================================================================
 #   Physics
 # ============================================================================
@@ -106,7 +109,7 @@ function node_rank()
 end
 
 # Without -gpu, everything runs on the CPU
-const gpu = get(PETSc.parse_options(ARGS), :gpu, "none")
+const gpu = get(PETSc.parse_options(cli), :gpu, "none")
 if gpu == "cuda"
     using CUDA
 elseif gpu == "hip"
@@ -130,14 +133,11 @@ else
 end
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-# The command line goes into the options database, so -ksp_monitor and the like apply
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+PETSc.initialize(petsclib; options = cli)
 
 # ============================================================================
 #   Solve
 # ============================================================================
-toint(n) = n isa Integer ? Int(n) : parse(Int, n)
-
 """
     solve_ex50(N = 32; opts...)
 
@@ -149,7 +149,7 @@ function solve_ex50(N = 32; opts...)
     # CG and GAMG unless opts or the command line choose another solver
     opts = (; ksp_type = "cg", pc_type = "gamg", ksp_rtol = 1e-12, opts..., gpu_options...)
     da = PETSc.DMDA(
-        petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (toint(N), toint(N)), 1;
+        petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (N, N), 1;
         stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...,
     )
     ksp = PETSc.KSP(da; opts...)
@@ -162,7 +162,6 @@ function solve_ex50(N = 32; opts...)
         nullspace = PETSc.mat_nullspace_create(petsclib, comm; has_const = true)
         PETSc.set_nullspace!(jac, nullspace)
         PETSc.destroy!(nullspace)               # jac keeps its own reference
-        return 0
     end
 
     # b = f hx hy. Its cell sum is zero by symmetry, so b is in the range of
@@ -184,10 +183,10 @@ function solve_ex50(N = 32; opts...)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(ARGS)
+    opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
     # Without -N, a grid that solves in well under a second
-    N = toint(get(db, :N, 32))
+    N = get(db, :N, 32)
     coarse, fine = solve_ex50(N; opts...), solve_ex50(2N; opts...)
     order = log(coarse.L2 / fine.L2) / log(fine.final_grid[1] / coarse.final_grid[1])
     MPI.Comm_rank(MPI.COMM_WORLD) == 0 && @printf("Observed order %.3f, expected 2\n", order)

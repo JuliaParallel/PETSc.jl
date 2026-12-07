@@ -21,8 +21,11 @@
 using PETSc, MPI
 using LinearAlgebra: norm, axpy!
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+PETSc.initialize(petsclib; options = cli)
 
 # ============================================================================
 #   Physics
@@ -91,20 +94,14 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-toint(n)   = n isa Integer ? Int(n) : parse(Int, n)
-tofloat(x) = x isa Real ? Float64(x) : parse(Float64, x)
-
 """
     solve_ex1(; nx = 10, a = 1.0, b = 2.0, c = 1.0, opts...)
 
-Solve the mixed problem on `nx` elements (`-stag_grid_x` overrides it); `opts`
-are PETSc options for the DMStag and the KSP. Numbers may be given as strings,
-as on the command line. Returns `(; nx, error, iterations)`, `error` being
-‖x − x_exact‖₂ / ‖x_exact‖₂ over all unknowns.
+Solve the mixed problem on `nx` elements (`-stag_grid_x` overrides it); `opts` are PETSc options for the DMStag and the KSP.
+Returns `(; nx, rel_error, niter)`, `rel_error` being ‖x − x_exact‖₂ / ‖x_exact‖₂ over all unknowns.
 """
 function solve_ex1(; nx = 10, a = 1.0, b = 2.0, c = 1.0, opts...)
-    a, b, c = tofloat.((a, b, c))
-    dm = PETSc.DMStag(petsclib, MPI.COMM_WORLD, (PETSc.DM_BOUNDARY_NONE,), (toint(nx),), (1, 1);
+    dm = PETSc.DMStag(petsclib, MPI.COMM_WORLD, (PETSc.DM_BOUNDARY_NONE,), (nx,), (1, 1);
                       stencil_width = 1, stencil_type = :box, opts...)
     PETSc.set_uniform_coordinates!(dm, (0.0,), (1.0,))
     nx = size(dm)[1]
@@ -122,25 +119,25 @@ function solve_ex1(; nx = 10, a = 1.0, b = 2.0, c = 1.0, opts...)
                     fieldsplit_0_ksp_type = "preonly", fieldsplit_1_ksp_type = "preonly",
                     fieldsplit_1_pc_type = "gamg", opts...)
     PETSc.solve!(x, ksp, rhs)
-    iterations = PETSc.iteration_number(ksp)
+    niter = PETSc.iteration_number(ksp)
 
-    # error = ‖x − x_exact‖ / ‖x_exact‖
+    # ‖x − x_exact‖ / ‖x_exact‖
     x_exact = fill_fields!(PETSc.global_vec(dm), dm, (_, x) -> u_exact(x, a, b, c), (_, x) -> p_exact(x, a, b, c))
     scale = norm(x_exact)
     axpy!(-1, x_exact, x)
-    error = norm(x) / scale
+    rel_error = norm(x) / scale
 
     foreach(PETSc.destroy!, (x_exact, ksp, x, A, rhs, dm))
-    return (; nx, error, iterations)
+    return (; nx, rel_error, niter)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     db = PETSc.global_options(petsclib)
     params = (; nx = get(db, :nx, 10), a = get(db, :a, 1.0), b = get(db, :b, 2.0), c = get(db, :c, 1.0))
-    result = solve_ex1(; PETSc.parse_options(ARGS)..., params...)
+    result = solve_ex1(; PETSc.parse_options(cli)..., params...)
     MPI.Comm_rank(MPI.COMM_WORLD) == 0 &&
-        println("$(result.nx) elements, $(result.iterations) GMRES iterations, relative error $(result.error)")
+        println("$(result.nx) elements, $(result.niter) GMRES iterations, relative error $(result.rel_error)")
     # Exact for a quadratic: only the solver's 10⁻¹² residual remains, times κ(A) ~ nx²
-    result.error < 1e-12 * result.nx^2 || error("dmstag_ex1: relative error $(result.error) is above roundoff")
+    result.rel_error < 1e-12 * result.nx^2 || error("dmstag_ex1: relative error $(result.rel_error) is above roundoff")
     PETSc.finalize(petsclib)
 end

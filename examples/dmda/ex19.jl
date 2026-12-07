@@ -42,6 +42,9 @@ using PETSc, MPI, KernelAbstractions, Printf
 using LinearAlgebra: norm
 using PETSc: LibPETSc
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 # ============================================================================
 #   Physics
 # ============================================================================
@@ -236,7 +239,7 @@ function node_rank()
 end
 
 # Without -gpu, everything runs on the CPU
-const gpu = get(PETSc.parse_options(ARGS), :gpu, "none")
+const gpu = get(PETSc.parse_options(cli), :gpu, "none")
 if gpu == "cuda"
     using CUDA
 elseif gpu == "hip"
@@ -267,16 +270,11 @@ function to_device(a)
 end
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-# The command line goes into the options database, which the DMDA and the SNES
-# read: -da_grid_x, -snes_monitor, -log_view and the like
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+PETSc.initialize(petsclib; options = cli)
 
 # ============================================================================
 #   Solve
 # ============================================================================
-toint(n) = n isa Integer ? Int(n) : parse(Int, n)
-toreal(a) = a isa Real ? Float64(a) : parse(Float64, a)
-
 """
     solve_ex19(N = 25; lidvelocity = 1/(mx·my), prandtl = 1, grashof = 1, opts...)
 
@@ -288,19 +286,19 @@ function solve_ex19(N = 25; lidvelocity = nothing, prandtl = 1.0, grashof = 1.0,
     comm = MPI.COMM_WORLD
     opts = (; opts..., gpu_options...)
     da = PETSc.DMDA(
-        petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (toint(N), toint(N)), 4;
+        petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (N, N), 4;
         stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...,
     )
     snes = PETSc.SNES(petsclib, comm; opts...)
     PETSc.set_dm!(snes, da)
 
     grid = PETSc.info(da).global_size
-    lid = isnothing(lidvelocity) ? 1 / prod(grid) : toreal(lidvelocity)
-    params = (; lid, prandtl = toreal(prandtl), grashof = toreal(grashof))
+    lid = isnothing(lidvelocity) ? 1 / prod(grid) : lidvelocity
+    params = (; lid, prandtl, grashof)
 
     x = initial_guess!(PETSc.global_vec(da), da, params)
     F = similar(x)
-    PETSc.set_function!((F, snes, x) -> (residual!(F, PETSc.dm(snes), x, params); 0), snes, F)
+    PETSc.set_function!((F, snes, x) -> residual!(F, PETSc.dm(snes), x, params), snes, F)
 
     # Multigrid calls this for every level, each with its own SNES and DM: on
     # the finest grid (da) the kernels above fill the Jacobian, on coarser grids
@@ -314,7 +312,6 @@ function solve_ex19(N = 25; lidvelocity = nothing, prandtl = 1.0, grashof = 1.0,
         else
             LibPETSc.SNESComputeJacobianDefaultColor(petsclib, snes, x, J, J, C_NULL)
         end
-        return 0
     end
 
     fnorm0 = norm(residual!(F, da, x, params))
@@ -330,10 +327,11 @@ function solve_ex19(N = 25; lidvelocity = nothing, prandtl = 1.0, grashof = 1.0,
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(ARGS)
+    opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
+    lid = get(db, :lidvelocity, nothing)
+    params = (; lidvelocity = isnothing(lid) ? nothing : parse(Float64, lid), prandtl = get(db, :prandtl, 1.0), grashof = get(db, :grashof, 1.0))
     # Without -N, the grid of ex19.c's tests (4 × 4 refined three times)
-    params = (; lidvelocity = get(db, :lidvelocity, nothing), prandtl = get(db, :prandtl, 1.0), grashof = get(db, :grashof, 1.0))
     r = solve_ex19(get(db, :N, 25); opts..., params...)
     # ex19.c's defaults and its reference output, snes/tutorials/output/ex19_1.out
     if r.grid == (25, 25) && r.params == (; lid = 1 / 625, prandtl = 1.0, grashof = 1.0)

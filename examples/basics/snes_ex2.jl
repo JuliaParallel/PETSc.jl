@@ -19,9 +19,11 @@ using PETSc, MPI, Printf
 using ForwardDiff: jacobian
 using SparseArrays: sparse
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-# The command line goes into the options database, so -snes_monitor and the like apply
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+PETSc.initialize(petsclib; options = cli)
 
 # The residual: the boundary values, and u″ + u² − f inside
 function residual!(F, u, x)
@@ -66,17 +68,19 @@ function solve_snes_ex2(n = 21; ad_jacobian = false, opts...)
     F = PETSc.PetscVec(petsclib, zeros(n))
 
     snes = PETSc.SNES(petsclib, MPI.COMM_SELF; snes_rtol = 1e-12, opts...)
-    
-    PETSc.set_function!((F, _, u) -> (PETSc.with_local_array!((F, u); write = (true, false)) do F, u
-        residual!(F, u, x)
-    end; 0), snes, F)
+
+    PETSc.set_function!(snes, F) do F, _, u
+        PETSc.with_local_array!((F, u); write = (true, false)) do F, u
+            residual!(F, u, x)
+        end
+    end
 
     PETSc.set_snes_jacobian!(snes, J) do J, _, u
         # u[:] copies the iterate into a Vector; J[i, j] = v sets one entry
         jacobian!(J, u[:], x)
         PETSc.assemble!(J)
     end
-    
+
     PETSc.solve!(u, snes)
 
     result = (; u = u[:], niter = PETSc.iteration_number(snes))
@@ -85,9 +89,9 @@ function solve_snes_ex2(n = 21; ad_jacobian = false, opts...)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    r = solve_snes_ex2(; ad_jacobian = get(PETSc.global_options(petsclib), :ad_jacobian, nothing) !== nothing)
-    error = maximum(abs.(r.u .- range(0, 1; length = length(r.u)) .^ 3))
-    @printf("%d Newton iterations, max |u − x³| = %.3e\n", r.niter, error)
-    error < 1e-10 || Base.error("u differs from x³ by $error")
+    r = solve_snes_ex2(; ad_jacobian = get(PETSc.global_options(petsclib), :ad_jacobian, false))
+    max_error = maximum(abs.(r.u .- range(0, 1; length = length(r.u)) .^ 3))
+    @printf("%d Newton iterations, max |u − x³| = %.3e\n", r.niter, max_error)
+    max_error < 1e-10 || error("u differs from x³ by $max_error")
     PETSc.finalize(petsclib)
 end

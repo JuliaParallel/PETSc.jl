@@ -18,8 +18,11 @@
 using PETSc, MPI
 using LinearAlgebra: norm, axpy!
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+PETSc.initialize(petsclib; options = cli)
 
 # ============================================================================
 #   Physics
@@ -74,18 +77,14 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-toint(n) = n isa Integer ? Int(n) : parse(Int, n)
-
 """
     solve_ex8(; N = 64, opts...)
 
-Solve the Poisson problem on `N` elements (`-stag_grid_x` overrides it); `opts`
-are PETSc options for the DMStag and the KSP. `N` may be a string, as on the
-command line. Returns `(; N, error, iterations)`, `error` being the largest
-error at a vertex relative to the largest |u|.
+Solve the Poisson problem on `N` elements (`-stag_grid_x` overrides it); `opts` are PETSc options for the DMStag and the KSP.
+Returns `(; N, rel_error, niter)`, `rel_error` being the largest error at a vertex relative to the largest |u|.
 """
 function solve_ex8(; N = 64, opts...)
-    dm = PETSc.DMStag(petsclib, MPI.COMM_WORLD, (PETSc.DM_BOUNDARY_NONE,), (toint(N),), (1, 0);
+    dm = PETSc.DMStag(petsclib, MPI.COMM_WORLD, (PETSc.DM_BOUNDARY_NONE,), (N,), (1, 0);
                       stencil_width = 1, stencil_type = :box, opts...)
     N = size(dm)[1]
     x(i) = (i - 1) / N
@@ -101,23 +100,23 @@ function solve_ex8(; N = 64, opts...)
     PETSc.set_dm_active!(ksp, false)
     u = PETSc.global_vec(dm)
     PETSc.solve!(u, ksp, b)
-    iterations = PETSc.iteration_number(ksp)
+    niter = PETSc.iteration_number(ksp)
 
-    # error = max |u − u_exact| / max |u_exact|
+    # max |u − u_exact| / max |u_exact|
     err = fill_vertices!(PETSc.global_vec(dm), dm, i -> u_exact(x(i)))
     scale = norm(err, Inf)
     axpy!(-1, u, err)
-    error = norm(err, Inf) / scale
+    rel_error = norm(err, Inf) / scale
 
     foreach(PETSc.destroy!, (err, u, ksp, b, A, dm))
-    return (; N, error, iterations)
+    return (; N, rel_error, niter)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    result = solve_ex8(; PETSc.parse_options(ARGS)..., N = get(PETSc.global_options(petsclib), :N, 64))
+    result = solve_ex8(; PETSc.parse_options(cli)..., N = get(PETSc.global_options(petsclib), :N, 64))
     MPI.Comm_rank(MPI.COMM_WORLD) == 0 &&
-        println("$(result.N) elements, $(result.iterations) CG iterations, relative error $(result.error)")
+        println("$(result.N) elements, $(result.niter) CG iterations, relative error $(result.rel_error)")
     # Exact for a cubic: only the solver's 10⁻¹² residual remains, times κ(A) ~ N²
-    result.error < 1e-12 * result.N^2 || error("dmstag_ex8: relative error $(result.error) is above roundoff")
+    result.rel_error < 1e-12 * result.N^2 || error("dmstag_ex8: relative error $(result.rel_error) is above roundoff")
     PETSc.finalize(petsclib)
 end

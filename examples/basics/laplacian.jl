@@ -15,9 +15,11 @@
 using PETSc, MPI, Printf
 using SparseArrays: spdiagm
 
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-# The command line goes into the options database, so -ksp_monitor and the like apply
-PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+PETSc.initialize(petsclib; options = cli)
 
 exact(x) = sin(2π * x)
 forcing(x) = 4π^2 * sin(2π * x)
@@ -41,10 +43,8 @@ function solve_laplacian(N)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(ARGS)
-    db = PETSc.global_options(petsclib)
     # Without -N, a grid that solves in well under a second
-    N = parse(Int, string(get(db, :N, 201)))
+    N = get(PETSc.global_options(petsclib), :N, 201)
     e₁, e₂ = solve_laplacian(N), solve_laplacian(2N - 1)
     order = log2(e₁ / e₂)
     @printf("N = %d: max error %.3e; N = %d: %.3e; observed order %.3f, expected 2\n", N, e₁, 2N - 1, e₂, order)

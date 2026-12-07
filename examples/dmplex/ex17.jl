@@ -33,8 +33,8 @@
 using PETSc, MPI, Printf
 using PETSc: LibPETSc
 
-# Command-line arguments when run as a script; none when included (tests, REPL)
-const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? collect(String, ARGS) : String[]
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
 # ============================================================================
 #   GPU selection (-gpu cuda or -gpu hip)
@@ -264,20 +264,16 @@ const rigid_body_modes_ptr = @cfunction(rigid_body_modes, Cint, (Ptr{Cvoid}, Pet
 # ============================================================================
 #   Solve
 # ============================================================================
-toint(n) = n isa Integer ? Int(n) : parse(Int, n)
-tofloat(v) = v isa Real ? Float64(v) : parse(Float64, v)
-
 """
     solve_ex17(; dim = 2, N = 4, degree = 1, sol_type = "elas_quad", μ = 1, λ = 1, N_traction = -1, opts...)
 
 Solve with `N` cells per side and Q`degree` elements; `opts` are PETSc options for the mesh and the solver.
-Returns `(; L2, iterations, h)`, with `L2` the L² error, `nothing` for `elas_ge`.
+Returns `(; L2, niter, h)`, with `L2` the L² error, `nothing` for `elas_ge`.
 """
 function solve_ex17(; dim = 2, N = 4, degree = 1, sol_type = "elas_quad", μ = 1, λ = 1, N_traction = -1, opts...)
-    dim, N, degree = toint(dim), toint(N), toint(degree)
     dim in (2, 3) || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
     haskey(PROBLEMS, sol_type) || throw(ArgumentError("-sol_type takes one of $(join(keys(PROBLEMS), ", ")), got $sol_type"))
-    params = Ref((tofloat(μ), tofloat(λ), tofloat(N_traction)))
+    params = Ref(Float64.((μ, λ, N_traction)))
     0 < params[][1] || throw(ArgumentError("-mu must be positive, got $(params[][1])"))
     comm = MPI.COMM_WORLD
     opts = (; ksp_type = "cg", pc_type = "gamg", opts..., gpu_options...)
@@ -314,12 +310,12 @@ function solve_ex17(; dim = 2, N = 4, degree = 1, sol_type = "elas_quad", μ = 1
         PETSc.set_snes_local_fem!(dm)
         u = PETSc.global_vec(dm)
         PETSc.solve!(u, snes)
-        iterations = PETSc.iteration_number(snes)
+        niter = PETSc.iteration_number(snes)
         L2 = sol_type == "elas_ge" ? nothing : PETSc.l2diff(dm, 0.0, [exact], [ctx], u)
     end
 
     foreach(PETSc.destroy!, (u, snes, dm))
-    return (; L2, iterations, h = 1 / N)
+    return (; L2, niter, h = 1 / N)
 end
 
 # Order k + 1 for the smooth solutions with Q_k, `:exact` where Q_k holds u_e, `nothing` without u_e
@@ -335,8 +331,8 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     db = PETSc.global_options(petsclib)
     params = (;
         dim        = get(db, :dim, 2),
-        N          = toint(get(db, :N, 4)),
-        degree     = toint(get(db, :displacement_petscspace_degree, 1)),
+        N          = get(db, :N, 4),
+        degree     = get(db, :displacement_petscspace_degree, 1),
         sol_type   = get(db, :sol_type, "elas_quad"),
         μ          = get(db, :mu, 1.0),
         λ          = get(db, :lambda, 1.0),
@@ -344,11 +340,11 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     )
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
     expected = expected_order(params.sol_type, params.degree)
-    coarse = solve_ex17(; params..., opts...)
-    rank0 && @printf("N = %3d: %d Newton iterations\n", params.N, coarse.iterations)
+    coarse = solve_ex17(; opts..., params...)
+    rank0 && @printf("N = %3d: %d Newton iterations\n", params.N, coarse.niter)
     rank0 && !isnothing(coarse.L2) && @printf("N = %3d: L2 error %.3e\n", params.N, coarse.L2)
     if expected isa Integer
-        fine = solve_ex17(; params..., opts..., N = 2params.N)
+        fine = solve_ex17(; opts..., params..., N = 2params.N)
         order = log2(coarse.L2 / fine.L2)
         rank0 && @printf("N = %3d: L2 error %.3e, observed order %.2f (expected %d)\n", 2params.N, fine.L2, order, expected)
         expected - 0.2 < order < expected + 0.3 || error("ex17: L2 error converges with order $order, expected $expected")

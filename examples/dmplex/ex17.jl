@@ -1,551 +1,359 @@
-# EXCLUDE FROM TESTING
+# INCLUDE IN MPI TEST
 #=
-  ex17.jl — Julia port of PETSc snes/tutorials/ex17.c
-  Linear elasticity in 2D and 3D with finite elements (DMPLEX + PetscFE).
+  ex17.jl: linear elasticity −∇·σ(u) = f on the unit square or cube with PetscFE
+  Port of PETSc snes/tutorials/ex17.c
 
-  Solves: −∇·σ(u) = f   in Ω = (0,1)^dim
-  where σ = λ tr(ε) I + 2μ ε  (linear isotropic elasticity)
-        ε = ½(∇u + ∇uᵀ)       (small-strain tensor)
+  σ = 2μ ε(u) + λ (∇·u) I with ε = ½(∇u + ∇uᵀ) (-sol_type elas_*), or σ = μ∇u,
+  the vector Laplacian (-sol_type vlap_*). Exact solutions (-sol_type):
+    vlap_quad, elas_quad   u = (x², y² − 2xy, z² − 2yz), Dirichlet on every face
+    vlap_trig, elas_trig   u = (sin 2πx, sin 2πy − 2xy, sin 2πz − 2yz), Dirichlet
+    elas_axial_disp        uniaxial stress σ_xx = −N: traction −N on x = 1,
+                           roller supports on x = 0, y = 0 (and z = 0); plane strain in 2D
+    elas_uniform_strain    u = (0.1x + 0.3y, 0.3x + 0.25y, 0), Dirichlet
+    elas_ge                u = 0 on x = 0, u_x = 0.1 on x = 1; no exact solution
+  Q_k Lagrange elements on quadrilaterals or hexahedra (k = -displacement_petscspace_degree,
+  default 1), CG with algebraic multigrid (GAMG) given the rigid-body modes as near-null space.
+  The assembly runs on the CPU (the pointwise functions are Julia callbacks);
+  with -gpu only the Vecs, the Mat and the solve with GAMG live on the device.
 
-  Material parameters (command-line overridable):
-    -mu     N   shear modulus λ              (default 1.0)
-    -lambda N   Lamé's first parameter μ    (default 1.0)
-    -N      N   tension on right wall (axial_disp only) (default −1.0)
+  Oracle: degree k converges as O(h^(k+1)) in L² for the smooth solutions, the
+  quadratic ones are exact for k ≥ 2 and the linear ones (axial, uniform strain)
+  for every k. The default run solves elas_quad with Q1 on N and 2N cells per side
+  and checks order 2.
 
-  Solution types (-sol_type):
-    vlap_quad      — vector Laplacian, quadratic exact solution
-    elas_quad      — linear elasticity, quadratic exact solution (default)
-    vlap_trig      — vector Laplacian, trigonometric exact solution
-    elas_trig      — linear elasticity, trig exact solution
-    elas_axial_disp  — axial displacement; mixed Dirichlet/Neumann BCs
-                       requires -dm_plex_separate_marker
-    elas_uniform_strain — uniform strain; Dirichlet BCs with known exact solution
-    elas_ge        — geological engineering; Dirichlet shift on right wall,
-                     no analytical exact solution
+  Options: -dim 2|3, -N cells per side, -sol_type, -mu shear modulus (default 1),
+  -lambda Lamé's first parameter (default 1), -N_traction N (default −1, a pull).
 
-  Near-null space for AMG:
-    -near_nullspace false   disable rigid-body-mode near-null space (default: true)
-
-  ── Basic usage ────────────────────────────────────────────────────────────────
-
-  2D Q1 elasticity, quadratic exact solution:
-    julia --project examples/dmplex/ex17.jl \
-          -dm_plex_simplex 0 -dm_plex_box_faces 4,4 \
-          -sol_type elas_quad -displacement_petscspace_degree 1
-
-  Check convergence (compares FEM solution to exact solution):
-    julia --project examples/dmplex/ex17.jl \
-          -dm_plex_simplex 0 -sol_type elas_quad \
-          -displacement_petscspace_degree 2 -dmsnes_check .0001
-
-  2D P1 triangle mesh (requires the default triangle mesher in PETSc_jll):
-    julia --project examples/dmplex/ex17.jl \
-          -sol_type vlap_quad -displacement_petscspace_degree 1 \
-          -dm_refine 2
-
-  3D Q1 hex mesh:
-    julia --project examples/dmplex/ex17.jl \
-          -dm_plex_dim 3 -dm_plex_simplex 0 -dm_plex_box_faces 3,3,3 \
-          -sol_type elas_quad -displacement_petscspace_degree 1
-
-  ── Solver variants ────────────────────────────────────────────────────────────
-
-  Direct solver (exact):
-    julia --project examples/dmplex/ex17.jl \
-          -dm_plex_simplex 0 -dm_plex_box_faces 4,4 \
-          -sol_type elas_quad -pc_type lu
-
-  GAMG (algebraic multigrid) with rigid-body near-null space:
-    julia --project examples/dmplex/ex17.jl \
-          -dm_plex_simplex 0 -dm_plex_box_faces 8,8 \
-          -sol_type elas_quad -pc_type gamg -ksp_type cg
-
-  Geometric multigrid (3 refinement levels):
-    julia --project examples/dmplex/ex17.jl \
-          -dm_plex_dim 3 -dm_plex_simplex 0 -dm_plex_box_faces 2,2,2 \
-          -dm_refine_hierarchy 3 -sol_type elas_quad \
-          -pc_type mg -pc_mg_type full \
-          -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi \
-          -ksp_type cg
-
-  ── Specific solution types ─────────────────────────────────────────────────────
-
-  Axial displacement (tension on right wall):
-    julia --project examples/dmplex/ex17.jl \
-          -dm_plex_simplex 0 -dm_plex_box_faces 4,4 \
-          -sol_type elas_axial_disp -dm_plex_separate_marker \
-          -displacement_petscspace_degree 1 -pc_type lu
-
-  Uniform strain:
-    julia --project examples/dmplex/ex17.jl \
-          -dm_plex_simplex 0 -dm_plex_box_faces 4,4 \
-          -sol_type elas_uniform_strain -pc_type lu
-
-  Geological engineering (slab with imposed right-wall displacement):
-    julia --project examples/dmplex/ex17.jl \
-          -dm_plex_simplex 0 -dm_plex_box_faces 4,4 \
-          -sol_type elas_ge -dm_plex_separate_marker -pc_type gamg -ksp_type cg
-
-  ── MPI ────────────────────────────────────────────────────────────────────────
-
-  4 ranks, 3D elasticity with GAMG:
-    mpiexec -n 4 julia --project examples/dmplex/ex17.jl \
-            -dm_plex_dim 3 -dm_plex_simplex 0 -dm_plex_box_faces 4,4,4 \
-            -sol_type elas_quad -pc_type gamg -ksp_type cg
-
-  ── Notes ──────────────────────────────────────────────────────────────────────
-
-  - 3D simplex (tetrahedral) meshes require ctetgen/TetGen; PETSc_jll does not
-    include it.  Use -dm_plex_simplex 0 (hex meshes) for 3D runs.
-  - elas_axial_disp and elas_ge require -dm_plex_separate_marker so that each
-    face of the box gets its own marker ID.  Face marker IDs:
-      2D: bottom=1, right=2, top=3, left=4
-      3D: bottom=1, right=2, top=3, left=4, front=5, back=6
-  - elas_ge has no analytical exact solution; the printed L² error is meaningless.
-  - VTK output (-vtk_output file.vtu) writes displacement as a 3-component vector
-    and the Cauchy stress as a 9-component 3×3 tensor (row-major, zero-padded in 2D).
-    vtk_merge_tensor (vtk_tensor.jl) post-processes the file so ParaView sees a proper tensor.
-
-  References:
-    - PETSc 3.23  src/snes/tutorials/ex17.c
-    - https://en.wikipedia.org/wiki/Linear_elasticity
+  Usage (from the examples/ directory):
+    julia --project dmplex/ex17.jl -sol_type elas_trig -displacement_petscspace_degree 2
+    mpiexec -n 4 julia --project dmplex/ex17.jl -dim 3 -N 8 -sol_type elas_axial_disp
+    julia --project dmplex/ex17.jl -sol_type elas_ge -snes_view_solution vtk:ge.vtu
+    julia --project dmplex/ex17.jl -gpu hip -dim 3 -N 32
 =#
-
-using MPI
-using PETSc
+using PETSc, MPI, Printf
 using PETSc: LibPETSc
-include("vtk_tensor.jl")   # vtk_merge_tensor
 
-# ── PETSc setup ─────────────────────────────────────────────────────────────────
-_args    = isinteractive() ? String[] : collect(String, ARGS)
-opts     = PETSc.parse_options(["-snes_monitor"; _args])
+# Command-line arguments when run as a script; none when included (tests, REPL)
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? collect(String, ARGS) : String[]
+
+# ============================================================================
+#   GPU selection (-gpu cuda or -gpu hip)
+# ============================================================================
+# Rank number within its node, to give each rank of a node its own GPU
+function node_rank()
+    MPI.Initialized() || MPI.Init()
+    node = MPI.Comm_split_type(MPI.COMM_WORLD, MPI.COMM_TYPE_SHARED, 0)
+    r = MPI.Comm_rank(node)
+    MPI.free(node)
+    return r
+end
+
+const gpu = get(PETSc.parse_options(cli), :gpu, "none")
+if gpu == "cuda"
+    using CUDA
+elseif gpu == "hip"
+    using AMDGPU
+elseif gpu != "none"
+    error("-gpu takes cuda or hip, got $gpu")
+end
+
+# The DM gets device Vec and Mat types; PETSc uses the GPU selected here, so
+# this comes before PETSc.initialize
+if gpu == "cuda"
+    CUDA.device!(node_rank() % length(CUDA.devices()))
+    const gpu_options = (; dm_vec_type = "cuda", dm_mat_type = "aijcusparse")
+elseif gpu == "hip"
+    AMDGPU.device!(AMDGPU.devices()[node_rank() % length(AMDGPU.devices()) + 1])
+    const gpu_options = (; dm_vec_type = "hip", dm_mat_type = "aijhipsparse")
+else
+    const gpu_options = (;)
+end
+
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-MPI.Initialized() || MPI.Init()
-# The command line goes into the options database too: objects built without
-# options keywords, such as the PetscFEs, read their options from there.
-PETSc.initialize(petsclib; options = _args)
+const PetscInt = PETSc.inttype(petsclib)
+PETSc.initialize(petsclib; options = cli)
 
-const PetscInt    = petsclib.PetscInt
+# ============================================================================
+#   Physics
+# ============================================================================
+# PETSc's residual is ∫ v·f0 + ∇v:f1 dx with f0 = −f and f1 = σ.
+# Gradients are component-major: u_x[c*dim + d + 1] = ∂u_c/∂x_d (0-based c, d).
+# The constants are c = [μ, λ, N].
+zero_u(t, x, u, ctx) = (fill!(u, 0); nothing)
+ge_shift(t, x, u, ctx) = (fill!(u, 0); u[1] = 0.1; nothing)
 
-comm = MPI.COMM_WORLD
-
-# ── Option parsing ─────────────────────────────────────────────────────────────
-_o = NamedTuple(pairs(opts))
-dim        = parse(Int,    string(get(_o, :dm_plex_dim,    "2")))
-sol_type   = string(get(_o, :sol_type, "elas_quad"))
-_nns       = string(get(_o, :near_nullspace, "true"))
-use_near_nullspace = _nns != "false" && _nns != "0"
-mu_val     = parse(Float64, string(get(_o, :mu,     "1.0")))
-lambda_val = parse(Float64, string(get(_o, :lambda, "1.0")))
-N_val      = parse(Float64, string(get(_o, :N,      "-1.0")))
-
-# Simplex flag: default triangles for 2D, hexahedra for 3D (TetGen not in jll).
-_simp = get(_o, Symbol("dm_plex_simplex"), nothing)
-simplex = _simp === nothing ? (dim < 3) : (parse(Int, string(_simp)) != 0)
-
-VALID_SOL = ("vlap_quad", "elas_quad", "vlap_trig", "elas_trig",
-             "elas_axial_disp", "elas_uniform_strain", "elas_ge")
-@assert dim in (2, 3)        "-dm_plex_dim must be 2 or 3"
-@assert sol_type in VALID_SOL  "-sol_type must be one of: $(join(VALID_SOL, ", "))"
-
-# ── Exact solution / BC functions ──────────────────────────────────────────────
-# Each wraps a PetscSimplePointFn: f(t, x::Vec[dim], u::Vec[Nc], ctx) → nothing
-# Nc = dim (one component per spatial dimension for the displacement field).
-
-function zero_u(t, x, u, ctx)
-    fill!(u, 0)
-end
-const zero_u_ptr = PETSc.@simple_fn(petsclib, zero_u)
-
-function ge_shift_u(t, x, u, ctx)
-    u[1] = 0.1
-    for d in 2:length(u); u[d] = 0.0; end
-end
-const ge_shift_u_ptr = PETSc.@simple_fn(petsclib, ge_shift_u)
-
-function quadratic_2d_u(t, x, u, ctx)
+function quadratic_u(t, x, u, ctx)
     u[1] = x[1]^2
-    u[2] = x[2]^2 - 2*x[1]*x[2]
+    for c in 2:length(x)
+        u[c] = x[c]^2 - 2 * x[c-1] * x[c]
+    end
+    return
 end
-const quadratic_2d_u_ptr = PETSc.@simple_fn(petsclib, quadratic_2d_u)
 
-function quadratic_3d_u(t, x, u, ctx)
-    u[1] = x[1]^2
-    u[2] = x[2]^2 - 2*x[1]*x[2]
-    u[3] = x[3]^2 - 2*x[2]*x[3]
-end
-const quadratic_3d_u_ptr = PETSc.@simple_fn(petsclib, quadratic_3d_u)
-
-function trig_2d_u(t, x, u, ctx)
+function trig_u(t, x, u, ctx)
     u[1] = sin(2π * x[1])
-    u[2] = sin(2π * x[2]) - 2*x[1]*x[2]
+    for c in 2:length(x)
+        u[c] = sin(2π * x[c]) - 2 * x[c-1] * x[c]
+    end
+    return
 end
-const trig_2d_u_ptr = PETSc.@simple_fn(petsclib, trig_2d_u)
-
-function trig_3d_u(t, x, u, ctx)
-    u[1] = sin(2π * x[1])
-    u[2] = sin(2π * x[2]) - 2*x[1]*x[2]
-    u[3] = sin(2π * x[3]) - 2*x[2]*x[3]
-end
-const trig_3d_u_ptr = PETSc.@simple_fn(petsclib, trig_3d_u)
-
-function axial_disp_u(t, x, u, ctx)
-    mu = mu_val; lambda = lambda_val; N = N_val
-    u[1] = (3*lambda^2 + 8*lambda*mu + 4*mu^2) /
-           (4*mu*(3*lambda^2 + 5*lambda*mu + 2*mu^2)) * N * x[1]
-    u[2] = 0.25*lambda / (mu*(lambda+mu)) * N * x[2]
-    for d in 3:length(u); u[d] = 0.0; end
-end
-const axial_disp_u_ptr = PETSc.@simple_fn(petsclib, axial_disp_u)
 
 function uniform_strain_u(t, x, u, ctx)
-    eps_xx = 0.1; eps_xy = 0.3; eps_yy = 0.25
-    u[1] = eps_xx * x[1] + eps_xy * x[2]
-    u[2] = eps_xy * x[1] + eps_yy * x[2]
-    for d in 3:length(u); u[d] = 0.0; end
+    fill!(u, 0)
+    u[1] = 0.1 * x[1] + 0.3 * x[2]
+    u[2] = 0.3 * x[1] + 0.25 * x[2]
+    return
 end
+
+# Young's modulus and Poisson ratio of uniaxial stress: in 3D the usual ones,
+# in 2D plane strain E' = 4μ(λ + μ)/(λ + 2μ) and ν' = λ/(λ + 2μ)
+uniaxial_moduli(μ, λ, dim) = dim == 3 ? (μ * (3λ + 2μ) / (λ + μ), λ / (2(λ + μ))) :
+                                        (4μ * (λ + μ) / (λ + 2μ), λ / (λ + 2μ))
+
+# σ_xx = −N, every other σ_ij = 0: ε_xx = −N/E, the transverse strains ν N/E
+function axial_disp_u(t, x, u, ctx)
+    μ, λ, N = unsafe_load(Ptr{NTuple{3, Float64}}(ctx))
+    E, ν = uniaxial_moduli(μ, λ, length(x))
+    u[1] = -N / E * x[1]
+    for c in 2:length(x)
+        u[c] = ν * N / E * x[c]
+    end
+    return
+end
+
+# f0 = Δu_e = 2 for the quadratic solution
+function f0_vlap_quad(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f0)
+    fill!(f0, 2)
+    return
+end
+
+# f0 = ∇·σ(u_e) = (2μ, …, 2μ, 2λ + 4μ)
+function f0_elas_quad(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f0)
+    μ, λ = c[1], c[2]
+    fill!(f0, 2μ)
+    f0[dim] = 2λ + 4μ
+    return
+end
+
+# f0 = Δu_e = −4π² sin 2πx_d
+function f0_vlap_trig(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f0)
+    for d in 1:dim
+        f0[d] = -4π^2 * sin(2π * x[d])
+    end
+    return
+end
+
+# f0 = ∇·σ(u_e) = μΔu_e + (μ + λ)∇(∇·u_e)
+function f0_elas_trig(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f0)
+    μ, λ = c[1], c[2]
+    for d in 1:dim
+        f0[d] = -(2μ + λ) * 4π^2 * sin(2π * x[d]) - (d < dim ? 2(μ + λ) : 0)
+    end
+    return
+end
+
+# Boundary term f0_bd = −σ·n = −t with traction t = −N e_x
+function f0_axial_bd(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, n, nc, c, f0)
+    fill!(f0, 0)
+    f0[1] = c[3]
+    return
+end
+
+# f1 = ∇u
+function f1_vlap(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f1)
+    f1 .= u_x
+    return
+end
+
+# f1 = σ = μ(∇u + ∇uᵀ) + λ(∇·u) I
+function f1_elas(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f1)
+    μ, λ = c[1], c[2]
+    div_u = sum(u_x[d*dim+d+1] for d in 0:dim-1)
+    for i in 0:dim-1, j in 0:dim-1
+        f1[i*dim+j+1] = μ * (u_x[i*dim+j+1] + u_x[j*dim+i+1]) + (i == j ? λ * div_u : 0)
+    end
+    return
+end
+
+# g3[i,k,j,l] = ∂f1[i,j]/∂(∂u_k/∂x_l) = δ_ik δ_jl
+function g3_vlap(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g3)
+    fill!(g3, 0)
+    for i in 0:dim-1, j in 0:dim-1
+        g3[((i*dim+i)*dim+j)*dim+j+1] = 1
+    end
+    return
+end
+
+# g3[i,k,j,l] = μ(δ_ik δ_jl + δ_il δ_jk) + λ δ_ij δ_kl
+function g3_elas(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g3)
+    μ, λ = c[1], c[2]
+    fill!(g3, 0)
+    for i in 0:dim-1, j in 0:dim-1
+        g3[((i*dim+i)*dim+j)*dim+j+1] += μ
+        g3[((i*dim+j)*dim+j)*dim+i+1] += μ
+        g3[((i*dim+j)*dim+i)*dim+j+1] += λ
+    end
+    return
+end
+
+const zero_u_ptr           = PETSc.@simple_fn(petsclib, zero_u)
+const ge_shift_ptr         = PETSc.@simple_fn(petsclib, ge_shift)
+const quadratic_u_ptr      = PETSc.@simple_fn(petsclib, quadratic_u)
+const trig_u_ptr           = PETSc.@simple_fn(petsclib, trig_u)
 const uniform_strain_u_ptr = PETSc.@simple_fn(petsclib, uniform_strain_u)
+const axial_disp_u_ptr     = PETSc.@simple_fn(petsclib, axial_disp_u)
+const f0_vlap_quad_ptr     = PETSc.@residual_fn(petsclib, f0_vlap_quad, dim_)
+const f0_elas_quad_ptr     = PETSc.@residual_fn(petsclib, f0_elas_quad, dim_)
+const f0_vlap_trig_ptr     = PETSc.@residual_fn(petsclib, f0_vlap_trig, dim_)
+const f0_elas_trig_ptr     = PETSc.@residual_fn(petsclib, f0_elas_trig, dim_)
+const f0_axial_bd_ptr      = PETSc.@bd_fn(petsclib, f0_axial_bd, dim_)
+const f1_vlap_ptr          = PETSc.@residual_fn(petsclib, f1_vlap, dim_ * dim_)
+const f1_elas_ptr          = PETSc.@residual_fn(petsclib, f1_elas, dim_ * dim_)
+const g3_vlap_ptr          = PETSc.@jacobian_fn(petsclib, g3_vlap, dim_^4)
+const g3_elas_ptr          = PETSc.@jacobian_fn(petsclib, g3_elas, dim_^4)
 
-# ── Residual functions f0 (zeroth-order) ───────────────────────────────────────
-# f0 output size = Nc = dim (one entry per displacement component).
-# constants[1]=mu, constants[2]=lambda, constants[3]=N  (1-indexed in Julia).
+# (f0, f1, g3, exact solution) of each solution type
+const PROBLEMS = Dict(
+    "vlap_quad"           => (f0_vlap_quad_ptr, f1_vlap_ptr, g3_vlap_ptr, quadratic_u_ptr),
+    "elas_quad"           => (f0_elas_quad_ptr, f1_elas_ptr, g3_elas_ptr, quadratic_u_ptr),
+    "vlap_trig"           => (f0_vlap_trig_ptr, f1_vlap_ptr, g3_vlap_ptr, trig_u_ptr),
+    "elas_trig"           => (f0_elas_trig_ptr, f1_elas_ptr, g3_elas_ptr, trig_u_ptr),
+    "elas_axial_disp"     => (C_NULL, f1_elas_ptr, g3_elas_ptr, axial_disp_u_ptr),
+    "elas_uniform_strain" => (C_NULL, f1_elas_ptr, g3_elas_ptr, uniform_strain_u_ptr),
+    "elas_ge"             => (C_NULL, f1_elas_ptr, g3_elas_ptr, zero_u_ptr),
+)
 
-# Vector Laplacian, quadratic solution: body force = -Δu = −2 in each component.
-function f0_vlap_quadratic(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                           aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, f0)
-    for d in 1:dim_; f0[d] += 2.0; end
-end
-const f0_vlap_quadratic_ptr = PETSc.@residual_fn(petsclib, f0_vlap_quadratic, dim_)
+# ============================================================================
+#   Discretization
+# ============================================================================
+# Face values of the "marker" label with -dm_plex_separate_marker:
+# 2D bottom 1, right 2, top 3, left 4; 3D z = 0 1, z = 1 2, y = 0 3, y = 1 4, x = 1 5, x = 0 6
+right_face(dim) = dim == 3 ? 5 : 2
+left_face(dim)  = dim == 3 ? 6 : 4
 
-# Linear elasticity, quadratic solution: body force from −∇·σ.
-function f0_elas_quadratic(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                           aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, f0)
-    mu = real(constants[1]); lambda = real(constants[2])
-    for d in 1:dim_-1; f0[d] += 2.0*mu; end
-    f0[dim_] += 2.0*lambda + 4.0*mu
-end
-const f0_elas_quadratic_ptr = PETSc.@residual_fn(petsclib, f0_elas_quadratic, dim_)
-
-# Vector Laplacian, trig solution: body force = 4π² sin(2πx_d) per component.
-function f0_vlap_trig(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                      aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, f0)
-    for d in 1:dim_; f0[d] += -4.0*π^2 * sin(2π * x[d]); end
-end
-const f0_vlap_trig_ptr = PETSc.@residual_fn(petsclib, f0_vlap_trig, dim_)
-
-# Linear elasticity, trig solution: body force from −∇·σ.
-function f0_elas_trig(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                      aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, f0)
-    mu = real(constants[1]); lambda = real(constants[2])
-    fact = 4.0*π^2
-    for d in 1:dim_
-        f0[d] += -(2.0*mu + lambda) * fact * sin(2π * x[d]) -
-                 (d < dim_ ? 2.0*(mu + lambda) : 0.0)
+# Boundary conditions of `sol_type` (components are 0-based, as in PETSc)
+function add_boundaries!(dm, ds, sol_type, dim, exact, ctx)
+    marker = PETSc.label(dm, "marker")
+    essential(name, faces, comps, f) =
+        PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, name, marker, faces, 0, comps, f, C_NULL, ctx)
+    if sol_type == "elas_axial_disp"
+        PETSc.add_natural_boundary!(dm, ds, "traction", marker, right_face(dim), 0, f0_axial_bd_ptr)
+        essential("left", [left_face(dim)], [0], zero_u_ptr)
+        essential("bottom", [1], [dim - 1], zero_u_ptr)
+        dim == 3 && essential("front", [3], [1], zero_u_ptr)
+    elseif sol_type == "elas_ge"
+        essential("left", [left_face(dim)], Int[], zero_u_ptr)
+        essential("right", [right_face(dim)], [0], ge_shift_ptr)
+    else
+        essential("wall", 1:2dim, Int[], exact)
     end
-end
-const f0_elas_trig_ptr = PETSc.@residual_fn(petsclib, f0_elas_trig, dim_)
-
-# ── Residual functions f1 (first-order, diffusion flux) ────────────────────────
-# f1 output size = Nc * dim = dim * dim (gradient of Nc-component field).
-# Indexing (0-based c,d): f1[c*dim+d+1] = flux in direction d of component c.
-
-function f1_vlap(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                 aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, f1)
-    for c in 0:dim_-1, d in 0:dim_-1
-        f1[c*dim_ + d + 1] += u_x[c*dim_ + d + 1]
-    end
-end
-const f1_vlap_ptr = PETSc.@residual_fn(petsclib, f1_vlap, dim_*dim_)
-
-function f1_elas(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                 aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, f1)
-    mu = real(constants[1]); lambda = real(constants[2])
-    for c in 0:dim_-1, d in 0:dim_-1
-        f1[c*dim_ + d + 1] += mu * (u_x[c*dim_ + d + 1] + u_x[d*dim_ + c + 1])
-        f1[c*dim_ + c + 1] += lambda * u_x[d*dim_ + d + 1]
-    end
-end
-const f1_elas_ptr = PETSc.@residual_fn(petsclib, f1_elas, dim_*dim_)
-
-# ── Jacobian functions ─────────────────────────────────────────────────────────
-# g3 output size = Nc*Nc*dim*dim = dim^4 (full stiffness tensor).
-# Indexing (0-based c,gc,df,dg): g3[((c*Nc+gc)*dim+df)*dim+dg + 1].
-
-function g3_vlap(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                 aOff, aOff_x, a, a_t, a_x, t, u_tShift, x, numConstants, constants, g3)
-    fill!(g3, 0)
-    for c in 0:dim_-1, d in 0:dim_-1
-        g3[((c*dim_ + c)*dim_ + d)*dim_ + d + 1] = 1.0
-    end
-end
-const g3_vlap_ptr = PETSc.@jacobian_fn(petsclib, g3_vlap, dim_*dim_*dim_*dim_)
-
-function g3_elas(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                 aOff, aOff_x, a, a_t, a_x, t, u_tShift, x, numConstants, constants, g3)
-    mu = real(constants[1]); lambda = real(constants[2])
-    fill!(g3, 0)
-    for c in 0:dim_-1, d in 0:dim_-1
-        g3[((c*dim_ + c)*dim_ + d)*dim_ + d + 1] += mu
-        g3[((c*dim_ + d)*dim_ + d)*dim_ + c + 1] += mu
-        g3[((c*dim_ + d)*dim_ + c)*dim_ + d + 1] += lambda
-    end
-end
-const g3_elas_ptr = PETSc.@jacobian_fn(petsclib, g3_elas, dim_*dim_*dim_*dim_)
-
-# ── VTK post-processing: displacement (3-vector) and stress (3×3 tensor) ──────
-#
-# PETSc's VTK writer requires all fields to share the same DM.  We therefore
-# create a combined output DM with two fields:
-#   field 0 — displacement  (3 components, zero-padded in 2D)
-#   field 1 — Cauchy stress (9 components, 3×3 row-major, zero-padded in 2D)
-#
-# Both are filled by DMProjectField from the solved displacement vector.
-# Using 3 / 9 components gives ParaView proper Vector / Tensor data arrays.
-
-# Copy displacement into a 3-component output (pad z=0 in 2D).
-function copy_displacement_3(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                              aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, out)
-    for c in 1:dim_; out[c] = u[c]; end
-    for c in dim_+1:3; out[c] = 0.0; end
-end
-const copy_displacement_3_ptr = PETSc.@residual_fn(petsclib, copy_displacement_3, 3)
-
-# Compute Cauchy stress σ_{cd} = μ(∂u_c/∂x_d + ∂u_d/∂x_c) + λ tr(ε) δ_{cd}
-# and place it in a 3×3 output (9 components, row-major).
-# Rows/columns beyond dim are zeroed (2D → z-row/column = 0).
-function compute_stress_3x3(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                             aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, out)
-    mu = mu_val; lambda = lambda_val
-    for i in 1:9; out[i] = 0.0; end   # zero-pad (covers z-row/col in 2D)
-    div_u = zero(eltype(u_x))
-    for d in 0:dim_-1; div_u += u_x[d*dim_+d+1]; end
-    for c in 0:dim_-1, d in 0:dim_-1
-        out[c*3+d+1] = mu*(u_x[c*dim_+d+1] + u_x[d*dim_+c+1])
-    end
-    for c in 0:dim_-1; out[c*3+c+1] += lambda * div_u; end
-end
-const compute_stress_3x3_ptr = PETSc.@residual_fn(petsclib, compute_stress_3x3, 9)
-
-# ── Neumann BC for elas_axial_disp: traction N on right wall ──────────────────
-# f0_bd output size = Nc = dim.
-function f0_elas_axial_disp_bd(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                                aOff, aOff_x, a, a_t, a_x, t, x, n,
-                                numConstants, constants, f0)
-    f0[1] = real(constants[3])   # N — tension force, constants[3] = N (1-indexed)
-end
-const f0_elas_axial_disp_bd_ptr = PETSc.@bd_fn(petsclib, f0_elas_axial_disp_bd, dim_)
-
-# ── Near-null space constructor for AMG ────────────────────────────────────────
-# Called by PETSc for each level when setting up the preconditioner.
-# Registers rigid body modes (translations + rotations) as the near-null space.
-function elasticity_nsp_constructor(
-    dm_ptr::Ptr{Cvoid}, ::PetscInt, ::PetscInt,
-    nsp_pp::Ptr{LibPETSc.CMatNullSpace},
-)::PetscInt
-    PL   = typeof(petsclib)
-    dm_w = LibPETSc.PetscDM{PL}(dm_ptr)
-    nsp  = LibPETSc.DMPlexCreateRigidBody(LibPETSc.getlib(PL), dm_w, PetscInt(0))
-    nsp.own = false   # PETSc owns the null space it is handed
-    unsafe_store!(nsp_pp, nsp.ptr)
-    return PetscInt(0)
-end
-const elasticity_nsp_ptr = Base.@cfunction(
-    elasticity_nsp_constructor, PetscInt,
-    (Ptr{Cvoid}, PetscInt, PetscInt, Ptr{LibPETSc.CMatNullSpace}))
-
-# ── Build mesh ─────────────────────────────────────────────────────────────────
-# DMCreate + DMSetType(DMPLEX) + DMSetFromOptions — all mesh parameters
-# (-dm_plex_dim, -dm_plex_simplex, -dm_plex_box_faces, -dm_refine_hierarchy, …)
-# are passed through the options database.
-dm = PETSc.DMPlex(petsclib, comm; opts...)
-
-# ── Discretisation: displacement field with dim components ──────────────────────
-# The FE prefix "displacement_" means -displacement_petscspace_degree N controls
-# the polynomial degree (default 1 = Q1/P1).
-fe = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, simplex;
-                              prefix = "displacement_")
-PETSc.set_name!(fe, "displacement")
-PETSc.set_field!(dm, 0, fe)
-PETSc.create_ds!(dm)
-
-# ── PetscDS: residual, Jacobian, exact solution, material constants ─────────────
-ds = PETSc.ds(dm)
-
-# Constants: [mu, lambda, N] — accessible in all pointwise functions.
-PETSc.set_constants!(ds, [mu_val, lambda_val, N_val])
-
-# Choose residual/Jacobian/exact-solution based on sol_type.
-exact_ptr = if sol_type == "vlap_quad"
-    PETSc.set_residual!(ds, 0, f0_vlap_quadratic_ptr, f1_vlap_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_vlap_ptr)
-    dim == 2 ? quadratic_2d_u_ptr : quadratic_3d_u_ptr
-
-elseif sol_type == "elas_quad"
-    PETSc.set_residual!(ds, 0, f0_elas_quadratic_ptr, f1_elas_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_elas_ptr)
-    dim == 2 ? quadratic_2d_u_ptr : quadratic_3d_u_ptr
-
-elseif sol_type == "vlap_trig"
-    PETSc.set_residual!(ds, 0, f0_vlap_trig_ptr, f1_vlap_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_vlap_ptr)
-    dim == 2 ? trig_2d_u_ptr : trig_3d_u_ptr
-
-elseif sol_type == "elas_trig"
-    PETSc.set_residual!(ds, 0, f0_elas_trig_ptr, f1_elas_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_elas_ptr)
-    dim == 2 ? trig_2d_u_ptr : trig_3d_u_ptr
-
-elseif sol_type == "elas_axial_disp"
-    # Zero body force; traction applied on right wall via Neumann BC below.
-    PETSc.set_residual!(ds, 0, C_NULL, f1_elas_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_elas_ptr)
-    axial_disp_u_ptr
-
-elseif sol_type == "elas_uniform_strain"
-    PETSc.set_residual!(ds, 0, C_NULL, f1_elas_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_elas_ptr)
-    uniform_strain_u_ptr
-
-else  # elas_ge
-    PETSc.set_residual!(ds, 0, C_NULL, f1_elas_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_elas_ptr)
-    zero_u_ptr  # no exact solution
+    return dm
 end
 
-PETSc.set_exact_solution!(ds, 0, exact_ptr)
-
-# ── Boundary conditions ─────────────────────────────────────────────────────────
-label = PETSc.label(dm, "marker")
-
-# Face marker IDs with -dm_plex_separate_marker:
-#   2D: bottom=1, right=2, top=3, left=4
-#   3D: bottom=1, right=2, top=3, left=4, front=5, back=6
-right_id = dim == 3 ? PetscInt(5) : PetscInt(2)
-left_id  = dim == 3 ? PetscInt(6) : PetscInt(4)
-
-if sol_type in ("vlap_quad", "elas_quad", "vlap_trig", "elas_trig")
-    # Dirichlet on entire boundary (marker 1 covers all faces without separate markers).
-    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "wall", label, PetscInt[1], 0, PetscInt[], exact_ptr)
-
-elseif sol_type == "elas_axial_disp"
-    # Neumann traction on right wall; zero Dirichlet on left/bottom (some components).
-    # Requires -dm_plex_separate_marker.
-    PETSc.add_natural_boundary!(dm, ds, "right", label, right_id, 0, f0_elas_axial_disp_bd_ptr)
-    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "left", label, PetscInt[left_id], 0, PetscInt[0], zero_u_ptr)
-    bottom_cmp = dim == 3 ? PetscInt[2] : PetscInt[1]
-    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "bottom", label, PetscInt[1], 0, bottom_cmp, zero_u_ptr)
-    if dim == 3
-        PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "front", label, PetscInt[3], 0, PetscInt[1], zero_u_ptr)
-    end
-
-elseif sol_type == "elas_uniform_strain"
-    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "wall", label, PetscInt[1], 0, PetscInt[], exact_ptr)
-
-else  # elas_ge — requires -dm_plex_separate_marker
-    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "left", label, PetscInt[left_id], 0, PetscInt[], zero_u_ptr)
-    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "right", label, PetscInt[right_id], 0, PetscInt[0], ge_shift_u_ptr)
+# Rigid-body modes of `dm` as the near-null space PETSc attaches to each matrix
+# it creates from the DM, for GAMG. Signature of DMSetNearNullSpaceConstructor.
+function rigid_body_modes(dm::Ptr{Cvoid}, field::PetscInt, ::PetscInt, nsp::Ptr{LibPETSc.CMatNullSpace})::Cint
+    sp = LibPETSc.DMPlexCreateRigidBody(petsclib, LibPETSc.PetscDM{typeof(petsclib)}(dm), field)
+    # PETSc takes over the null space
+    sp.own = false
+    unsafe_store!(nsp, sp.ptr)
+    return 0
 end
+const rigid_body_modes_ptr = @cfunction(rigid_body_modes, Cint, (Ptr{Cvoid}, PetscInt, PetscInt, Ptr{LibPETSc.CMatNullSpace}))
 
-# ── Propagate disc + near-null space to coarser DMs (for GMG / GAMG hierarchy) ──
-let cdm = PETSc.coarse_dm(dm)
-    while convert(Ptr{Cvoid}, cdm) != C_NULL
-        PETSc.copy_disc!(cdm, dm)
-        if use_near_nullspace
-            LibPETSc.DMSetNearNullSpaceConstructor(
-                petsclib, cdm, PetscInt(0), elasticity_nsp_ptr)
+# ============================================================================
+#   Solve
+# ============================================================================
+toint(n) = n isa Integer ? Int(n) : parse(Int, n)
+tofloat(v) = v isa Real ? Float64(v) : parse(Float64, v)
+
+"""
+    solve_ex17(; dim = 2, N = 4, degree = 1, sol_type = "elas_quad", μ = 1, λ = 1, N_traction = -1, opts...)
+
+Solve with `N` cells per side and Q`degree` elements; `opts` are PETSc options for the mesh and the solver.
+Returns `(; L2, iterations, h)`, with `L2` the L² error, `nothing` for `elas_ge`.
+"""
+function solve_ex17(; dim = 2, N = 4, degree = 1, sol_type = "elas_quad", μ = 1, λ = 1, N_traction = -1, opts...)
+    dim, N, degree = toint(dim), toint(N), toint(degree)
+    dim in (2, 3) || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
+    haskey(PROBLEMS, sol_type) || throw(ArgumentError("-sol_type takes one of $(join(keys(PROBLEMS), ", ")), got $sol_type"))
+    params = Ref((tofloat(μ), tofloat(λ), tofloat(N_traction)))
+    0 < params[][1] || throw(ArgumentError("-mu must be positive, got $(params[][1])"))
+    comm = MPI.COMM_WORLD
+    opts = (; ksp_type = "cg", pc_type = "gamg", opts..., gpu_options...)
+
+    dm = PETSc.DMPlex(petsclib, comm; dm_plex_dim = dim, dm_plex_simplex = 0,
+                      dm_plex_box_faces = join(fill(N, dim), ","), dm_plex_separate_marker = nothing, opts...)
+    fe = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, false; degree, prefix = "displacement_")
+    PETSc.set_name!(fe, "displacement")
+    PETSc.set_field!(dm, 0, fe)
+    PETSc.create_ds!(dm)
+    PETSc.destroy!(fe)
+
+    f0, f1, g3, exact = PROBLEMS[sol_type]
+    ds = PETSc.ds(dm)
+    PETSc.set_constants!(ds, collect(params[]))
+    PETSc.set_residual!(ds, 0, f0, f1)
+    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3)
+    ctx = Base.unsafe_convert(Ptr{Cvoid}, params)
+    PETSc.set_exact_solution!(ds, 0, exact, ctx)
+    GC.@preserve params begin
+        add_boundaries!(dm, ds, sol_type, dim, exact, ctx)
+
+        # The coarse levels of -dm_refine_hierarchy (geometric multigrid) need the same problem
+        cdm = PETSc.coarse_dm(dm)
+        while cdm.ptr != C_NULL
+            PETSc.copy_disc!(cdm, dm)
+            LibPETSc.DMSetNearNullSpaceConstructor(petsclib, cdm, 0, rigid_body_modes_ptr)
+            cdm = PETSc.coarse_dm(cdm)
         end
-        cdm = PETSc.coarse_dm(cdm)
+        LibPETSc.DMSetNearNullSpaceConstructor(petsclib, dm, 0, rigid_body_modes_ptr)
+
+        snes = PETSc.SNES(petsclib, comm; opts...)
+        PETSc.set_dm!(snes, dm)
+        PETSc.set_snes_local_fem!(dm)
+        u = PETSc.global_vec(dm)
+        PETSc.solve!(u, snes)
+        iterations = PETSc.iteration_number(snes)
+        L2 = sol_type == "elas_ge" ? nothing : PETSc.l2diff(dm, 0.0, [exact], [ctx], u)
     end
-end
-if use_near_nullspace
-    LibPETSc.DMSetNearNullSpaceConstructor(
-        petsclib, dm, PetscInt(0), elasticity_nsp_ptr)
-end
 
-# ── SNES + matrix ───────────────────────────────────────────────────────────────
-snes = PETSc.SNES(petsclib, comm; opts...)
-PETSc.set_dm!(snes, dm)
-u = PETSc.global_vec(dm)
-J = PETSc.PetscMat(dm)
-PETSc.set_snes_local_fem!(dm)
-LibPETSc.SNESSetJacobian(petsclib, snes, J, J, C_NULL, C_NULL)
-
-# ── Initial guess ───────────────────────────────────────────────────────────────
-# Seed constrained DOFs with the exact solution (or zero for elas_ge).
-PETSc.project_function!(u, dm, 0.0, [exact_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
-# Reset free DOFs to zero so SNES has a well-posed starting point.
-PETSc.project_function!(u, dm, 0.0, [zero_u_ptr]; mode = LibPETSc.INSERT_VALUES)
-
-# ── Solve ───────────────────────────────────────────────────────────────────────
-PETSc.solve!(u, snes)
-
-if MPI.Comm_rank(comm) == 0
-    its = LibPETSc.SNESGetIterationNumber(petsclib, snes)
-    println("SNES converged in $its Newton iteration(s).")
+    foreach(PETSc.destroy!, (u, snes, dm))
+    return (; L2, iterations, h = 1 / N)
 end
 
-# ── L² error ────────────────────────────────────────────────────────────────────
-l2err = PETSc.l2diff(dm, 0.0, [exact_ptr], nothing, u)
-if MPI.Comm_rank(comm) == 0
-    if sol_type == "elas_ge"
-        println("(elas_ge has no exact solution; L² comparison is against zero.)")
+# Order k + 1 for the smooth solutions with Q_k, `:exact` where Q_k holds u_e, `nothing` without u_e
+function expected_order(sol_type, degree)
+    sol_type == "elas_ge" && return nothing
+    sol_type in ("elas_axial_disp", "elas_uniform_strain") && return :exact
+    endswith(sol_type, "quad") && degree >= 2 && return :exact
+    return degree + 1
+end
+
+if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
+    opts = PETSc.parse_options(cli)
+    db = PETSc.global_options(petsclib)
+    params = (;
+        dim        = get(db, :dim, 2),
+        N          = toint(get(db, :N, 4)),
+        degree     = toint(get(db, :displacement_petscspace_degree, 1)),
+        sol_type   = get(db, :sol_type, "elas_quad"),
+        μ          = get(db, :mu, 1),
+        λ          = get(db, :lambda, 1),
+        N_traction = get(db, :N_traction, -1),
+    )
+    rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
+    expected = expected_order(params.sol_type, params.degree)
+    coarse = solve_ex17(; params..., opts...)
+    rank0 && @printf("N = %3d: %d Newton iterations\n", params.N, coarse.iterations)
+    rank0 && !isnothing(coarse.L2) && @printf("N = %3d: L2 error %.3e\n", params.N, coarse.L2)
+    if expected isa Integer
+        fine = solve_ex17(; params..., opts..., N = 2params.N)
+        order = log2(coarse.L2 / fine.L2)
+        rank0 && @printf("N = %3d: L2 error %.3e, observed order %.2f (expected %d)\n", 2params.N, fine.L2, order, expected)
+        expected - 0.2 < order < expected + 0.3 || error("ex17: L2 error converges with order $order, expected $expected")
+    elseif expected === :exact
+        coarse.L2 < 1e-8 || error("ex17: Q$(params.degree) must reproduce $(params.sol_type), L2 error $(coarse.L2)")
     end
-    println("L2 error: $l2err")
-end
-
-# ── VTK output ──────────────────────────────────────────────────────────────────
-let _vtk = get(NamedTuple(pairs(opts)), :vtk_output, nothing)
-    if _vtk !== nothing
-        fname = string(_vtk)
-
-        # ── Combined output DM: displacement (field 0) + stress (field 1) ──────
-        # PETSc's VTK viewer requires all fields in one DM.  We clone the mesh and
-        # attach both fields, then write a single combined vector.
-        #
-        # VTK arrays produced (row-major 3×3, zero-padded in 2D):
-        #   "displacement"  NumberOfComponents=3  → Vector in ParaView
-        #   "stress"        NumberOfComponents=9  → 3×3 Tensor in ParaView
-        dm_out = PETSc.clone(dm)
-
-        fe_disp = PETSc.fe_create_default(petsclib, MPI.COMM_SELF,
-                      dim, dim, simplex; prefix = "displacement_")
-        PETSc.set_name!(fe_disp, "displacement")
-
-        fe_stress = PETSc.fe_create_default(petsclib, MPI.COMM_SELF,
-                        dim, 9, simplex; prefix = "stress_")
-        PETSc.set_name!(fe_stress, "stress")
-
-        PETSc.set_field!(dm_out, 0, fe_disp)
-        PETSc.set_field!(dm_out, 1, fe_stress)
-        PETSc.create_ds!(dm_out)
-
-        out_vec = PETSc.global_vec(dm_out)
-        # Empty vector name: VTK array names come purely from the FE names above.
-        PETSc.set_name!(out_vec, "")
-
-        # DMProjectField projects functions of the displacement solution (u, 1 field)
-        # into both output fields simultaneously.
-        PETSc.project_field!(out_vec, dm_out, 0.0, u, [copy_displacement_3_ptr, compute_stress_3x3_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
-
-        PETSc.save_vtk(out_vec, fname)
-
-        MPI.Comm_rank(comm) == 0 && vtk_merge_tensor(fname, "stress")
-
-        MPI.Comm_rank(comm) == 0 &&
-            println("Displacement (vector) and stress (tensor) written to $fname")
-    end
-end
-
-# ── Cleanup ─────────────────────────────────────────────────────────────────────
-GC.gc(true)
-MPI.Barrier(comm)
-PETSc.destroy!(snes)
-PETSc.destroy!(J)
-PETSc.destroy!(u)
-PETSc.destroy!(dm)
-if !isinteractive()
     PETSc.finalize(petsclib)
-    MPI.Barrier(comm)
-    MPI.Finalize()
-    Sys.isapple() && ccall(:quick_exit, Cvoid, (Cint,), 0)   # macOS MPICH teardown workaround; not in the Windows CRT
 end

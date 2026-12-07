@@ -992,6 +992,14 @@ _"""
         @test !contains(xml, "stress_dev.0")
     end
 
+    @testset "a name without 9 arrays" begin
+        path = tempname() * ".vtu"
+        _make_vtu(path, ["strainrate"])
+        @test_throws "has 0 arrays named stress.k, expected 9" vtk_merge_tensor(path, "stress")
+        @test_throws "no file" vtk_merge_tensor(path * ".missing", "strainrate")
+        rm(path)
+    end
+
     @testset "second name not 'T' (regression for SubString[1] bug)" begin
         # Before the fix, the Tensors attribute read "T stress_dev" instead of
         # "strainrate stress_dev" because replace() passes SubString, not RegexMatch,

@@ -335,129 +335,37 @@ axpy!(dt, vel_p1, coords)
 
 ## Examples
 
-### ex17.jl — Linear Elasticity
+Each example checks its own result and exits with an error when the check fails.
+The header of each file lists the equations, the options and the oracle.
+The examples read their own parameters (`-N`, `-dim`, `-sol` and the like) from PETSc's options database with `get(PETSc.global_options(petsclib), key, default)`, so PETSc's list of unused options at the end of a run shows only options nothing read, such as a misspelled one.
 
-[`examples/dmplex/ex17.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex17.jl)
-is a Julia port of PETSc's `snes/tutorials/ex17.c`.  It solves linear isotropic elasticity −∇·σ(u) = f on (0,1)^dim with manufactured exact solutions, demonstrating:
-
-- 2D/3D box meshes (simplex triangles/tetrahedra or quad/hex elements)
-- Multiple solution types including uniform strain, axial displacement, and geological shear
-- Direct, GAMG, and geometric multigrid solvers
-- Near-null space (rigid-body modes) for AMG
-
-```bash
-# 2D Q1 quad mesh, quadratic MMS, direct solver
-julia --project examples/dmplex/ex17.jl \
-  -dm_plex_simplex 0 -dm_plex_box_faces 4,4 \
-  -sol_type elas_quad -displacement_petscspace_degree 1 -pc_type lu
-
-# GAMG with rigid-body near-null space (recommended for large problems)
-julia --project examples/dmplex/ex17.jl \
-  -dm_plex_simplex 0 -dm_plex_box_faces 8,8 \
-  -sol_type elas_quad -pc_type gamg -ksp_type cg
-
-# Geometric multigrid — 3 refinement levels, 3D
-julia --project examples/dmplex/ex17.jl \
-  -dm_plex_dim 3 -dm_plex_simplex 0 -dm_plex_box_faces 2,2,2 \
-  -dm_refine_hierarchy 3 -sol_type elas_quad \
-  -pc_type mg -pc_mg_type full \
-  -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi -ksp_type cg
-
-# MPI — 4 ranks
-mpiexec -n 4 julia --project examples/dmplex/ex17.jl \
-  -dm_plex_simplex 0 -dm_plex_box_faces 8,8 \
-  -sol_type elas_quad -pc_type gamg -ksp_type cg
-```
-
----
-
-### ex62.jl — Isoviscous Stokes (MMS verification)
-
-[`examples/dmplex/ex62.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62.jl)
-is a Julia port of PETSc's `snes/tutorials/ex62.c`.  It solves constant-viscosity Stokes on the unit square/cube with polynomial or trigonometric manufactured exact solutions, used for convergence verification of the P2/P1 and Q2/Q1 element pairs.
+| Example | Problem | Oracle of the default run |
+|---------|---------|---------------------------|
+| [`ex12.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex12.jl) | −∇·(κ∇u) = f, κ = 1 + y or 1 + u (ex12.c) | L² order 2 for P1, u = \|x\|² exact for degree ≥ 2 |
+| [`ex17.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex17.jl) | linear elasticity and the vector Laplacian (ex17.c), CG with GAMG and the rigid-body modes | L² order k + 1 for Q_k; quadratic and linear solutions exact |
+| [`ex62.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62.jl) | isoviscous Stokes, Taylor–Hood (ex62.c) | L² orders 3 (velocity) and 2 (pressure); the quadratic solution exact |
+| [`ex69.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex69.jl) | variable-viscosity Stokes, the SolKx benchmark (ex69.c) | L² orders k + 1 (velocity) and k (pressure) against the exact SolKx solution |
 
 ```bash
-# 2D P2/P1 simplex, quadratic MMS — L² ≈ machine precision (exact for P2)
-julia --project examples/dmplex/ex62.jl -sol quadratic \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
-
-# 2D Q2/Q1 quad, trig MMS, refinement convergence study
-julia --project examples/dmplex/ex62.jl -sol trig \
-  -dm_plex_simplex 0 -dm_refine 2 \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
-
-# 3D Q2/Q1 hex, quadratic MMS
-julia --project examples/dmplex/ex62.jl -sol quadratic \
-  -dm_plex_dim 3 -dm_plex_simplex 0 -dm_plex_box_faces 3,3,3 \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
+julia --project=examples examples/dmplex/ex12.jl -coeff nonlinear -dim 3 -N 4
+julia --project=examples examples/dmplex/ex17.jl -sol_type elas_trig -displacement_petscspace_degree 2
+julia --project=examples examples/dmplex/ex62.jl -sol quadratic -dim 3 -N 2
+julia --project=examples examples/dmplex/ex69.jl -m 1 -n 2 -B 3
+mpiexec -n 4 julia --project=examples examples/dmplex/ex69.jl -cells 8
 ```
 
-!!! note "Boundary marker"
-    `ex62.jl` uses a single boundary label (id=1) covering the entire box
-    boundary — do **not** pass `-dm_plex_separate_marker`.
-
----
-
-### ex69.jl — Variable-Viscosity Stokes
-
-[`examples/dmplex/ex69.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex69.jl)
-is a Julia port of PETSc's `snes/tutorials/ex69.c`.  It solves variable-viscosity Stokes on (0,1)² with free-slip walls, using analytical benchmark solutions (`solkx` with exponential viscosity variation, `solcx` with a piecewise-constant jump), for convergence rate verification.
+The mesh size of `ex69.jl` is `-cells`: PETSc option names ignore case, so `-N` would also read SolKx's wavenumber `-n`.
+The Stokes examples default to GMRES with a full Schur-complement fieldsplit and LU on the velocity block; any `-ksp_type` or `-pc_type` on the command line replaces it.
+`ex62.jl` shows geometric multigrid with Galerkin coarse operators on the velocity block:
 
 ```bash
-# Q2/Q1 quad, SolKx (exponential viscosity)
-julia --project examples/dmplex/ex69.jl \
-  -dm_plex_simplex 0 -dm_plex_separate_marker \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
-
-# SolCx with viscosity jump etaB=1000
-julia --project examples/dmplex/ex69.jl \
-  -dm_plex_simplex 0 -dm_plex_separate_marker \
-  -sol_type solcx -etaB 1e3 \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
-
-# Refinement study — 2 uniform refinements, Q2/Q1
-julia --project examples/dmplex/ex69.jl \
-  -dm_plex_simplex 0 -dm_plex_separate_marker -dm_refine 2 \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
-
-# MPI — 4 ranks, SolCx, viscosity jump 1000
-mpiexec -n 4 julia --project examples/dmplex/ex69.jl \
-  -dm_plex_simplex 0 -dm_plex_separate_marker -dm_refine 1 \
-  -sol_type solcx -etaB 1e3 \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
+julia --project=examples examples/dmplex/ex62.jl -dm_refine_hierarchy 2 -ksp_type fgmres -pc_use_amat \
+    -pc_type fieldsplit -pc_fieldsplit_type schur -pc_fieldsplit_schur_fact_type full \
+    -fieldsplit_velocity_pc_type mg -fieldsplit_velocity_pc_mg_galerkin \
+    -fieldsplit_pressure_ksp_rtol 1e-10 -fieldsplit_pressure_pc_type jacobi
 ```
 
-Expected convergence rates (L² velocity+pressure combined):
-- **Q2/Q1 quad**: ~4× per refinement (O(h²), pressure-dominated)
-- **Q1/P0 quad**: ~2× per refinement (O(h), velocity-dominated)
+With `-gpu cuda` or `-gpu hip`, `ex12.jl` and `ex17.jl` keep the Vecs, the Mat and the linear solve on the device; the assembly runs on the CPU, since the pointwise functions are Julia callbacks.
 
 ---
 

@@ -1,5 +1,5 @@
 # EXCLUDE FROM TESTING
-# Included by ex17.jl and ex62b.jl, not run on its own.
+# Included by ex62b.jl and docs/src/man/dmplex.md, not run on its own.
 
 """
     vtk_merge_tensor(fname, names...)
@@ -18,7 +18,7 @@ function vtk_merge_tensor(fname::AbstractString, names::AbstractString...)
 end
 
 function vtk_merge_one_tensor(fname::AbstractString, name::AbstractString)
-    isfile(fname) || return
+    isfile(fname) || throw(ArgumentError("no file $fname"))
     raw = read(fname)
 
     needle = b"<AppendedData"
@@ -30,11 +30,11 @@ function vtk_merge_one_tensor(fname::AbstractString, name::AbstractString)
         end
         found
     end
-    app_i === nothing && return
+    # PETSc's VTK viewer writes the arrays as raw binary after <AppendedData ...>_
+    app_i === nothing && throw(ArgumentError("$fname has no <AppendedData>: write it with PETSc's .vtu viewer"))
     gt  = findnext(isequal(UInt8('>')), raw, app_i + length(needle))
-    gt  === nothing && return
-    sep = findnext(isequal(UInt8('_')), raw, gt + 1)
-    sep === nothing && return
+    sep = gt === nothing ? nothing : findnext(isequal(UInt8('_')), raw, gt + 1)
+    sep === nothing && throw(ArgumentError("$fname: <AppendedData> has no '_' before its binary data"))
 
     xml = String(raw[1:sep-1])
     bin = raw[sep+1:end]
@@ -46,7 +46,7 @@ function vtk_merge_one_tensor(fname::AbstractString, name::AbstractString)
 
     pat = Regex("""<DataArray\\b[^>]*\\bName=\"$(name)\\.(\\d+)\"[^>]*/?>""")
     ms  = collect(eachmatch(pat, xml))
-    length(ms) == 9 || return
+    length(ms) == 9 || throw(ArgumentError("$fname has $(length(ms)) arrays named $name.k, expected 9"))
 
     entries = [(comp    = parse(Int, m[1]),
                 xml_beg = m.offset,

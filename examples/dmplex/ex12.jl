@@ -1,398 +1,276 @@
-# EXCLUDE FROM TESTING
+# INCLUDE IN MPI TEST
 #=
-  ex12.jl — Julia port of PETSc snes/tutorials/ex12.c
+  ex12.jl: −∇·(κ∇u) = f on the unit square or cube with PetscFE
+  Port of PETSc snes/tutorials/ex12.c (its field and nonlinear coefficients)
 
-  Solves:  -∇·(κ(·)∇u) = f   in  Ω = (0,1)^dim
-                      u = g   on  ∂Ω  (Dirichlet)  or
-          κ(·)∇u · n = h   on  ∂Ω  (Neumann)
+  κ = 1 + y (-coeff field) or κ = 1 + u (-coeff nonlinear), and f = −∇·(κ∇u_e)
+  for the exact solution u_e = |x|²:
+    field:      f = −(2d + 2) y − 2d
+    nonlinear:  f = −(2d + 4)|x|² − 2d
+  The boundary condition is u = u_e (-bc dirichlet) or the flux κ∇u_e·n on
+  every face (-bc neumann, field coefficient only; u is then known up to a
+  constant, which is removed before comparing).
+  Lagrange elements (P on triangles in 2D, Q on hexahedra in 3D) of degree
+  -petscspace_degree (default 1), Newton with the assembled Jacobian.
+  The assembly runs on the CPU (the pointwise functions are Julia callbacks);
+  with -gpu only the Vecs, the Mat and the linear solve live on the device.
 
-  Exact solution (any dim):  u(x) = Σᵢ xᵢ²
+  Oracle: u_e is quadratic, so degree ≥ 2 reproduces it to solver tolerance and
+  degree 1 converges as O(h²) in L². The default run solves on N and 2N cells
+  per side and checks that order.
 
-  Options:
-    -dim N       spatial dimension, 2 or 3            (default: 3)
-    -coeff MODE  coefficient mode:
-                   field      κ(x) = x₂+1   linear PDE
-                   nonlinear  κ(u) = u+1    nonlinear PDE  (default: field)
-    -bc MODE     boundary-condition mode:
-                   dirichlet  Dirichlet on all faces  (default)
-                   neumann    pure Neumann; constant null space removed
-
-  Body-force derivation (f = ∇·(κ∇u)):
-    field:      f = (2·dim+2)·x₂ + 2·dim
-    nonlinear:  f = (2·dim+4)·u + 2·dim
-
-  Additional option:
-    -vtk_output FILE.vtu  write solution to FILE.vtu (readable by ParaView / VisIt).
-                          Works for both serial and MPI runs; all ranks write into a
-                          single file.  The .vtu extension is required.
-
-  ── Basic usage ──────────────────────────────────────────────────────────────
-
-  Serial, 2-D, linear coefficient (triangles):
-    julia --project examples/dmplex/ex12.jl -dim 2 -coeff field
-
-  Serial, 3-D, default 8³ hex mesh:
-    julia --project examples/dmplex/ex12.jl
-
-  Finer mesh with refinement:
-    julia --project examples/dmplex/ex12.jl -dim 2 -dm_plex_box_faces 16,16 -dm_refine 1
-
-  ── MPI ──────────────────────────────────────────────────────────────────────
-
-  4 ranks, 3-D, field coefficient:
-    mpiexec -n 4 julia --project examples/dmplex/ex12.jl -dim 3 -dm_plex_box_faces 8,8,8
-
-  4 ranks, nonlinear coefficient:
-    mpiexec -n 4 julia --project examples/dmplex/ex12.jl -dim 2 -coeff nonlinear \
-            -dm_plex_box_faces 32,32
-
-  ── Boundary conditions ───────────────────────────────────────────────────────
-
-  Dirichlet (default):
-    julia --project examples/dmplex/ex12.jl -dim 2 -bc dirichlet
-
-  Pure Neumann (singular system, solution unique up to a constant):
-    julia --project examples/dmplex/ex12.jl -dim 2 -coeff field -bc neumann
-
-  ── Solver variants (all pass through as PETSc options) ─────────────────────
-
-  GAMG algebraic multigrid (good general choice):
-    julia --project examples/dmplex/ex12.jl -dim 2 -dm_plex_box_faces 32,32 \
-          -pc_type gamg -ksp_type cg
-
-  Matrix-free Jacobian (no matrix assembled):
-    julia --project examples/dmplex/ex12.jl -dim 2 -coeff nonlinear -snes_mf
-
-  Matrix-free preconditioner (matrix used only for PC, not for matvec):
-    julia --project examples/dmplex/ex12.jl -dim 2 -coeff nonlinear -snes_mf_operator
-
-  FAS nonlinear multigrid, 2 levels:
-    julia --project examples/dmplex/ex12.jl -dim 2 -coeff nonlinear \
-          -dm_plex_box_faces 4,4 -dm_refine_hierarchy 1 \
-          -snes_type fas -snes_fas_levels 2 \
-          -fas_coarse_snes_type newtonls -fas_coarse_pc_type lu \
-          -fas_coarse_snes_linesearch_type basic \
-          -fas_levels_1_snes_type newtonls -fas_levels_1_pc_type ilu \
-          -fas_levels_1_ksp_rtol 1e-8
-
-  Periodic mesh (no Dirichlet, singular — add null space or use neumann mode):
-    julia --project examples/dmplex/ex12.jl -dim 2 -dm_plex_box_bd periodic,periodic \
-          -bc neumann
-
-  BDDC domain decomposition (4 ranks):
-    mpiexec -n 4 julia --project examples/dmplex/ex12.jl -dim 2 \
-            -dm_plex_box_faces 6,6 -dm_refine 2 \
-            -dm_mat_type is -pc_type bddc -ksp_type gmres
-
-  ASM with ILU subsolvers:
-    julia --project examples/dmplex/ex12.jl -dim 2 -dm_plex_box_faces 16,16 \
-          -pc_type asm -pc_asm_blocks 4 -sub_pc_type ilu -ksp_type gmres
-
-  ── What requires an external (non-jll) PETSc build ─────────────────────────
-
-  The following ex12.c tests need external libraries not compiled into PETSc_jll:
-
-    p4est   — adaptive mesh refinement (AMR), p4est-based partitioning,
-              BDDC/FAS on forest meshes.
-              All tests with -dm_plex_convert_type p4est or -dm_plex_adapt*.
-
-
-    ctetgen/triangle — 3-D simplex (tetrahedral) mesh generation.
-              ctetgen/TetGen is present in the jll but crashes; use
-              -dim 2 (triangles via DMPlex) or hex meshes (-dim 3) instead.
-
-    parmetis — parallel graph partitioning (-petscpartitioner_type parmetis).
-
-    hpddm / slepc — multilevel HPDDM preconditioner tests.
-
-    pragmatic / bamg — anisotropic mesh adaptation.
-
-    cgns / hdf5 — mesh I/O tests (-vec_view cgns:... or hdf5:...).
-              hdf5 may be available depending on the Julia artifact version.
-
-  To use these, build PETSc from source with the relevant options and load it
-  via the PETSC_OPT / PETSC_DEB environment variables (see PETSc.jl docs).
-
-  References:
-    - PETSc 3.23  src/snes/tutorials/ex12.c
-    - PetscFE/PetscDS weak-form conventions
+  Usage (from the examples/ directory):
+    julia --project dmplex/ex12.jl -dim 2 -N 16 -coeff nonlinear
+    julia --project dmplex/ex12.jl -bc neumann -petscspace_degree 2
+    mpiexec -n 4 julia --project dmplex/ex12.jl -dim 3 -N 8 -pc_type gamg
+    julia --project dmplex/ex12.jl -coeff nonlinear -dm_refine_hierarchy 2 \
+        -snes_type fas -fas_levels_snes_type newtonls -fas_coarse_pc_type lu
+    julia --project dmplex/ex12.jl -gpu cuda -N 64 -pc_type gamg
 =#
-
-using MPI
-using PETSc
+using PETSc, MPI, Printf
 using PETSc: LibPETSc
 
-# ── PETSc setup ───────────────────────────────────────────────────────────────
-_args    = isinteractive() ? String[] : collect(String, ARGS)
-opts     = PETSc.parse_options(["-snes_monitor"; _args])
+# Command-line arguments when run as a script; none when included (tests, REPL)
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? collect(String, ARGS) : String[]
+
+# ============================================================================
+#   GPU selection (-gpu cuda or -gpu hip)
+# ============================================================================
+# Rank number within its node, to give each rank of a node its own GPU
+function node_rank()
+    MPI.Initialized() || MPI.Init()
+    node = MPI.Comm_split_type(MPI.COMM_WORLD, MPI.COMM_TYPE_SHARED, 0)
+    r = MPI.Comm_rank(node)
+    MPI.free(node)
+    return r
+end
+
+const gpu = get(PETSc.parse_options(cli), :gpu, "none")
+if gpu == "cuda"
+    using CUDA
+elseif gpu == "hip"
+    using AMDGPU
+elseif gpu != "none"
+    error("-gpu takes cuda or hip, got $gpu")
+end
+
+# The DM gets device Vec and Mat types; PETSc uses the GPU selected here, so
+# this comes before PETSc.initialize
+if gpu == "cuda"
+    CUDA.device!(node_rank() % length(CUDA.devices()))
+    const gpu_options = (; dm_vec_type = "cuda", dm_mat_type = "aijcusparse")
+elseif gpu == "hip"
+    AMDGPU.device!(AMDGPU.devices()[node_rank() % length(AMDGPU.devices()) + 1])
+    const gpu_options = (; dm_vec_type = "hip", dm_mat_type = "aijhipsparse")
+else
+    const gpu_options = (;)
+end
+
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-MPI.Initialized() || MPI.Init()
-# The command line goes into the options database too: objects built without
-# options keywords, such as the PetscFEs, read their options from there.
-PETSc.initialize(petsclib; options = _args)
+PETSc.initialize(petsclib; options = cli)
 
-const PetscInt    = petsclib.PetscInt
+# ============================================================================
+#   Physics
+# ============================================================================
+# PETSc's residual is ∫ v f0 + ∇v·f1 dx, so f0 = −f and f1 = κ∇u.
+# Each pointwise function gets the field values u, gradients u_x (component-major)
+# and the point x; uOff[1] is the offset of the only field.
+u_exact(t, x, u, ctx) = (u[1] = sum(abs2, x); nothing)
 
-comm = MPI.COMM_WORLD
-
-let _d = get(NamedTuple(pairs(opts)), :dim,   nothing); global dim   = _d === nothing ? 3 : parse(Int, string(_d)); end
-let _c = get(NamedTuple(pairs(opts)), :coeff, nothing); global coeff = _c === nothing ? "field" : string(_c);       end
-let _b = get(NamedTuple(pairs(opts)), :bc,    nothing); global bc    = _b === nothing ? "dirichlet" : string(_b);   end
-@assert dim in (2, 3)                             "-dim must be 2 or 3"
-@assert coeff in ("field", "nonlinear")           "-coeff must be field or nonlinear"
-@assert bc    in ("dirichlet", "neumann")         "-bc must be dirichlet or neumann"
-
-# ── Common simple-point functions ─────────────────────────────────────────────
-
-# Exact solution  u = Σ xᵢ²  — Dirichlet seed and L² reference.
-function quadratic_u(t, x, u, ctx)
-    u[1] = sum(xi^2 for xi in x)
+# f0 = −f = ∇·(κ∇u_e) with κ = 1 + y
+function f0_field(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f0)
+    f0[1] = (2dim + 2) * x[2] + 2dim
+    return
 end
-const quadratic_u_ptr = PETSc.@simple_fn(petsclib, quadratic_u)
 
-# Zero initial guess for the interior DOFs.
-function zero_u(t, x, u, ctx)
-    fill!(u, 0)
+function f1_field(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f1)
+    κ = 1 + x[2]
+    for d in 1:dim
+        f1[d] = κ * u_x[d]
+    end
+    return
 end
-const zero_u_ptr = PETSc.@simple_fn(petsclib, zero_u)
 
-# ── COEFF_FIELD:  κ(x) = x₂ + 1 ─────────────────────────────────────────────
-#
-# f0 = (2·dim+2)·x₂ + 2·dim   (body force)
-# f1 = κ(x)·∇u                 (diffusion flux)
-# g3 = κ(x)·I                  (Jacobian of f1 w.r.t. ∇u)
-
-function f0_field(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                  aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, f0)
-    f0[1] = (2*dim_+2)*x[2] + 2*dim_
-end
-const f0_field_ptr = PETSc.@residual_fn(petsclib, f0_field, Nf)
-
-function f1_field(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                  aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, f1)
-    kap = x[2] + 1.0
-    @inbounds for d in 1:dim_; f1[d] = kap * u_x[d]; end
-end
-const f1_field_ptr = PETSc.@residual_fn(petsclib, f1_field, dim_)
-
-function g3_field(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                  aOff, aOff_x, a, a_t, a_x, t, u_tShift, x, numConstants, constants, g3)
-    kap = x[2] + 1.0
+# ∂f1/∂∇u = κ I
+function g3_field(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g3)
     fill!(g3, 0)
-    @inbounds for d in 1:dim_; g3[(d-1)*dim_ + d] = kap; end
+    for d in 1:dim
+        g3[(d-1)*dim+d] = 1 + x[2]
+    end
+    return
 end
-const g3_field_ptr = PETSc.@jacobian_fn(petsclib, g3_field, dim_*dim_)
 
-# Neumann flux for COEFF_FIELD:  h = κ(x)·∇u·n = (x₂+1)·2(x·n)
-# Convention: f0_bd = −h  (PETSc boundary residual sign)
-function f0_bd_field(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                     aOff, aOff_x, a, a_t, a_x, t, x, n, numConstants, constants, f0)
-    kap  = x[2] + 1.0
-    xdotn = zero(eltype(x))
-    @inbounds for d in 1:dim_; xdotn += x[d]*n[d]; end
-    f0[1] = -kap * 2.0 * xdotn
+# Boundary term of the weak form: f0_bd = −κ∇u_e·n = −(1 + y) 2x·n
+function f0_bd_field(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, n, nc, c, f0)
+    f0[1] = -(1 + x[2]) * 2 * sum(x[d] * n[d] for d in 1:dim)
+    return
 end
-const f0_bd_field_ptr = PETSc.@bd_fn(petsclib, f0_bd_field, Nf)
 
-# ── COEFF_NONLINEAR:  κ(u) = u + 1 ──────────────────────────────────────────
-#
-# PDE is now nonlinear: −∇·((u+1)∇u) = f
-#
-# Exact solution u = Σxᵢ²  →  κ = Σxᵢ² + 1
-# Body force  f = ∇·(κ∇u) = (2·dim+4)·u + 2·dim
-#
-# Weak-form residual and Jacobian terms:
-#   f0[1]    = (2·dim+4)·u + 2·dim        ← body force (depends on u)
-#   f1[d]    = (u+1)·∂u/∂xd               ← diffusion flux
-#
-#   g0[1]    = ∂f0/∂u         = 2·dim+4
-#   g2[d]    = ∂f1[d]/∂u      = ∂u/∂xd   (κ′=1)
-#   g3[d,d]  = ∂f1[d]/∂(∂u/∂xd) = u+1
-
-function f0_nl(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-               aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, f0)
-    u_val = u[Int(uOff[1])+1]
-    f0[1] = (2*dim_+4)*u_val + 2*dim_
+# f0 = −f = ∇·((1 + u_e)∇u_e) = |∇u_e|² + (1 + u_e)Δu_e
+function f0_nonlinear(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f0)
+    f0[1] = (2dim + 4) * sum(abs2, x) + 2dim
+    return
 end
-const f0_nl_ptr = PETSc.@residual_fn(petsclib, f0_nl, Nf)
 
-function f1_nl(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-               aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, f1)
-    kap = u[Int(uOff[1])+1] + 1.0
-    @inbounds for d in 1:dim_; f1[d] = kap * u_x[d]; end
+function f1_nonlinear(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f1)
+    κ = 1 + u[uOff[1]+1]
+    for d in 1:dim
+        f1[d] = κ * u_x[d]
+    end
+    return
 end
-const f1_nl_ptr = PETSc.@residual_fn(petsclib, f1_nl, dim_)
 
-# g0: ∂f0/∂u = 2·dim+4
-function g0_nl(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-               aOff, aOff_x, a, a_t, a_x, t, u_tShift, x, numConstants, constants, g0)
-    g0[1] = 2*dim_ + 4
+# ∂f1/∂u = ∇u (since ∂κ/∂u = 1)
+function g2_nonlinear(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g2)
+    for d in 1:dim
+        g2[d] = u_x[d]
+    end
+    return
 end
-const g0_nl_ptr = PETSc.@jacobian_fn(petsclib, g0_nl, Nf*Nf)
 
-# g2: ∂f1[d]/∂u = u_x[d]   (κ′(u)=1, so ∂((u+1)·u_x[d])/∂u = u_x[d])
-function g2_nl(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-               aOff, aOff_x, a, a_t, a_x, t, u_tShift, x, numConstants, constants, g2)
-    @inbounds for d in 1:dim_; g2[d] = u_x[d]; end
-end
-const g2_nl_ptr = PETSc.@jacobian_fn(petsclib, g2_nl, Nf*Nf*dim_)
-
-# g3: ∂f1[d]/∂(∂u/∂xd′) = (u+1)·δ_{dd′}
-function g3_nl(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-               aOff, aOff_x, a, a_t, a_x, t, u_tShift, x, numConstants, constants, g3)
-    kap = u[Int(uOff[1])+1] + 1.0
+# ∂f1/∂∇u = κ I
+function g3_nonlinear(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g3)
     fill!(g3, 0)
-    @inbounds for d in 1:dim_; g3[(d-1)*dim_ + d] = kap; end
-end
-const g3_nl_ptr = PETSc.@jacobian_fn(petsclib, g3_nl, dim_*dim_)
-
-# Neumann flux for COEFF_NONLINEAR:  h = (u+1)·2(x·n)
-# f0_bd = −h
-function f0_bd_nl(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                  aOff, aOff_x, a, a_t, a_x, t, x, n, numConstants, constants, f0)
-    kap   = u[Int(uOff[1])+1] + 1.0
-    xdotn = zero(eltype(x))
-    @inbounds for d in 1:dim_; xdotn += x[d]*n[d]; end
-    f0[1] = -kap * 2.0 * xdotn
-end
-const f0_bd_nl_ptr = PETSc.@bd_fn(petsclib, f0_bd_nl, Nf)
-
-# ── Build the mesh ────────────────────────────────────────────────────────────
-# 3-D simplex (TetGen) is broken in the current PETSc_jll; use hexahedra for 3D.
-simplex = dim < 3
-let _s = get(NamedTuple(pairs(opts)), :dm_plex_box_faces, nothing)
-    global faces = _s === nothing ? fill(8, dim) : parse.(Int, split(string(_s), ","))
-end
-dm = PETSc.DMPlex(petsclib, comm, dim, simplex, faces; opts...)
-
-# ── Discretization ────────────────────────────────────────────────────────────
-fe = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, 1, simplex; prefix = "")
-LibPETSc.PetscObjectSetName(petsclib, convert(Ptr{Cvoid}, fe), "potential")
-PETSc.set_field!(dm, 0, fe)
-PETSc.create_ds!(dm)
-
-# ── DS: residual / Jacobian / exact solution ──────────────────────────────────
-ds = PETSc.ds(dm)
-
-if coeff == "field"
-    PETSc.set_residual!(ds, 0, f0_field_ptr, f1_field_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_field_ptr)
-else  # nonlinear
-    PETSc.set_residual!(ds, 0, f0_nl_ptr, f1_nl_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, g0_nl_ptr, C_NULL, g2_nl_ptr, g3_nl_ptr)
-end
-PETSc.set_exact_solution!(ds, 0, quadratic_u_ptr)
-
-# ── Boundary conditions ───────────────────────────────────────────────────────
-label = PETSc.label(dm, "marker")
-
-if bc == "dirichlet"
-    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "wall", label, PetscInt[1], 0, PetscInt[], quadratic_u_ptr)
-else  # neumann
-    bd_ptr = coeff == "field" ? f0_bd_field_ptr : f0_bd_nl_ptr
-    PETSc.add_natural_boundary!(dm, ds, "flux", label, 1, 0, bd_ptr)
+    for d in 1:dim
+        g3[(d-1)*dim+d] = 1 + u[uOff[1]+1]
+    end
+    return
 end
 
-# ── FAS coarsen hook ─────────────────────────────────────────────────────────
-# When -snes_type fas -dm_refine_hierarchy N is used, PETSc calls DMCoarsen to
-# build the multigrid hierarchy.  Each coarsened DM must have the same FE field,
-# DS (residual/Jacobian/exact-solution), and BCs as the fine DM.
-# This hook is called once per coarsening level and replicates that setup.
-function fas_coarsen_hook(fine_ptr::Ptr{Cvoid}, coarse_ptr::Ptr{Cvoid}, ::Ptr{Cvoid})::Cint
-    PL  = typeof(petsclib)
-    cdm = LibPETSc.PetscDM{PL}(coarse_ptr)
-    fe_c = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, 1, simplex; prefix = "")
-    PETSc.set_field!(cdm, 0, fe_c)
-    PETSc.create_ds!(cdm)
-    cds = PETSc.ds(cdm)
+# Integrand of ∫(u − u_e) dx, the constant a pure-Neumann solution is off by
+function offset_density(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, obj)
+    obj[1] = u[uOff[1]+1] - sum(abs2, x)
+    return
+end
+
+const u_exact_ptr        = PETSc.@simple_fn(petsclib, u_exact)
+const f0_field_ptr       = PETSc.@residual_fn(petsclib, f0_field, 1)
+const f1_field_ptr       = PETSc.@residual_fn(petsclib, f1_field, dim_)
+const g3_field_ptr       = PETSc.@jacobian_fn(petsclib, g3_field, dim_ * dim_)
+const f0_bd_field_ptr    = PETSc.@bd_fn(petsclib, f0_bd_field, 1)
+const f0_nonlinear_ptr   = PETSc.@residual_fn(petsclib, f0_nonlinear, 1)
+const f1_nonlinear_ptr   = PETSc.@residual_fn(petsclib, f1_nonlinear, dim_)
+const g2_nonlinear_ptr   = PETSc.@jacobian_fn(petsclib, g2_nonlinear, dim_)
+const g3_nonlinear_ptr   = PETSc.@jacobian_fn(petsclib, g3_nonlinear, dim_ * dim_)
+const offset_density_ptr = PETSc.@residual_fn(petsclib, offset_density, 1)
+
+# ============================================================================
+#   Discretization
+# ============================================================================
+# Residual, Jacobian and boundary condition of the chosen problem on `dm`
+function set_problem!(dm, coeff, bc)
+    ds = PETSc.ds(dm)
     if coeff == "field"
-        PETSc.set_residual!(cds, 0, f0_field_ptr, f1_field_ptr)
-        PETSc.set_jacobian!(cds, 0, 0, C_NULL, C_NULL, C_NULL, g3_field_ptr)
+        PETSc.set_residual!(ds, 0, f0_field_ptr, f1_field_ptr)
+        PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_field_ptr)
     else
-        PETSc.set_residual!(cds, 0, f0_nl_ptr, f1_nl_ptr)
-        PETSc.set_jacobian!(cds, 0, 0, g0_nl_ptr, C_NULL, g2_nl_ptr, g3_nl_ptr)
+        PETSc.set_residual!(ds, 0, f0_nonlinear_ptr, f1_nonlinear_ptr)
+        PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, g2_nonlinear_ptr, g3_nonlinear_ptr)
     end
-    PETSc.set_exact_solution!(cds, 0, quadratic_u_ptr)
-    c_label = PETSc.label(cdm, "marker")
-    if !isnothing(c_label)
-        if bc == "dirichlet"
-            PETSc.add_boundary!(cdm, LibPETSc.DM_BC_ESSENTIAL, "wall", c_label, PetscInt[1], 0, PetscInt[], quadratic_u_ptr)
-        else
-            bd_ptr = coeff == "field" ? f0_bd_field_ptr : f0_bd_nl_ptr
-            PETSc.add_natural_boundary!(cdm, cds, "flux", c_label, 1, 0, bd_ptr)
-        end
+    PETSc.set_exact_solution!(ds, 0, u_exact_ptr)
+
+    # The box mesh marks every boundary face with value 1 of the label "marker"
+    marker = PETSc.label(dm, "marker")
+    if bc == "dirichlet"
+        PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "wall", marker, [1], 0, Int[], u_exact_ptr)
+    else
+        PETSc.add_natural_boundary!(dm, ds, "flux", marker, 1, 0, f0_bd_field_ptr)
     end
-    return Cint(0)
-end
-const fas_coarsen_hook_ptr = Base.@cfunction(fas_coarsen_hook, Cint,
-    (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}))
-PETSc.add_coarsen_hook!(dm, fas_coarsen_hook_ptr)
-
-# ── SNES + matrix + vectors ───────────────────────────────────────────────────
-snes = PETSc.SNES(petsclib, comm; opts...)
-PETSc.set_dm!(snes, dm)
-u = PETSc.global_vec(dm)
-J = PETSc.PetscMat(dm)
-PETSc.set_snes_local_fem!(dm)
-LibPETSc.SNESSetJacobian(petsclib, snes, J, J, C_NULL, C_NULL)
-
-# For pure Neumann: the assembled matrix is singular (null space = constants).
-# MatSetNullSpace        → projects null space from the solution each KSP solve.
-# MatSetTransposeNullSpace → projects null space from the RHS (b) each KSP solve.
-# Both are required for the residual to converge to zero.
-if bc == "neumann"
-    nsp = PETSc.mat_nullspace_create(petsclib, comm; has_const = true)
-    LibPETSc.MatSetNullSpace(petsclib, J, nsp)
-    LibPETSc.MatSetTransposeNullSpace(petsclib, J, nsp)
+    return dm
 end
 
-# ── Initial guess ─────────────────────────────────────────────────────────────
-# Dirichlet: seed BCs with exact solution, then reset free DOFs to zero so SNES
-# has a non-trivial problem to solve while BC nodes are already correct.
-# Neumann:   no constrained DOFs exist, so start directly from the L²-projected
-# exact solution.  The solution is unique only up to a constant; starting near
-# the answer avoids the singular-system pitfall of a pure-zero initial guess.
-PETSc.project_function!(u, dm, 0.0, [quadratic_u_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
-if bc == "dirichlet"
-    PETSc.project_function!(u, dm, 0.0, [zero_u_ptr]; mode = LibPETSc.INSERT_VALUES)
+# Shift u by the constant c = ∫(u − u_e) dx / |Ω| (|Ω| = 1), which a pure-Neumann
+# problem leaves undetermined. A nodal shift shifts a Lagrange function.
+function remove_offset!(u, dm)
+    LibPETSc.PetscDSSetObjective(petsclib, PETSc.ds(dm).ptr, 0, offset_density_ptr)
+    c = LibPETSc.DMPlexComputeIntegralFEM(petsclib, dm, u, C_NULL)
+    PETSc.with_local_array!(a -> a .-= c, u)
+    return u
 end
 
-# ── Solve ─────────────────────────────────────────────────────────────────────
-PETSc.solve!(u, snes)
+# ============================================================================
+#   Solve
+# ============================================================================
+toint(n) = n isa Integer ? Int(n) : parse(Int, n)
 
-if MPI.Comm_rank(comm) == 0
-    its = LibPETSc.SNESGetIterationNumber(petsclib, snes)
-    println("SNES converged in $its Newton iterations.")
-end
+"""
+    solve_ex12(; dim = 2, N = 8, degree = 1, coeff = "field", bc = "dirichlet", opts...)
 
-# ── L² error ──────────────────────────────────────────────────────────────────
-l2err = PETSc.l2diff(dm, 0.0, [quadratic_u_ptr], nothing, u)
-if MPI.Comm_rank(comm) == 0
-    println("L2 error: $l2err")
-end
+Solve the problem on a box mesh with `N` cells per side and Lagrange elements of degree `degree`.
+`opts` are PETSc options for the mesh and the solver; sizes may be strings, as on the command line.
+Returns `(; L2, iterations, h)`, with `L2` the L² error against u_e = |x|².
+"""
+function solve_ex12(; dim = 2, N = 8, degree = 1, coeff = "field", bc = "dirichlet", opts...)
+    dim, N, degree = toint(dim), toint(N), toint(degree)
+    dim in (2, 3) || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
+    coeff in ("field", "nonlinear") || throw(ArgumentError("-coeff takes field or nonlinear, got $coeff"))
+    bc in ("dirichlet", "neumann") || throw(ArgumentError("-bc takes dirichlet or neumann, got $bc"))
+    # with κ = 1 + u the Neumann Jacobian is singular along 1/(1 + u), not the constants
+    (coeff, bc) == ("nonlinear", "neumann") && throw(ArgumentError("-bc neumann needs -coeff field"))
+    comm = MPI.COMM_WORLD
+    opts = (; opts..., gpu_options...)
 
-# ── VTK output ────────────────────────────────────────────────────────────────
-# Write solution to VTK if -vtk_output <filename> is given.
-# Serial:  produces <filename>.vtu
-# MPI:     produces <filename>.pvtu + one .vtu per rank (open the .pvtu in ParaView)
-let _vtk = get(NamedTuple(pairs(opts)), :vtk_output, nothing)
-    if _vtk !== nothing
-        fname = string(_vtk)
-        PETSc.save_vtk(u, fname)
-        MPI.Comm_rank(comm) == 0 && println("Solution written to $fname")
+    # Triangles in 2D; hexahedra in 3D, as PETSc_jll has no tetrahedral mesher
+    simplex = dim == 2
+    dm = PETSc.DMPlex(petsclib, comm, dim, simplex, fill(N, dim); opts...)
+    fe = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, 1, simplex; degree)
+    PETSc.set_name!(fe, "u")
+    PETSc.set_field!(dm, 0, fe)
+    PETSc.create_ds!(dm)
+    set_problem!(dm, coeff, bc)
+    PETSc.destroy!(fe)
+
+    # The coarse levels of -dm_refine_hierarchy (multigrid, FAS) need the same problem
+    cdm = PETSc.coarse_dm(dm)
+    while cdm.ptr != C_NULL
+        PETSc.copy_disc!(cdm, dm)
+        cdm = PETSc.coarse_dm(cdm)
     end
+
+    snes = PETSc.SNES(petsclib, comm; opts...)
+    PETSc.set_dm!(snes, dm)
+    PETSc.set_snes_local_fem!(dm)
+    u = PETSc.global_vec(dm)
+    nullspace = PETSc.mat_nullspace_create(petsclib, comm; has_const = true)
+    if bc == "neumann"
+        # The Jacobian exists only after setup
+        PETSc.setup!(snes)
+        PETSc.set_jacobian_nullspace!(snes, nullspace)
+    end
+
+    # Zero initial guess; the assembly inserts the Dirichlet values
+    PETSc.solve!(u, snes)
+    iterations = PETSc.iteration_number(snes)
+
+    bc == "neumann" && remove_offset!(u, dm)
+    L2 = PETSc.l2diff(dm, 0.0, [u_exact_ptr], nothing, u)
+
+    foreach(PETSc.destroy!, (nullspace, u, snes, dm))
+    return (; L2, iterations, h = 1 / N)
 end
 
-# ── Cleanup ───────────────────────────────────────────────────────────────────
-GC.gc(true)
-MPI.Barrier(comm)
-PETSc.destroy!(snes)
-PETSc.destroy!(J)
-PETSc.destroy!(u)
-PETSc.destroy!(dm)
-if !isinteractive()
+if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
+    opts = PETSc.parse_options(cli)
+    db = PETSc.global_options(petsclib)
+    params = (;
+        dim    = get(db, :dim, 2),
+        N      = toint(get(db, :N, 8)),
+        degree = toint(get(db, :petscspace_degree, 1)),
+        coeff  = get(db, :coeff, "field"),
+        bc     = get(db, :bc, "dirichlet"),
+    )
+    coarse = solve_ex12(; params..., opts...)
+    fine   = solve_ex12(; params..., opts..., N = 2params.N)
+    order  = log2(coarse.L2 / fine.L2)
+    if MPI.Comm_rank(MPI.COMM_WORLD) == 0
+        @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", params.N, coarse.L2, coarse.iterations)
+        @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", 2params.N, fine.L2, fine.iterations)
+        params.degree == 1 && @printf("observed order %.2f (expected 2)\n", order)
+    end
+    if params.degree == 1
+        1.8 < order < 2.3 || error("ex12: L2 error converges with order $order, expected 2")
+    else
+        fine.L2 < 1e-8 || error("ex12: degree $(params.degree) must reproduce u = |x|², L2 error $(fine.L2)")
+    end
     PETSc.finalize(petsclib)
-    MPI.Barrier(comm)
-    MPI.Finalize()
-    Sys.isapple() && ccall(:quick_exit, Cvoid, (Cint,), 0)   # macOS MPICH teardown workaround; not in the Windows CRT
 end

@@ -145,6 +145,7 @@ if selected("examples")
     include("examples/manual_viewer.jl")  # the PetscViewer examples in the manual
 
     include("examples/examples.jl")       # every script in examples/
+    include("examples/dmplex.jl")         # the DMPlex examples with their physics and solver options
     include("examples/mpi_examples.jl")   # the examples marked `# INCLUDE IN MPI TEST`
 end
 

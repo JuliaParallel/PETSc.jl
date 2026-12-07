@@ -63,34 +63,6 @@ LibPETSc.TSMonitorSet(petsclib::LibPETSc.UnionPetscLibType, ts::LibPETSc.Abstrac
 LibPETSc.TSMonitorSet(petsclib::LibPETSc.UnionPetscLibType, ts::LibPETSc.AbstractTS, monitor::Ptr{Cvoid}, ctx::Ptr{Cvoid}) =
     LibPETSc.TSMonitorSet(petsclib, ts, monitor, ctx, C_NULL)
 
-"""
-    TSARKIMEXRegister(
-        petsclib,
-        name::String,
-        order,
-        s,
-        At,
-        bt,
-        ct,
-        A,
-        b,
-        c,
-        bembedt,
-        bembed,
-        pinterp,
-        binterpt,
-        binterp,
-    )
-
-Julia-friendly overload for registering a custom `TSARKIMEX` tableau. Optional
-PETSc arrays may be passed as `nothing`, which is translated to `NULL`.
-
-For the stage tables `At` and `A`, PETSc expects flat vectors in row-major
-order, matching the layout used by C arrays. If you start from a Julia matrix,
-do not pass `vec(A)` directly since Julia stores matrices column-major; flatten
-row-by-row instead, for example with `vec(permutedims(A))`.
-"""
-# (the docstring stub is the generated one in TS_wrappers.jl; these methods add `nothing` for optional arrays)
 LibPETSc.@for_petsc function LibPETSc.TSARKIMEXRegister(
     petsclib::$UnionPetscLib,
     name::String,
@@ -159,6 +131,36 @@ LibPETSc.@for_petsc function LibPETSc.TSARKIMEXRegister(
     )
     return nothing
 end
+
+# @for_petsc expands to a loop, which a docstring cannot attach to; the generated
+# wrapper in TS_wrappers.jl documents the method without `nothing` arguments
+@doc """
+    TSARKIMEXRegister(
+        petsclib,
+        name::String,
+        order,
+        s,
+        At,
+        bt,
+        ct,
+        A,
+        b,
+        c,
+        bembedt,
+        bembed,
+        pinterp,
+        binterpt,
+        binterp,
+    )
+
+Julia-friendly overload for registering a custom `TSARKIMEX` tableau. Optional
+PETSc arrays may be passed as `nothing`, which is translated to `NULL`.
+
+For the stage tables `At` and `A`, PETSc expects flat vectors in row-major
+order, matching the layout used by C arrays. If you start from a Julia matrix,
+do not pass `vec(A)` directly since Julia stores matrices column-major; flatten
+row-by-row instead, for example with `vec(permutedims(A))`.
+""" LibPETSc.TSARKIMEXRegister
 
 # ============================================================================
 #   High-level TS interface

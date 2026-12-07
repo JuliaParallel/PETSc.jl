@@ -29,7 +29,7 @@
   blocks (MUMPS on the 3D velocity block), the pressure mass matrix scaled by
   1/η_ve as Schur preconditioner.
 
-  Oracles:
+  Checks:
     trig  Q2/P1disc converges as O(h³) in L² for the velocity and O(h²) for the
           pressure (Brezzi and Fortin, 1991). The script solves on the Gmsh
           mesh refined -dm_refine and -dm_refine + 1 times and checks both orders.

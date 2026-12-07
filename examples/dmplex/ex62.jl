@@ -15,7 +15,7 @@
   with GMRES and a full Schur-complement fieldsplit (LU on both blocks, the
   pressure mass matrix scaled by 1/μ as Schur preconditioner).
 
-  Oracle: the quadratic solution lies in the element space, so it is reproduced to
+  Check: the quadratic solution lies in the element space, so it is reproduced to
   solver tolerance. For trig, Taylor–Hood converges as O(h³) for the velocity and
   O(h²) for the pressure in L² (Brezzi and Fortin, 1991). The default run solves
   trig on N and 2N cells per side and checks both orders.

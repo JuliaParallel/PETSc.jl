@@ -10,7 +10,8 @@
   eliminating p, whose block is the identity, leaves a Laplacian on u, solved by
   algebraic multigrid. (ex1.c uses Jacobi, which stalls beyond 15 elements.)
   Shows the stencil API: `stencil`, `set_values!` and `with_field_views!`.
-  The scheme is exact for the solution
+
+  Check: the scheme is exact for the solution
     u = a + (b − a − c/2) x + c x²/2,   p = b − a − c/2 + c x,
   so the error is roundoff, on any number of ranks.
 

@@ -16,7 +16,7 @@
   The assembly runs on the CPU (the pointwise functions are Julia callbacks);
   with -gpu only the Vecs, the Mat and the solve with GAMG live on the device.
 
-  Oracle: degree k converges as O(h^(k+1)) in L² for the smooth solutions, the
+  Check: degree k converges as O(h^(k+1)) in L² for the smooth solutions, the
   quadratic ones are exact for k ≥ 2 and the linear ones (axial, uniform strain)
   for every k. The default run solves elas_quad with Q1 on N and 2N cells per side
   and checks order 2.

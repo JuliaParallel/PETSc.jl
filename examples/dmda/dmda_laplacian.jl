@@ -10,7 +10,7 @@
   The interior rows leave out the boundary columns, whose values are 0:
   A is symmetric positive definite and CG works.
 
-  Oracle: the 5-point stencil is O(h²). The script solves on N and 2N − 1
+  Check: the 5-point stencil is O(h²). The script solves on N and 2N − 1
   points and checks the order of the max error.
 
   Usage (from the examples/ directory):
@@ -103,7 +103,6 @@ end
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
-    # Without -N, grids that solve in well under a second
     N = get(db, :N, 65)
     e₁, e₂ = solve_dmda_laplacian(N; opts...).max_error, solve_dmda_laplacian(2N - 1; opts...).max_error
     order = log2(e₁ / e₂)

@@ -8,8 +8,9 @@
   u lives on the vertices; the 3-point stencil (−uᵢ₋₁ + 2uᵢ − uᵢ₊₁) = h² f(xᵢ) gives
   a symmetric positive definite matrix. CG with a Galerkin multigrid V-cycle,
   whose levels come from coarsening the DMStag.
-  The exact solution u = x²/4 − x³/6 − x/12 is a cubic, for which the stencil is
-  exact at the vertices (its error is h²u⁗/12 = 0), so the error is roundoff.
+
+  Check: the exact solution u = x²/4 − x³/6 − x/12 is a cubic, for which the
+  stencil is exact at the vertices (its error is h²u⁗/12 = 0), so the error is roundoff.
 
   Usage (from the examples/ directory):
     julia --project dmstag/dmstag_ex8.jl -ksp_monitor

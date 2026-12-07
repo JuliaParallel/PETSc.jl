@@ -1,8 +1,9 @@
-# Accuracy of TS schemes on a small ODE with a closed-form solution
 #=
-  ex51.jl: u₁′ = cos t,  u₂′ = sin u₂,  u(0) = (0, 1), on 0 ≤ t ≤ 1
-  Exact solution u₁ = sin t,  u₂ = 2 atan(eᵗ tan ½).
+  ex51.jl: accuracy of TS schemes on an ODE with a closed-form solution
   Port of PETSc ts/tutorials/ex51.c. Serial: a 2-unknown ODE.
+
+    u₁′ = cos t,   u₂′ = sin u₂,   u(0) = (0, 1),   0 ≤ t ≤ 1
+  Exact solution u₁ = sin t,  u₂ = 2 atan(eᵗ tan ½).
 
   Two ways to hand the ODE to PETSc:
     -form rhs       u′ = f(t, u) through set_rhs_function!, with the Rosenbrock

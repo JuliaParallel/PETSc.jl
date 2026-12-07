@@ -18,7 +18,7 @@
   On the finest grid the Jacobian values come from the same kernel, on the device;
   coarser multigrid levels use PETSc's own coloring, on the host.
 
-  Oracle: with ex19.c's defaults (25 × 25 grid, lid = 1/(25·25), Pr = Gr = 1) the
+  Check: with ex19.c's defaults (25 × 25 grid, lid = 1/(25·25), Pr = Gr = 1) the
   initial residual norm is 0.0406612 and Newton converges in 2 iterations, as in
   PETSc's reference output snes/tutorials/output/ex19_1.out, on any number of ranks.
   On ex19.c's 4 × 4 grid Newton also takes 2 iterations on 4 ranks.
@@ -331,7 +331,7 @@ if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     db = PETSc.global_options(petsclib)
     lid = get(db, :lidvelocity, nothing)
     params = (; lidvelocity = isnothing(lid) ? nothing : parse(Float64, lid), prandtl = get(db, :prandtl, 1.0), grashof = get(db, :grashof, 1.0))
-    # Without -N, the grid of ex19.c's tests (4 × 4 refined three times)
+    # 25 × 25 by default, the grid of ex19.c's tests (4 × 4 refined three times)
     r = solve_ex19(get(db, :N, 25); opts..., params...)
     # ex19.c's defaults and its reference output, snes/tutorials/output/ex19_1.out
     if r.grid == (25, 25) && r.params == (; lid = 1 / 625, prandtl = 1.0, grashof = 1.0)

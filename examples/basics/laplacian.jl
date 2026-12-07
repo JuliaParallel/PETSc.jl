@@ -6,7 +6,7 @@
   points is a Julia SparseMatrixCSC; PETSc.KSP copies it into a sequential AIJ
   matrix, so the example is serial.
 
-  Oracle: the central difference is O(h²), so the max error falls by 4 when h
+  Check: the central difference is O(h²), so the max error falls by 4 when h
   halves. The script solves on N and 2N − 1 points and checks the order.
 
   Usage (from the examples/ directory):
@@ -43,7 +43,6 @@ function solve_laplacian(N)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    # Without -N, a grid that solves in well under a second
     N = get(PETSc.global_options(petsclib), :N, 201)
     e₁, e₂ = solve_laplacian(N), solve_laplacian(2N - 1)
     order = log2(e₁ / e₂)

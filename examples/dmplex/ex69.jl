@@ -15,7 +15,7 @@
   and a full Schur-complement fieldsplit: LU on the velocity block, and the
   pressure mass matrix scaled by 1/η as Schur preconditioner.
 
-  Oracle: with velocity degree k and pressure degree k − 1, the L² errors
+  Check: with velocity degree k and pressure degree k − 1, the L² errors
   converge as O(h^(k+1)) for the velocity and O(h^k) for the pressure (ex69.c's
   q2q1_conv and q1p0_conv tests list the same rates). The default run solves on
   N and 2N cells per side (N from -cells, default 4) and checks both orders.

@@ -12,8 +12,10 @@
   `-problem sinker` (default): a disc of radius 0.15 in the middle with ρ = 1 and
   η = contrast inside, ρ = 0 and η = 1 outside, f = −ρg ŷ with g = 1.
   `-problem mms`: the manufactured solution vx = 2π sin πx cos 2πy,
-  vy = −π cos πx sin 2πy, P = cos πx cos πy, η = exp(x + y), with f from it; the run
-  checks second-order convergence of the L² errors from n to 2n cells.
+  vy = −π cos πx sin 2πy, P = cos πx cos πy, η = exp(x + y), with f from it.
+
+  Check: the velocity is divergence free to 1e-6 (relative), and with -problem mms
+  the L² errors converge with order 2 from n to 2n cells.
 
   Usage (from the examples/ directory):
     julia --project dmstag/dmstag_stokes.jl -n 64 -contrast 1e4 -ksp_monitor

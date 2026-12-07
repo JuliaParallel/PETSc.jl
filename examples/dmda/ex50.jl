@@ -9,7 +9,7 @@
   Cell-centered finite differences on N × N cells: the 5-point stencil, with no
   flux through a face on the wall. CG with algebraic multigrid by default.
 
-  Oracle: the error against the exact solution, after removing its mean, falls
+  Check: the error against the exact solution, after removing its mean, falls
   as h². The script solves on N × N and 2N × 2N cells and checks the order.
 
   With -gpu cuda or -gpu hip, the matrix and the vectors live on the GPU and the
@@ -185,7 +185,6 @@ end
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
-    # Without -N, a grid that solves in well under a second
     N = get(db, :N, 32)
     coarse, fine = solve_ex50(N; opts...), solve_ex50(2N; opts...)
     order = log(coarse.L2 / fine.L2) / log(fine.final_grid[1] / coarse.final_grid[1])

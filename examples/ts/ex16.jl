@@ -1,8 +1,8 @@
-# Van der Pol oscillator with an IMEX or fully implicit time stepper
 #=
-  ex16.jl: van der Pol equation y″ − μ((1 − y²) y′ − y) = 0, as the system
-      u₁′ = u₂,   u₂′ = μ((1 − u₁²) u₂ − u₁)
+  ex16.jl: the van der Pol oscillator with an IMEX or fully implicit time stepper
   Port of PETSc ts/tutorials/ex16.c. Serial: a 2-unknown ODE.
+
+    y″ − μ((1 − y²) y′ − y) = 0,   as   u₁′ = u₂,   u₂′ = μ((1 − u₁²) u₂ − u₁)
 
   With -imex (the default) the TS solves F(u′, u) = G(u), with the nonstiff
   G = [u₂, 0] and the stiff F = [u₁′, u₂′ − μ((1 − u₁²) u₂ − u₁)]; ARKIMEX

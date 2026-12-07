@@ -15,7 +15,7 @@
   The assembly runs on the CPU (the pointwise functions are Julia callbacks);
   with -gpu only the Vecs, the Mat and the linear solve live on the device.
 
-  Oracle: u_e is quadratic, so degree ≥ 2 reproduces it to solver tolerance and
+  Check: u_e is quadratic, so degree ≥ 2 reproduces it to solver tolerance and
   degree 1 converges as O(h²) in L². The default run solves on N and 2N cells
   per side and checks that order.
 

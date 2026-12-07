@@ -16,7 +16,7 @@
   (DM_BOUNDARY_MIRROR), which gives zero flux. The Jacobian comes from finite
   differences with a coloring of the stencil (-snes_fd_color).
 
-  Oracle: the spatial error is O(h²). Each run takes the same time steps on
+  Check: the spatial error is O(h²). Each run takes the same time steps on
   N, 2N − 1 and 4N − 3 points along x (and matching lateral points), and the
   integrals ∫(ϕ − 1)² dV converge as h² in Richardson form. In 2-D and 3-D a laterally
   uniform initial state must also give the 1-D solution.

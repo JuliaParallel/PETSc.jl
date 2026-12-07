@@ -8,7 +8,7 @@
   dmstag/dmstag_stokes.jl has one that follows the stencil. Serial: the matrix
   is built from a Julia SparseMatrixCSC.
 
-  Oracle: the central second difference is exact for a cubic, so the discrete
+  Check: the central second difference is exact for a cubic, so the discrete
   solution is x³ up to the Newton tolerance.
 
   Usage (from the examples/ directory):

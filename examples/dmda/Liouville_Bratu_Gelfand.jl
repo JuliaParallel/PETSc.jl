@@ -9,7 +9,7 @@
   N points per direction; SNES with the analytic Jacobian, assembled from COO
   entries.
 
-  Oracle: in 1-D the exact solution is
+  Check: in 1-D the exact solution is
     ψ(x) = −2 ln[cosh((x − ½) θ/2) / cosh(θ/4)],   θ = √(2λ) cosh(θ/4)
   (smallest root θ), and the max error falls as h². In 2-D and 3-D the maximum
   of ψ on N, 2N − 1 and 4N − 3 points converges as h², from Richardson
@@ -156,7 +156,6 @@ end
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
     opts = PETSc.parse_options(cli)
     db = PETSc.global_options(petsclib)
-    # Without -N, grids that solve in a few seconds in every dimension
     N = get(db, :N, 17)
     params = (; dim = get(db, :dim, 2), lambda = get(db, :lambda, 3.0))
     r = [solve_bratu(n; opts..., params...) for n in (N, 2N - 1, 4N - 3)]

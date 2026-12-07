@@ -3,17 +3,20 @@
 [`examples/dmstag/dmstag_stokes.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmstag/dmstag_stokes.jl) solves 2D incompressible Stokes flow around a dense, stiff sinker: a staggered grid, the equations written as residuals and turned into matrix rows by ForwardDiff, free-slip walls, and a Schur-complement fieldsplit with a geometric multigrid V-cycle on the velocity. This page walks through it. The functions it uses are documented on the [DMStag](dmstag.md) and [KSP](ksp.md) pages.
 
 ```
-julia --project=examples examples/dmstag/dmstag_stokes.jl
-mpiexec -n 4 julia --project=examples examples/dmstag/dmstag_stokes.jl -ksp_monitor
+julia --project=examples examples/dmstag/dmstag_stokes.jl -n 64 -contrast 1e4 -ksp_monitor
+julia --project=examples examples/dmstag/dmstag_stokes.jl -problem mms -n 32
+mpiexec -n 4 julia --project=examples examples/dmstag/dmstag_stokes.jl -n 128
 ```
 
 ## The problem
 
-On the unit square, with viscosity η, density ρ and g = 1:
+On the unit square, with viscosity η and body force f:
 
-−∇·(2ηε̇) + ∇P = −ρg ŷ,   −∇·v = 0,   ε̇ = ½(∇v + ∇vᵀ)
+−∇·(2ηε̇) + ∇P = f,   −∇·v = 0,   ε̇ = ½(∇v + ∇vᵀ)
 
-The walls are free slip: the normal velocity and the shear stress τxy vanish there. The sinker is a disc of radius 0.15 in the middle, ρ = 1 and η = 10⁴ inside, ρ = 0 and η = 1 outside.
+The walls are free slip: the normal velocity and the shear stress τxy vanish there. The default problem is the sinker, f = −ρg ŷ with g = 1: a disc of radius 0.15 in the middle, ρ = 1 and η = 10⁴ (`-contrast`) inside, ρ = 0 and η = 1 outside.
+
+`-problem mms` solves a manufactured solution instead, to check the discretization: vx = 2π sin πx cos 2πy, vy = −π cos πx sin 2πy, P = cos πx cos πy and η = exp(x + y). The velocity comes from the stream function sin πx sin 2πy, so it is divergence free, and vₙ and τxy vanish on the walls. The example computes f = −∇·(2ηε̇) + ∇P from these with nested ForwardDiff, solves on n² and (2n)² cells and checks that the L² errors of vx, vy and P drop by a factor 4.
 
 The signs are chosen so that the velocity block A of the matrix is symmetric positive definite, and the whole matrix [A B; Bᵀ 0] symmetric. Multigrid smoothers such as Chebyshev and SOR need a definite A.
 
@@ -35,8 +38,10 @@ The DMStag has one unknown on each face and one in each cell:
 
 ```julia
 ghosted = PETSc.DM_BOUNDARY_GHOSTED
-dm = PETSc.DMStag(petsclib, comm, (ghosted, ghosted), (n, n), (0, 1, 1); stencil_width = 1, stencil_type = PETSc.DMSTAG_STENCIL_BOX)
+dm = PETSc.DMStag(petsclib, comm, (ghosted, ghosted), (n, n), (0, 1, 1); stencil_width = 1, stencil_type = PETSc.DMSTAG_STENCIL_BOX, opts...)
 ```
+
+The command line goes into PETSc's options database, so `-stag_grid_x 64 -stag_grid_y 64` overrides `n`; the example reads the grid size back from the DM.
 
 `DM_BOUNDARY_GHOSTED` adds ghost points outside the walls. A stencil next to a wall then still has a valid index, and PETSc drops what is written to a point that has no global row. With `DM_BOUNDARY_NONE` the same stencil is out of range.
 
@@ -48,16 +53,16 @@ Each equation is a Julia function that returns the residual of one row, with the
 τxx(g, vx, i, j) = 2η_cell(g, i, j) * (vx(i + 1, j) - vx(i, j)) / g.h
 τxy(g, vx, vy, i, j) = η_vertex(g, i, j) * ((vx(i, j) - vx(i, j - 1)) / g.h + (vy(i, j) - vy(i - 1, j)) / g.h)
 
-# x momentum at Vx(i, j): −∂τxx/∂x − ∂τxy/∂y + ∂P/∂x = 0
+# x momentum at Vx(i, j): −∂τxx/∂x − ∂τxy/∂y + ∂P/∂x − fx = 0
 x_momentum(g, vx, vy, p, i, j) =
     -(τxx(g, vx, i, j) - τxx(g, vx, i - 1, j)) / g.h -
-    (τxy(g, vx, vy, i, j + 1) - τxy(g, vx, vy, i, j)) / g.h +
-    (p(i, j) - p(i - 1, j)) / g.h
+     (τxy(g, vx, vy, i, j + 1) - τxy(g, vx, vy, i, j)) / g.h +
+     (p(i, j) - p(i - 1, j)) / g.h - g.fx(x_vx(g, i, j)...)
 ```
 
-`g` holds the grid: n cells per side of width h. The y momentum and mass equations are written the same way.
+`g` holds the grid, n cells per side of width h, and the problem: the functions η, fx and fy of (x, y). The y momentum and mass equations are written the same way.
 
-The matrix row comes from ForwardDiff. The unknowns a row can reach are the three fields in the 3×3 box of cells around (i, j): 27 values. `linearize` puts them in a vector `u`, evaluates the equation at u = 0 and takes the gradient. Since the equations are linear, the gradient is the matrix row and the value at zero is the constant part, here the −ρg of the y momentum:
+The matrix row comes from ForwardDiff. The unknowns a row can reach are the three fields in the 3×3 box of cells around (i, j): 27 values. `linearize` puts them in a vector `u`, evaluates the equation at u = 0 and takes the gradient. Since the equations are linear, the gradient is the matrix row and the value at zero is the constant part, the body force:
 
 ```julia
 coefficients = ForwardDiff.gradient(residual, zeros(27))
@@ -72,14 +77,14 @@ PETSc.set_values!(A, dm, [row], first.(entries), last.(entries))
 PETSc.set_values!(b, dm, [row], [-constant])
 ```
 
-Assembling a 128² grid this way takes 0.4 s. With a viscosity that depends on the strain rate, the same functions give the residual of a nonlinear solve, and ForwardDiff its exact Jacobian.
+Assembling a 128² grid this way takes 0.5 s. With a viscosity that depends on the strain rate, the same functions give the residual of a nonlinear solve, and ForwardDiff its exact Jacobian.
 
 ## The walls
 
 Free slip has two parts:
 
 - **Zero shear stress.** The viscosity of a vertex on a wall is set to zero, so τxy vanishes there and the equations need no special case.
-- **Zero normal velocity.** These unknowns get an identity row, with zero on the right-hand side. Inside the other equations a wall velocity is read as the constant 0, not as an unknown, so its column drops out of the gradient. Keeping those columns would give the same solution but an unsymmetric A, and the Galerkin coarse operators RᵀAR of the multigrid would mix them into the coarse wall rows: here that took the iteration count from 12 to 84 at 32², growing with the grid.
+- **Zero normal velocity.** These unknowns get an identity row, with zero on the right-hand side. Inside the other equations a wall velocity is read as the constant 0, not as an unknown, so its column drops out of the gradient. Keeping those columns would give the same solution but an unsymmetric A, and the Galerkin coarse operators RᵀAR of the multigrid would mix them into the coarse wall rows: here that takes the iteration count at η = 1 from 12 to 84 at 32² and 149 at 64².
 
 ## The solver
 
@@ -120,7 +125,7 @@ PETSc.set_fieldsplit_is!(PETSc.pc(ksp), "u", velocity)
 PETSc.set_fieldsplit_is!(PETSc.pc(ksp), "p", pressure)
 ```
 
-PETSc's `selfp`, which forms Bᵀ diag(A)⁻¹ B, does as well on this grid (13 and 25 iterations at 128², against 12 and 30): the pressure solve applies only its diagonal, and with uniform spacing that diagonal is also a multiple of 1/η.
+PETSc's `selfp`, which forms Bᵀ diag(A)⁻¹ B, does as well on this grid (13 and 27 iterations at 128², against 12 and 31): the pressure solve applies only its diagonal, and with uniform spacing that diagonal is also a multiple of 1/η.
 
 ### The velocity block: geometric multigrid
 
@@ -128,11 +133,11 @@ One V-cycle of Galerkin multigrid on DMStag's grid hierarchy. The velocity split
 
 ```julia
 PETSc.set_post_setup!(PETSc.pc(ksp)) do fieldsplit
-    velocity_multigrid!(fieldsplit, petsclib, comm, dm, levels)
+    velocity_multigrid!(fieldsplit, dm, levels)
 end
 ```
 
-The hook runs at every setup, so `velocity_multigrid!` returns early once the split has its multigrid. It ends with `PCSetFromOptions`, so options such as `-fieldsplit_u_mg_levels_ksp_max_it 4` reach the levels it made.
+The hook runs at every setup, so `velocity_multigrid!` returns early once the split has its multigrid. It ends with `PCSetFromOptions`, so options such as `-fieldsplit_u_mg_levels_ksp_max_it 4` reach the levels it made. The number of levels halves the grid while it stays even and at least 8 cells per side: 3 levels at 32², 5 at 128²; `-levels` sets it.
 
 ### The constant pressure
 
@@ -142,31 +147,39 @@ In a closed box only pressure differences are determined. A constant null space 
 PETSc.compose_constant_nullspace!(pressure)
 ```
 
-On this problem it changes little: without it the iteration counts are the same and the mean pressure is 10⁻¹² instead of 10⁻¹⁷. It makes the pressure well defined.
+On this problem it changes little: without it the iteration counts are the same, and the mean pressure of the sinker at 32², relative to max |P|, is 10⁻¹¹ instead of 10⁻¹⁶. It makes the pressure well defined.
 
 ## Reading the solution
 
 [`with_field_views!`](@ref PETSc.with_field_views!) hands out one array per field of a local vector, indexed by the same 1-based (i, j) as the stencils:
 
 ```julia
-PETSc.with_field_views!(dm, xl; fields = (DMSTAG_LEFT => 0, DMSTAG_DOWN => 0, DMSTAG_ELEMENT => 0), write = false) do (Vx, Vy, P)
+PETSc.with_field_views!(dm, xl; fields = (DMSTAG_LEFT => 0, DMSTAG_DOWN => 0, DMSTAG_ELEMENT => 0), write = false, memtype = :host) do (Vx, Vy, P)
     Vy[i, j]
 end
 ```
 
+`memtype = :host` gives host arrays also when the vectors live on a GPU. The local vector has the ghost faces, so the same block computes the discrete divergence (Vx[i+1, j] − Vx[i, j] + Vy[i, j+1] − Vy[i, j])/h of every owned cell.
+
 ## Results
 
-FGMRES iterations to a relative residual of 10⁻⁸, serial, three multigrid levels (Linux, PETSc_jll 3.25.4):
+FGMRES iterations to a relative residual of 10⁻⁸, serial, with the default levels (Linux, PETSc_jll 3.25.4):
 
 | grid | η = 1 everywhere | sinker, η = 10⁴ |
 |---|---|---|
 | 32² | 12 | 24 |
 | 64² | 12 | 29 |
-| 128² | 12 | 30 |
+| 128² | 12 | 31 |
 
 The count is flat in h. At 32² the sinker's outline is only a few cells wide, which is why that count is lower. On 2 and 4 ranks the 32² sinker takes 27 and 29 iterations, since SOR is applied per rank.
 
-`examples/dmstag/dmstag_stokes_test.jl` checks the 16² solution against LU to 10⁻⁷, and that the count stays flat from 64² to 128². LU needs a nonsingular matrix, so the test fixes the pressure of one cell at zero. It factors A itself: `ksp_type = "preonly"` with `pc_type = "lu"` factors the matrix the preconditioner is built from, which in the example is P.
+The manufactured solution converges at second order in vx, vy and P: the L² errors at 64² are 2.0·10⁻³, 1.5·10⁻³ and 6.9·10⁻³, and the observed order to 128² is 2.000 for all three. On 4 ranks the errors are the same.
+
+`test/examples/dmstag.jl` checks the observed order from 16² to 32² (between 1.9 and 2.1), the 16² sinker against LU to 10⁻⁷, and that the count stays flat from 64² to 128². LU needs a nonsingular matrix, so the test fixes the pressure of one cell at zero. It factors A itself: `ksp_type = "preonly"` with `pc_type = "lu"` factors the matrix the preconditioner is built from, which in the example is P.
+
+## On a GPU
+
+`-gpu cuda` or `-gpu hip` gives each rank a GPU and the DM GPU vector and matrix types, as in `examples/dmda/ex45.jl`. Every level's interpolation is converted to the same matrix type, and the velocity smoother becomes Chebyshev with Jacobi, since SOR runs on the host. It needs a PETSc built with CUDA or HIP and CUDA.jl or AMDGPU.jl.
 
 ## Taking it further
 

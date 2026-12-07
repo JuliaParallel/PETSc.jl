@@ -101,15 +101,10 @@ for (i, N) in enumerate(Ns)
         end
     end
     # call selected solver programmatically, forwarding any solver kwargs
-    if example == "ex50"
-        res = solve_ex50(N; opts_dict...)
-    else
-        res = solve_ex45(N; opts_dict...)
-    end
-    # res is a NamedTuple: (norm, final_grid, niter, solve_time, L2, max)
-    final_grid = res.final_grid
+    # Wall time of the whole call: setup, solve and error evaluation
+    wall = @elapsed res = example == "ex50" ? solve_ex50(N; opts_dict...) : solve_ex45(N; opts_dict...)
     h = 1.0 / N
-    push!(results, (N, h, res.L2, res.solve_time, res.niter))
+    push!(results, (N, h, res.L2, wall, res.niter))
 end
 
 # Compute orders and time-scaling (𝒪(Time))

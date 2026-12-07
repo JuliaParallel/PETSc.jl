@@ -1,66 +1,90 @@
-# Newton's method for u'' + u² = f on [0, 1], u(0) = 0, u(1) = 1, after PETSc's
-# src/snes/tutorials/ex2.c. Serial.
-#
-# The Jacobian is coded by hand, or with -ad_jacobian computed by ForwardDiff from the
-# residual. The ForwardDiff Jacobian is dense, which is fine for 21 points; see
-# examples/dmstag/dmstag_stokes.jl for one that uses the stencil.
-#
-#   julia --project=examples examples/basics/snes_ex2.jl
-#   julia --project=examples examples/basics/snes_ex2.jl -ad_jacobian
+#=
+  snes_ex2.jl: Newton's method for u″ + u² = f on [0, 1], after PETSc's snes/tutorials/ex2.c
 
-using PETSc, MPI, LinearAlgebra, SparseArrays, ForwardDiff, UnicodePlots
+    u″ + u² = 6x + x⁶,   u(0) = 0,   u(1) = 1,   exact u = x³
+  Central differences on n points. The Jacobian tridiag(1, −2 + 2h²uᵢ, 1)/h² is
+  coded by hand, or with -ad_jacobian computed by ForwardDiff from the residual.
+  The ForwardDiff Jacobian is dense, which is fine for a few dozen points;
+  dmstag/dmstag_stokes.jl has one that follows the stencil. Serial: the matrix
+  is built from a Julia SparseMatrixCSC.
 
-MPI.Initialized() || MPI.Init()
-const petsclib = first(PETSc.petsclibs)
-PETSc.isinitialized(petsclib) || PETSc.initialize(petsclib)
-comm = MPI.COMM_WORLD
+  Oracle: the central second difference is exact for a cubic, so the discrete
+  solution is x³ up to the Newton tolerance.
 
-const n = 21
-const dx = 1 / (n - 1)
-const source = [6x + (x + 1e-12)^6 for x in range(0, 1; length = n)]
+  Usage (from the examples/ directory):
+    julia --project basics/snes_ex2.jl -snes_monitor
+    julia --project basics/snes_ex2.jl -ad_jacobian
+=#
+using PETSc, MPI, Printf
+using ForwardDiff: jacobian
+using SparseArrays: sparse
 
-# The residual: the boundary values, and u'' + u² − f inside
-function residual!(f, u)
-    f[1] = u[1] - 0
-    for i in 2:(n - 1)
-        f[i] = (u[i - 1] - 2u[i] + u[i + 1]) / dx^2 + u[i]^2 - source[i]
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+# The command line goes into the options database, so -snes_monitor and the like apply
+PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+
+# The residual: the boundary values, and u″ + u² − f inside
+function residual!(F, u, x)
+    h = step(x)
+    F[1] = u[1]
+    for i in 2:length(u)-1
+        F[i] = (u[i-1] - 2u[i] + u[i+1]) / h^2 + u[i]^2 - (6x[i] + x[i]^6)
     end
-    f[n] = u[n] - 1
-    return f
+    F[end] = u[end] - 1
+    return F
 end
 
-function hand_jacobian!(J, u)
+function hand_jacobian!(J, u, x)
+    h = step(x)
     J[1, 1] = 1
-    for i in 2:(n - 1)
-        J[i, i - 1] = 1 / dx^2
-        J[i, i] = -2 / dx^2 + 2u[i]
-        J[i, i + 1] = 1 / dx^2
+    for i in 2:length(u)-1
+        J[i, i-1] = 1 / h^2
+        J[i, i] = -2 / h^2 + 2u[i]
+        J[i, i+1] = 1 / h^2
     end
-    J[n, n] = 1
+    J[end, end] = 1
     return J
 end
 
-ad_jacobian!(J, u) = copyto!(J, sparse(ForwardDiff.jacobian(u -> residual!(similar(u), u), u)))
+# Only the nonzeros go in: the matrix has the tridiagonal pattern
+ad_jacobian!(J, u, x) = copyto!(J, sparse(jacobian(v -> residual!(similar(v), v, x), u)))
 
-jacobian! = haskey(PETSc.parse_options(ARGS), :ad_jacobian) ? ad_jacobian! : hand_jacobian!
+"""
+    solve_snes_ex2(n = 21; ad_jacobian = false, opts...)
 
-# The matrix gets the tridiagonal pattern of the hand-coded Jacobian
-pattern = sparse(hand_jacobian!(zeros(n, n), zeros(n)) .!= 0)
-J = PETSc.PetscMat(petsclib, comm, Float64.(pattern))
+Solve on `n` points from the initial guess u = 0.5; `opts` are PETSc options for the SNES.
+Returns `(; u, niter)`.
+"""
+function solve_snes_ex2(n = 21; ad_jacobian = false, opts...)
+    x = range(0, 1; length = n)
+    jacobian! = ad_jacobian ? ad_jacobian! : hand_jacobian!
 
-u = PETSc.PetscVec(petsclib, fill(0.5, n))      # the initial guess, then the solution
-r = PETSc.PetscVec(petsclib, zeros(n))
+    # The matrix gets the tridiagonal pattern of the hand-coded Jacobian
+    pattern = sparse(hand_jacobian!(zeros(n, n), zeros(n), x) .!= 0)
+    J = PETSc.PetscMat(petsclib, MPI.COMM_SELF, Float64.(pattern))
+    u = PETSc.PetscVec(petsclib, fill(0.5, n))
+    F = PETSc.PetscVec(petsclib, zeros(n))
 
-snes = PETSc.SNES(petsclib, comm; snes_rtol = 1e-12, snes_monitor = true)
-PETSc.set_function!((r, _, u) -> (residual!(r, u); nothing), snes, r)
-PETSc.set_snes_jacobian!(snes, J) do J, _, u
-    jacobian!(J, u[:])          # u[:] copies the iterate into a Vector
-    PETSc.assemble!(J)
+    snes = PETSc.SNES(petsclib, MPI.COMM_SELF; snes_rtol = 1e-12, opts...)
+    PETSc.set_function!((F, _, u) -> (PETSc.with_local_array!((F, u); write = (true, false)) do F, u
+        residual!(F, u, x)
+    end; 0), snes, F)
+    PETSc.set_snes_jacobian!(snes, J) do J, _, u
+        # u[:] copies the iterate into a Vector; J[i, j] = v sets one entry
+        jacobian!(J, u[:], x)
+        PETSc.assemble!(J)
+    end
+    PETSc.solve!(u, snes)
+
+    result = (; u = u[:], niter = PETSc.iteration_number(snes))
+    foreach(PETSc.destroy!, (snes, J, F, u))
+    return result
 end
-PETSc.solve!(u, snes)
 
-solution = u[:]
-@show norm(residual!(zeros(n), solution))
-foreach(PETSc.destroy!, (snes, J, r, u))
-
-lineplot(range(0, 1; length = n), solution; xlabel = "x", ylabel = "u")
+if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
+    r = solve_snes_ex2(; ad_jacobian = get(PETSc.global_options(petsclib), :ad_jacobian, nothing) !== nothing)
+    error = maximum(abs.(r.u .- range(0, 1; length = length(r.u)) .^ 3))
+    @printf("%d Newton iterations, max |u − x³| = %.3e\n", r.niter, error)
+    error < 1e-10 || Base.error("u differs from x³ by $error")
+    PETSc.finalize(petsclib)
+end

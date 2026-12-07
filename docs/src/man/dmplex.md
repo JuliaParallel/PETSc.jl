@@ -371,7 +371,8 @@ With `-gpu cuda` or `-gpu hip`, `ex12.jl` and `ex17.jl` keep the Vecs, the Mat a
 
 [`examples/dmplex/ex62b.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b.jl) solves the incompressible Stokes equations on (−1, 1)² or (−1, 1)³ with a circular or spherical inclusion that Gmsh meshes into quadrilaterals or hexahedra.
 The matrix and the inclusion each have a power-law creep law with cutoffs, a density and a shear modulus; the stress is the Maxwell stress after one backward Euler step, τ = 2η_ve ε(u) + r τ_old.
-The phase and τ_old are cell values of an auxiliary field, and with `-sol grav` the mesh moves with the flow.
+The phase and τ_old are cell values of an auxiliary field.
+The model (rheology, mesh, auxiliary field) is in `examples/dmplex/inclusion_stokes.jl`, which [`ex62b_sinking.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b_sinking.jl) shares: there a dense inclusion sinks under gravity, with no slip on the walls, and the mesh moves with the flow.
 The discretization is Q2 velocity with discontinuous P1 pressure.
 The header of the file lists the equations, the options and the oracles.
 
@@ -381,17 +382,15 @@ Each run checks itself:
 |--------|---------|--------|
 | `trig` (default) | manufactured solution of ex62, uniform viscosity | L² orders 3 (velocity) and 2 (pressure) on the Gmsh mesh refined once and twice |
 | `bg` | pure shear on the walls, uniform material | τ_II = 2η ε_II (1 − r^k) in every cell after k steps, for any `n` and `G` |
-| `grav` | buoyancy of the inclusion, no slip, moving mesh | none |
 
 ```bash
 julia --project=examples examples/dmplex/ex62b.jl -dm_refine 2
 julia --project=examples examples/dmplex/ex62b.jl -sol bg -n_bg 3 -G_bg 1 -dt 0.1 -nsteps 10
-julia --project=examples examples/dmplex/ex62b.jl -sol grav -rho_inclusion 2 -mu_inclusion 100 \
-    -G_bg 10 -dt 0.01 -nsteps 20 -vtk_output sinking.vtu
 mpiexec -n 4 julia --project=examples examples/dmplex/ex62b.jl -dim 3 -mesh_h 0.5 -sol bg
+julia --project=examples examples/dmplex/ex62b_sinking.jl -dt 0.01 -nsteps 20 -vtk_output sinking.vtu
 ```
 
-`-vtk_output` writes velocity, pressure and τ (a 3 × 3 tensor) at the vertices, and τ_II and the phase per cell, one `.vtu` file per step and a `.pvd` collection for ParaView.
+In ex62b_sinking.jl, which checks that the inclusion's center moves down at every step, `-vtk_output` writes velocity, pressure and τ (a 3 × 3 tensor) at the vertices, and τ_II and the phase per cell, one `.vtu` file per step and a `.pvd` collection for ParaView.
 The default solver is GMRES with a full Schur-complement fieldsplit and LU on both blocks; any `-ksp_type` or `-pc_type` on the command line replaces it.
 For larger problems, algebraic multigrid on the velocity block:
 

@@ -24,10 +24,10 @@ const P1_DISC = `-pres_petscspace_poly_tensor 0 -pres_petscdualspace_lagrange_co
     end
 
     @testset "ex17.jl $args" for args in (
-            `-sol_type vlap_trig`,
+            `-sol_type elas_trig`,
             `-sol_type elas_trig -displacement_petscspace_degree 2`,
+            `-sol_type elas_quad -displacement_petscspace_degree 2`,
             `-sol_type elas_axial_disp`,
-            `-sol_type elas_uniform_strain`,
             `-dim 3 -N 4`,
         )
         @test run_script(joinpath(DMPLEX, "ex17.jl"), args)
@@ -60,9 +60,13 @@ const P1_DISC = `-pres_petscspace_poly_tensor 0 -pres_petscdualspace_lagrange_co
             `-sol bg -n_bg 3 -G_bg 1 -dt 0.1 -nsteps 5`,
             `-sol bg -n_bg 3 -eps0_bg 0.5 -eta_min_bg 0.1 -eta_max_bg 3 -G_bg 2 -dt 0.05 -nsteps 3 -exx_bg 0.3 -eyy_bg -0.3`,
             `-sol bg -dim 3 -mesh_h 1.0 -exx_bg 1 -eyy_bg 0.5 -G_bg 1 -nsteps 2`,
-            `-sol grav -rho_inclusion 2 -mu_inclusion 100 -G_bg 10 -dt 0.05 -nsteps 2`,
         )
         @test run_script(joinpath(DMPLEX, "ex62b.jl"), args)
+    end
+
+    # The default run, a dense inclusion sinking for 2 steps, is in examples.jl
+    @testset "ex62b_sinking.jl $args" for args in (`-dim 3 -mesh_h 1.0 -nsteps 1`,)
+        @test run_script(joinpath(DMPLEX, "ex62b_sinking.jl"), args)
     end
 
     # ex69.c's q2p1fetidp test: FETI-DP on a MATIS operator, one subdomain per rank

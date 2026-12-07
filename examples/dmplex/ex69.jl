@@ -37,6 +37,9 @@ const petsclib = PETSc.getlib(; PetscScalar = Float64)
 const PetscInt = PETSc.inttype(petsclib)
 PETSc.initialize(petsclib; options = cli)
 
+# f0_p, the coupling, set_stokes_ds!, SCHUR_LU and field_l2diff!
+include("stokes_fe.jl")
+
 # ============================================================================
 #   Physics
 # ============================================================================
@@ -63,12 +66,6 @@ function f1_u(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a
     return
 end
 
-# f0 = −∇·u
-function f0_p(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f0)
-    f0[1] = -sum(u_x[d*dim+d+1] for d in 0:dim-1)
-    return
-end
-
 # ∂f1/∂∇u: η(δ_ik δ_jl + δ_il δ_jk)
 function g3_uu(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g3)
     ηx = η(x, c[3])
@@ -80,26 +77,7 @@ function g3_uu(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, 
     return
 end
 
-# ∂f1/∂p = −I
-function g2_up(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g2)
-    fill!(g2, 0)
-    for d in 0:dim-1
-        g2[d*dim+d+1] = -1
-    end
-    return
-end
-
-# ∂f0_p/∂∇u = −I
-function g1_pu(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g1)
-    fill!(g1, 0)
-    for d in 0:dim-1
-        g1[d*dim+d+1] = -1
-    end
-    return
-end
-
-# Pressure block of the preconditioner: the mass matrix scaled by 1/η, spectrally
-# equivalent to the Schur complement
+# Weight 1/η of the pressure mass matrix in the preconditioner
 function g0_pp(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g0)
     g0[1] = 1 / η(x, c[3])
     return
@@ -116,7 +94,7 @@ function exact_u(t, x, u, ctx)
 end
 exact_p(t, x, p, ctx) = (p[1] = SolKxSolution(x, SOLKX[]...)[3]; nothing)
 
-# Integrand of ∫(p − p_e) dx on the pressure-only subDM
+# Integrand of ∫(p − p_e) dx on the pressure-only subDM, the pressure offset of field_l2diff!
 function pressure_offset(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, obj)
     obj[1] = u[uOff[1]+1] - SolKxSolution(x, SOLKX[]...)[3]
     return
@@ -126,10 +104,7 @@ const exact_u_ptr         = PETSc.@simple_fn(petsclib, exact_u)
 const exact_p_ptr         = PETSc.@simple_fn(petsclib, exact_p)
 const f0_u_ptr            = PETSc.@residual_fn(petsclib, f0_u, dim_)
 const f1_u_ptr            = PETSc.@residual_fn(petsclib, f1_u, dim_ * dim_)
-const f0_p_ptr            = PETSc.@residual_fn(petsclib, f0_p, 1)
 const g3_uu_ptr           = PETSc.@jacobian_fn(petsclib, g3_uu, dim_^4)
-const g2_up_ptr           = PETSc.@jacobian_fn(petsclib, g2_up, dim_ * dim_)
-const g1_pu_ptr           = PETSc.@jacobian_fn(petsclib, g1_pu, dim_ * dim_)
 const g0_pp_ptr           = PETSc.@jacobian_fn(petsclib, g0_pp, 1)
 const pressure_offset_ptr = PETSc.@residual_fn(petsclib, pressure_offset, 1)
 
@@ -155,23 +130,12 @@ end
 function set_stokes!(dm, simplex, m, n, B; vel_degree, pres_degree)
     fe_u = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, 2, 2, simplex; degree = vel_degree, prefix = "vel_")
     fe_p = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, 2, 1, simplex; degree = pres_degree, prefix = "pres_")
-    PETSc.copy_quadrature!(fe_p, fe_u)
-    PETSc.set_name!(fe_u, "velocity")
-    PETSc.set_name!(fe_p, "pressure")
-    PETSc.set_field!(dm, 0, fe_u)
-    PETSc.set_field!(dm, 1, fe_p)
-    PETSc.create_ds!(dm)
+    set_stokes_fields!(dm, fe_u, fe_p)
     foreach(PETSc.destroy!, (fe_u, fe_p))
 
     ds = PETSc.ds(dm)
     PETSc.set_constants!(ds, [m, n, B])
-    PETSc.set_residual!(ds, 0, f0_u_ptr, f1_u_ptr)
-    PETSc.set_residual!(ds, 1, f0_p_ptr, C_NULL)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_uu_ptr)
-    PETSc.set_jacobian!(ds, 0, 1, C_NULL, C_NULL, g2_up_ptr, C_NULL)
-    PETSc.set_jacobian!(ds, 1, 0, C_NULL, g1_pu_ptr, C_NULL, C_NULL)
-    PETSc.set_jacobian_preconditioner!(ds, 0, 0, C_NULL, C_NULL, C_NULL, g3_uu_ptr)
-    PETSc.set_jacobian_preconditioner!(ds, 1, 1, g0_pp_ptr, C_NULL, C_NULL, C_NULL)
+    set_stokes_ds!(ds, f0_u_ptr, f1_u_ptr, g3_uu_ptr, g0_pp_ptr)
     PETSc.set_exact_solution!(ds, 0, exact_u_ptr)
     PETSc.set_exact_solution!(ds, 1, exact_p_ptr)
 
@@ -184,42 +148,9 @@ function set_stokes!(dm, simplex, m, n, B; vel_degree, pres_degree)
     return dm
 end
 
-# L² error of field `field` of `u`, computed on the subDM of that field. The
-# pressure is first shifted by the mean of p − p_e: the null space leaves its
-# constant undetermined. A nodal shift shifts a Lagrange function (|Ω| = 1).
-function field_l2diff!(u, dm, field, exact)
-    is, sub = LibPETSc.DMCreateSubDM(petsclib, dm, 1, PetscInt[field])
-    usub = LibPETSc.VecGetSubVector(petsclib, u, is)
-    if field == 1
-        LibPETSc.PetscDSSetObjective(petsclib, PETSc.ds(sub).ptr, 0, pressure_offset_ptr)
-        c = LibPETSc.DMPlexComputeIntegralFEM(petsclib, sub, usub, C_NULL)
-        PETSc.with_local_array!(a -> a .-= c, usub)
-    end
-    err = PETSc.l2diff(sub, 0.0, [exact], nothing, usub)
-    LibPETSc.VecRestoreSubVector(petsclib, u, is, usub)
-    foreach(PETSc.destroy!, (is, sub))
-    return err
-end
-
 # ============================================================================
 #   Solve
 # ============================================================================
-# GMRES with a full Schur-complement fieldsplit, LU on the velocity block and on
-# the 1/η-scaled pressure mass matrix. Applied only when neither -ksp_type nor
-# -pc_type is given, so a run that picks its own solver gets exactly that.
-const SCHUR_LU = (
-    pc_use_amat                            = nothing,
-    pc_type                                = "fieldsplit",
-    pc_fieldsplit_type                     = "schur",
-    pc_fieldsplit_schur_factorization_type = "full",
-    pc_fieldsplit_schur_precondition       = "a11",
-    fieldsplit_velocity_pc_type            = "lu",
-    fieldsplit_pressure_ksp_rtol           = "1e-10",
-    fieldsplit_pressure_pc_type            = "lu",
-    ksp_rtol                               = "1e-10",
-)
-solver_options(opts) = haskey(opts, :pc_type) || haskey(opts, :ksp_type) ? opts : merge(SCHUR_LU, opts)
-
 """
     solve_ex69(; N = 4, simplex = false, m = 1, n = 1, B = 1, vel_degree = 2, pres_degree = 1, opts...)
 
@@ -253,7 +184,7 @@ function solve_ex69(; N = 4, simplex = false, m = 1, n = 1, B = 1, vel_degree = 
     PETSc.solve!(u, snes)
     niter = PETSc.iteration_number(snes)
     L2_u = field_l2diff!(u, dm, 0, exact_u_ptr)
-    L2_p = field_l2diff!(u, dm, 1, exact_p_ptr)
+    L2_p = field_l2diff!(u, dm, 1, exact_p_ptr; offset = pressure_offset_ptr)
 
     foreach(PETSc.destroy!, (u, snes, dm))
     return (; L2_u, L2_p, niter, h = 1 / N)

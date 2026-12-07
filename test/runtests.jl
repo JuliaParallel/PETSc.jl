@@ -129,8 +129,7 @@ if selected("lowlevel")
 end
 
 if selected("regression")
-    include("regression/ts_ex51.jl")           # repeated ex51 solves
-    include("regression/ts_ex51_implicit.jl")  # repeated implicit Gauss solves
+    include("regression/ts_ex51.jl")           # ex51 orders, explicit and Gauss
     include("regression/ts_ex16.jl")           # the van der Pol IMEX example
 end
 

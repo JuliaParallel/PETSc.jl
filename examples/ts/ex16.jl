@@ -1,389 +1,145 @@
+# Van der Pol oscillator with an IMEX or fully implicit time stepper
+#=
+  ex16.jl: van der Pol equation y″ − μ((1 − y²) y′ − y) = 0, as the system
+      u₁′ = u₂,   u₂′ = μ((1 − u₁²) u₂ − u₁)
+  Port of PETSc ts/tutorials/ex16.c. Serial: a 2-unknown ODE.
+
+  With -imex (the default) the TS solves F(u′, u) = G(u), with the nonstiff
+  G = [u₂, 0] and the stiff F = [u₁′, u₂′ − μ((1 − u₁²) u₂ − u₁)]; ARKIMEX
+  methods treat G explicitly. With -imex false, G = 0 and F holds the whole
+  system, F₁ = u₁′ − u₂. ex16.c writes F₁ = u₁′ + u₂ there, a sign error that
+  solves u₁′ = −u₂.
+  The example registers the 2nd-order ARKIMEX scheme `myark2`, as ex16.c does.
+
+  Check: the IMEX split and the fully implicit form are the same ODE, so they
+  agree to the time-stepping error (exactly, for the default backward Euler).
+
+  Usage (from the examples/ directory):
+    julia --project ts/ex16.jl -mu 1000 -monitor
+    julia --project ts/ex16.jl -ts_type arkimex -ts_arkimex_type myark2 -ts_adapt_type none
+    julia --project ts/ex16.jl -imex false -ts_type arkimex
+=#
 using PETSc, MPI, Printf
+using PETSc: LibPETSc
 
-# Van der Pol example adapted from PETSc TS tutorial `ex16.c`, see
-# https://petsc.org/main/src/ts/tutorials/ex16.c.html.
-#
-# The second-order ODE
-#
-#     y'' - mu * ((1 - y^2) * y' - y) = 0
-#
-# is rewritten as the first-order system
-#
-#     u1_t = u2
-#     u2_t = mu * ((1 - u1^2) * u2 - u1)
-#
-# and then split into explicit and implicit pieces for IMEX timestepping:
-#
-#     G(u, t) = [u2, 0]
-#     F(u_t, u, t) = [u1_t, u2_t - mu * ((1 - u1^2) * u2 - u1)]
-#
-# with the special case `imex = false` folding `u2` back into the implicit
-# residual, matching the upstream example.
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
 
-# In Julia it is common to load this file once and call `solve_ex16(...)`
-# repeatedly from the same interactive session. The custom `myark2` ARKIMEX
-# method therefore needs a small "register once per PETSc lifetime" guard so we
-# do not try to re-register it on every solve. The upstream PETSc C example
-# does not need this bookkeeping because it is a one-shot program: it starts,
-# registers the method, runs once, and exits.
-const EX16_REGISTERED_AGES = IdDict{Any, Int}()
+# ============================================================================
+#   Physics
+# ============================================================================
+# Initial state on the slow manifold, so the first steps do not dominate the error
+initial_state(μ) = [2.0, -2 / 3 + 10 / (81μ) - 292 / (2187μ^2)]
 
-# Split parsed command-line options into:
-# - example-specific options handled directly in this file (`mu`, `imex`,
-#   `monitor`)
-# - all remaining PETSc solver options, which we still want to forward to
-#   `TSSetFromOptions`
-function ex16_solver_options(parsed_options::NamedTuple)
-    filtered_pairs = Pair{Symbol, Union{String, Nothing}}[]
-    for (key, value) in pairs(parsed_options)
-        key in (:mu, :imex, :monitor) && continue
-        push!(filtered_pairs, key => value)
-    end
-    return (; filtered_pairs...)
+# Explicit part G(u)
+rhs(u, imex) = (imex ? u[2] : zero(u[2]), zero(u[2]))
+
+# Implicit residual F(u′, u)
+function residual(u̇, u, μ, imex)
+    F₁ = u̇[1] - (imex ? zero(u[2]) : u[2])
+    F₂ = u̇[2] - μ * ((1 - u[1]^2) * u[2] - u[1])
+    return (F₁, F₂)
 end
 
-# Read the example-specific runtime options (`mu`, `imex`, `monitor`) using
-# PETSc's own option-query routines so this part stays close to the upstream C
-# example. This complements `ex16_solver_options(...)`: that function filters
-# these keys out before the remaining options are passed on to
-# `TSSetFromOptions`.
-function ex16_runtime_options(
-    petsclib,
-    parsed_options::NamedTuple;
-    mu::Real,
-    imex::Bool,
-    monitor::Bool,
-)
-    PetscReal = petsclib.PetscReal
-    query_options = PETSc.PetscOptions(petsclib; parsed_options...)
+# Shifted Jacobian a ∂F/∂u′ + ∂F/∂u
+ijacobian(u, a, μ, imex) = [a                        (imex ? 0.0 : -1.0)
+                            μ * (2u[1] * u[2] + 1)   a - μ * (1 - u[1]^2)]
 
-    try
-        mu_value, mu_set =
-            PETSc.LibPETSc.PetscOptionsGetReal(petsclib, query_options, "", "-mu")
-        imex_value, imex_set =
-            PETSc.LibPETSc.PetscOptionsGetBool(petsclib, query_options, "", "-imex")
-        monitor_value, monitor_set =
-            PETSc.LibPETSc.PetscOptionsGetBool(petsclib, query_options, "", "-monitor")
-
-        return (
-            mu = Bool(mu_set) ? PetscReal(mu_value) : PetscReal(mu),
-            imex = Bool(imex_set) ? Bool(imex_value) : imex,
-            monitor = Bool(monitor_set) ? Bool(monitor_value) : monitor,
-        )
-    finally
-        PETSc.destroy!(query_options)
-    end
+# ============================================================================
+#   Solve
+# ============================================================================
+# The ARKIMEX tableaus (At implicit, A explicit) of ex16.c's `myark2`, order 2
+function register_myark2()
+    At = [0                      0                      0
+          0.12132034355964257320 0.29289321881345247560 0
+          0.20710678118654752440 0.5                    0.29289321881345247560]
+    A  = [0                      0                      0
+          0.41421356237309504880 0                      0
+          0.75                   0.25                   0]
+    # PETSc reads the tableaus row by row
+    rowmajor(M) = vec(permutedims(M))
+    LibPETSc.TSARKIMEXRegister(petsclib, "myark2", 2, 3, rowmajor(At), nothing, nothing,
+        rowmajor(A), nothing, nothing, nothing, nothing, 0, nothing, nothing)
 end
+# Once per PETSc session: registering a name twice is a PETSc error
+register_myark2()
 
-function ex16_register_myark2!(petsclib)
-    get(EX16_REGISTERED_AGES, petsclib, -1) == petsclib.age && return nothing
+toreal(v) = v isa Real ? Float64(v) : parse(Float64, v)
+# A flag given without a value is on
+tobool(v) = v in (nothing, "") || (v isa Bool ? v : parse(Bool, v))
 
-    # For the stage tables `At` and `A`, PETSc expects flat vectors in row-major
-    # order, matching the layout used by C arrays.
-    PetscReal = petsclib.PetscReal
-    A = PetscReal[
-        0.0, 0.0, 0.0,
-        0.41421356237309504880, 0.0, 0.0,
-        0.75, 0.25, 0.0,
-    ]
-    At = PetscReal[
-        0.0, 0.0, 0.0,
-        0.12132034355964257320, 0.29289321881345247560, 0.0,
-        0.20710678118654752440, 0.5, 0.29289321881345247560,
-    ]
-
-    PETSc.LibPETSc.TSARKIMEXRegister(
-        petsclib,
-        "myark2",
-        2,
-        3,
-        At,
-        nothing,
-        nothing,
-        A,
-        nothing,
-        nothing,
-        nothing,
-        nothing,
-        0,
-        nothing,
-        nothing,
-    )
-    EX16_REGISTERED_AGES[petsclib] = petsclib.age
-    return nothing
-end
-
-"""
-    ex16_rhs!(F, x, imex)
-
-Right-hand side of the explicit part of the van der Pol split, filling `F`.
-"""
-function ex16_rhs!(F, x, imex)
-    PETSc.with_local_array!(
-        (x, F);
-        read = (true, false),
-        write = (false, true),
-    ) do x_array, f_array
-        f_array[1] = imex ? x_array[2] : 0.0
-        f_array[2] = 0.0
-    end
-    return nothing
-end
-
-"""
-    ex16_ifunction!(F, x, xdot, mu, imex)
-
-Implicit residual of the van der Pol problem, filling `F`.
-"""
-function ex16_ifunction!(F, x, xdot, mu, imex)
-    PETSc.with_local_array!(
-        (x, xdot, F);
-        read = (true, true, false),
-        write = (false, false, true),
-    ) do x_array, xdot_array, f_array
-        f_array[1] = xdot_array[1] + (imex ? 0.0 : x_array[2])
-        f_array[2] =
-            xdot_array[2] - mu * ((1.0 - x_array[1] * x_array[1]) * x_array[2] - x_array[1])
-    end
-    return nothing
-end
-
-# PETSc's IMEX TS interface does not ask for the Jacobian of the full ODE
-# right-hand side `u_t = f(u, t)`. It asks for the shifted Jacobian
-# corresponding to the implicit residual supplied via `set_ifunction!`, with
-# the time-derivative contribution folded in through the scalar `a` passed to
-# the Jacobian callback. In this example
-#   `G(u, t) = [u2, 0]`
-#   `F(u_t, u, t) = [u1_t + (imex ? 0 : u2),
-#                    u2_t - mu * ((1 - u1^2) * u2 - u1)]`
-# so the 2x2 entries assembled below match that residual, not the explicit
-# right-hand side alone.
-function ex16_fill_ijacobian!(M, a, x1, x2, mu, imex, PetscScalar)
-    M[1, 1] = PetscScalar(a)
-    M[1, 2] = PetscScalar(imex ? 0.0 : 1.0)
-    M[2, 1] = PetscScalar(mu * (2.0 * x1 * x2 + 1.0))
-    M[2, 2] = PetscScalar(a - mu * (1.0 - x1 * x1))
-    PETSc.assemble!(M)
-    return nothing
-end
-
-"""
-    ex16_ijacobian!(A, P, x, a, mu, imex, PetscScalar)
-
-Implicit Jacobian corresponding to `ex16.c`, filling `A` and, when it is a
-different matrix, `P`.
-"""
-function ex16_ijacobian!(A, P, x, a, mu, imex, PetscScalar)
-    x1, x2 = PETSc.with_local_array!(x; read = true, write = false) do x_array
-        (x_array[1], x_array[2])
-    end
-
-    ex16_fill_ijacobian!(A, a, x1, x2, mu, imex, PetscScalar)
-    A.ptr == P.ptr || ex16_fill_ijacobian!(P, a, x1, x2, mu, imex, PetscScalar)
-    return nothing
-end
-
-"""
-    ex16_monitor!(petsclib, ts, step, t, x, next_output)
-
-Optional monitor that interpolates the TS solution at multiples of `0.1`,
-mirroring the upstream example. `next_output` is a `Ref` holding the next
-multiple to print.
-"""
-function ex16_monitor!(petsclib, ts, step, t, x, next_output)
-    dt = PETSc.timestep(ts)
-    tfinal = PETSc.max_time(ts)
-
-    while next_output[] <= t && next_output[] <= tfinal
-        # `x` is borrowed from PETSc, so create an owning work vector
-        # explicitly instead of calling `similar(x)`.
-        interpolated_x = PETSc.PetscVec(petsclib, length(x))
-        try
-            PETSc.LibPETSc.TSInterpolate(
-                petsclib,
-                ts,
-                petsclib.PetscReal(next_output[]),
-                interpolated_x,
-            )
-            PETSc.with_local_array!(interpolated_x; read = true, write = false) do x_array
-                @printf(
-                    "[%.1f] %d TS %.6f (dt = %.6f) X % 12.6e % 12.6e\n",
-                    next_output[],
-                    step,
-                    t,
-                    dt,
-                    x_array[1],
-                    x_array[2],
-                )
-            end
-        finally
-            PETSc.destroy!(interpolated_x)
-        end
-
+# Print the solution at multiples of 0.1, interpolated inside the step just taken
+function print_outputs(ts, step, t, next_output, work)
+    while next_output[] <= min(t, PETSc.max_time(ts))
+        x = PETSc.interpolate!(work, ts, next_output[])
+        @printf("[%.1f] %d TS %.6f (dt = %.6f) X % 12.6e % 12.6e\n",
+            next_output[], step, t, PETSc.timestep(ts), x[1], x[2])
         next_output[] += 0.1
     end
-
-    return nothing
-end
-
-function ex16_create_jacobian_template(petsclib)
-    PetscScalar = petsclib.PetscScalar
-    jac = PETSc.PetscMat(petsclib, 2, 2, petsclib.PetscInt(2))
-    jac[1, [1, 2]] = PetscScalar.([1.0, 1.0])
-    jac[2, [1, 2]] = PetscScalar.([1.0, 1.0])
-    PETSc.assemble!(jac)
-    fill!(jac, 0)
-    return jac
-end
-
-function ex16_initial_condition!(u::PETSc.LibPETSc.PetscVec, mu::Real)
-    PETSc.with_local_array!(u; read = false, write = true) do u_array
-        u_array[1] = 2.0
-        u_array[2] = -2.0 / 3.0 + 10.0 / (81.0 * mu) - 292.0 / (2187.0 * mu * mu)
-    end
-    return nothing
 end
 
 """
-    solve_ex16(; kwargs...)
+    solve_ex16(; mu = 1000, imex = true, monitor = false, final_time = 0.5, dt = 0.01, opts...)
 
-Solve the van der Pol IMEX example from PETSc TS tutorial `ex16.c`.
-
-Keyword arguments:
-
-- `petsclib`: PETSc library instance. Defaults to `Float64`.
-- `mu`: van der Pol stiffness parameter. Default `1000.0`.
-- `imex`: whether to keep the `u2` term in the explicit split. Default `true`.
-- `monitor`: register the interpolation monitor from the upstream example.
-  Default `false`.
-- `final_time`: final integration time. Default `0.5`.
-- `dt`: initial time step. Default `0.01`.
-- `finalize_petsc`: whether to finalize PETSc at the end when this function had
-  to initialize it. Default `false`.
-- `options`: additional PETSc command-line options for this solve. By default
-  the script uses `ARGS`.
-- `verbose`: print a short run summary after the solve.
-
-Returns a named tuple with the final time, step count, solution, and effective
-problem parameters.
+Integrate the van der Pol system to `final_time` with backward Euler, or the stepper `opts` select.
+`opts` are PETSc TS options; values may be strings, as on the command line.
+Returns `(; u, steps, final_time, mu, imex, type)`.
 """
-function solve_ex16(;
-    petsclib = PETSc.getlib(PetscScalar = Float64),
-    mu::Real = 1000.0,
-    imex::Bool = true,
-    monitor::Bool = false,
-    final_time::Real = 0.5,
-    dt::Real = 0.01,
-    finalize_petsc::Bool = false,
-    options = nothing,
-    verbose::Bool = true,
-)
-    options === nothing && (options = copy(String.(ARGS)))
-    parsed_options = PETSc.parse_options(options)
-    solver_options = ex16_solver_options(parsed_options)
+function solve_ex16(; mu = 1000, imex = true, monitor = false, final_time = 0.5, dt = 0.01, opts...)
+    μ, split = toreal(mu), tobool(imex)
+    ts = PETSc.TS(petsclib, MPI.COMM_SELF;
+        exact_final_time = LibPETSc.TS_EXACTFINALTIME_STEPOVER, opts...)
+    PETSc.set_type!(ts, :beuler)
+    u = PETSc.PetscVec(petsclib, initial_state(μ))
+    J = PETSc.PetscMat(petsclib, 2, 2, petsclib.PetscInt(2))
+    work = similar(u)
 
-    comm = MPI.COMM_WORLD
-    PetscScalar = petsclib.PetscScalar
-
-    did_initialize = !PETSc.isinitialized(petsclib)
-    if did_initialize
-        PETSc.initialize(petsclib)
-    end
-
-    MPI.Comm_size(comm) == 1 || error("This example only supports sequential runs.")
-
-    runtime_options = ex16_runtime_options(
-        petsclib,
-        parsed_options;
-        mu,
-        imex,
-        monitor,
-    )
-    mu = runtime_options.mu
-    imex = runtime_options.imex
-
-    try
-        ex16_register_myark2!(petsclib)
-
-        return PETSc.with_destroy() do list
-            # The options are applied at the solve, after what is set below.
-            ts = PETSc.track!(list, PETSc.TS(petsclib, comm;
-                exact_final_time = PETSc.LibPETSc.TS_EXACTFINALTIME_STEPOVER,
-                solver_options...))
-            PETSc.set_type!(ts, :beuler)
-            PETSc.set_problem_type!(ts, PETSc.LibPETSc.TS_NONLINEAR)
-
-            u = PETSc.track!(list, PETSc.PetscVec(petsclib, 2))
-            ex16_initial_condition!(u, mu)
-            PETSc.set_solution!(ts, u)
-
-            jac = PETSc.track!(list, ex16_create_jacobian_template(petsclib))
-
-            PETSc.set_rhs_function!(ts) do F, _ts, _t, x
-                ex16_rhs!(F, x, imex)
-            end
-            PETSc.set_ifunction!(ts) do F, _ts, _t, x, xdot
-                ex16_ifunction!(F, x, xdot, mu, imex)
-            end
-            PETSc.set_ijacobian!(ts, jac) do A, P, _ts, _t, x, _xdot, a
-                ex16_ijacobian!(A, P, x, a, mu, imex, PetscScalar)
-            end
-            PETSc.set_max_time!(ts, final_time)
-            PETSc.set_timestep!(ts, dt)
-
-            if runtime_options.monitor
-                next_output = Ref(petsclib.PetscReal(0))
-                PETSc.set_monitor!(ts) do ts, step, t, x
-                    ex16_monitor!(petsclib, ts, step, t, x, next_output)
-                end
-            end
-
-            PETSc.solve!(u, ts)
-
-            current_time = PETSc.solve_time(ts)
-            steps = PETSc.step_number(ts)
-            solution = copy(u[:])
-
-            if verbose
-                if abs(current_time - final_time) > 100 * eps(petsclib.PetscReal)
-                    @printf(
-                        "Note: prescribed final time %.16g differs from actual final time %.16g\n",
-                        final_time,
-                        current_time,
-                    )
-                end
-
-                ts_type = PETSc.type_name(ts)
-                @printf("TS type: %s\n", ts_type)
-                if ts_type == :arkimex
-                    @printf("ARKIMEX type: %s\n", PETSc.LibPETSc.TSARKIMEXGetType(petsclib, ts))
-                end
-                @printf("mu: %.16g\n", mu)
-                @printf("IMEX split: %s\n", imex ? "true" : "false")
-                @printf("Final time: %.16g\n", current_time)
-                @printf("Steps: %d\n", steps)
-                @printf(
-                    "Final solution: [% .16e, % .16e]\n",
-                    solution[1],
-                    solution[2],
-                )
-            end
-
-            return (
-                final_time = current_time,
-                steps = steps,
-                solution = solution,
-                mu = mu,
-                imex = imex,
-            )
-        end
-    finally
-        if did_initialize && finalize_petsc
-            PETSc.finalize(petsclib)
+    PETSc.set_rhs_function!(ts) do G, _, _, x
+        PETSc.with_local_array!((x, G); write = (false, true)) do x, G
+            G .= rhs(x, split)
         end
     end
+    PETSc.set_ifunction!(ts) do F, _, _, x, ẋ
+        PETSc.with_local_array!((x, ẋ, F); write = (false, false, true)) do x, ẋ, F
+            F .= residual(ẋ, x, μ, split)
+        end
+    end
+    PETSc.set_ijacobian!(ts, J) do A, _, _, _, x, _, a
+        A[1:2, 1:2] = PETSc.with_local_array!(x -> ijacobian(x, a, μ, split), x; write = false)
+        PETSc.assemble!(A)
+    end
+    if tobool(monitor)
+        next_output = Ref(0.0)
+        PETSc.set_monitor!((ts, step, t, _) -> print_outputs(ts, step, t, next_output, work), ts)
+    end
+
+    PETSc.set_max_time!(ts, final_time)
+    PETSc.set_timestep!(ts, dt)
+    PETSc.solve!(u, ts)
+
+    result = (; u = u[:], steps = PETSc.step_number(ts), final_time = PETSc.solve_time(ts),
+        mu = μ, imex = split, type = PETSc.type_name(ts))
+    foreach(PETSc.destroy!, (work, J, u, ts))
+    return result
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    solve_ex16(finalize_petsc = true)
+    opts = PETSc.parse_options(ARGS)
+    db = PETSc.global_options(petsclib)
+    params = (;
+        mu         = get(db, :mu, 1000),
+        imex       = get(db, :imex, true),
+        monitor    = get(db, :monitor, false),
+        final_time = get(db, :final_time, 0.5),
+        dt         = get(db, :dt, 0.01),
+    )
+    r = solve_ex16(; opts..., params...)
+    @printf("TS %s, mu %g, imex %s, steps %d, ftime %g\n", r.type, r.mu, r.imex, r.steps, r.final_time)
+    @printf("u = [% .10e, % .10e]\n", r.u...)
+
+    # The other form of the same ODE
+    other = solve_ex16(; opts..., params..., imex = !r.imex, monitor = false)
+    isapprox(r.u, other.u; rtol = 1e-2) ||
+        error("IMEX and fully implicit forms disagree: $(r.u) vs $(other.u)")
+    PETSc.finalize(petsclib)
 end

@@ -1,121 +1,58 @@
 using Test
 using PETSc
 
-include(joinpath(pkgdir(PETSc), "examples", "ts", "ex16.jl"))
-
-function capture_stdout_to_string(f::Function)
-    path, io = mktemp()
-    close(io)
-    try
-        open(path, "w") do out
-            redirect_stdout(out) do
-                f()
-            end
-        end
-        return read(path, String)
-    finally
-        isfile(path) && rm(path)
-    end
+# Initialized before the include, so the example's own `initialize` does not
+# read this process's ARGS
+PETSc.initialize(PETSc.getlib(; PetscScalar = Float64))
+module Ex16
+include(joinpath(@__DIR__, "..", "..", "examples", "ts", "ex16.jl"))
 end
 
 @testset "TS ex16 example" begin
-    petsclib = PETSc.petsclibs[1]
-    PETSc.initialize(petsclib)
-    try
-        function solve_arkimex(method::String)
-            solve_ex16(;
-                petsclib,
-                options = [
-                    "-ts_type",
-                    "arkimex",
-                    "-ts_arkimex_type",
-                    method,
-                    "-ts_adapt_type",
-                    "none",
-                ],
-                verbose = false,
-            )
-        end
+    # No closed form: the reference is an adaptive ARKIMEX 5 run with tight
+    # tolerances that stops at t = 0.5 exactly
+    ref = Ex16.solve_ex16(; ts_type = "arkimex", ts_arkimex_type = "5", ts_rtol = "1e-12",
+        ts_atol = "1e-12", ts_exact_final_time = "matchstep")
+    @test ref.final_time == 0.5
+    err(r) = maximum(abs.(r.u .- ref.u))
+    order(e₁, e₂) = log2(e₁ / e₂)
+    fixed_step(method; kwargs...) = Ex16.solve_ex16(;
+        ts_type = "arkimex", ts_arkimex_type = method, ts_adapt_type = "none", kwargs...)
 
-        result_default_1 = solve_ex16(;
-            petsclib,
-            options = String[],
-            verbose = false,
-        )
-        result_default_2 = solve_ex16(;
-            petsclib,
-            options = String[],
-            verbose = false,
-        )
-        result_no_imex = solve_ex16(;
-            petsclib,
-            imex = false,
-            options = String[],
-            verbose = false,
-        )
-        result_mu_100 = solve_ex16(;
-            petsclib,
-            mu = 100.0,
-            options = String[],
-            verbose = false,
-        )
-        result_myark2 = solve_arkimex("myark2")
-        extra_arkimex_results = Dict(
-            "ars122" => solve_arkimex("ars122"),
-            "ars443" => solve_arkimex("ars443"),
-            "3" => solve_arkimex("3"),
-            "4" => solve_arkimex("4"),
-            "5" => solve_arkimex("5"),
-        )
-        monitor_output = capture_stdout_to_string() do
-            solve_ex16(;
-                petsclib,
-                monitor = true,
-                options = String[],
-                verbose = false,
-            )
-        end
-
-        @test result_default_1.final_time ≈ 0.5 atol = 100 * eps(Float64)
-        @test result_default_1.steps > 0
-        @test length(result_default_1.solution) == 2
-        @test all(isfinite, result_default_1.solution)
-
-        @test result_default_2.final_time ≈ 0.5 atol = 100 * eps(Float64)
-        @test result_default_2.steps == result_default_1.steps
-        @test result_default_2.solution ≈ result_default_1.solution rtol = 1e-12
-
-        @test result_no_imex.final_time ≈ 0.5 atol = 100 * eps(Float64)
-        @test result_no_imex.steps > 0
-        @test !result_no_imex.imex
-        @test length(result_no_imex.solution) == 2
-        @test all(isfinite, result_no_imex.solution)
-
-        @test result_mu_100.final_time ≈ 0.5 atol = 100 * eps(Float64)
-        @test result_mu_100.steps > 0
-        @test result_mu_100.mu ≈ 100.0
-        @test length(result_mu_100.solution) == 2
-
-        @test result_myark2.final_time ≈ 0.5 atol = 100 * eps(Float64)
-        @test result_myark2.steps > 0
-        @test length(result_myark2.solution) == 2
-        @test all(isfinite, result_myark2.solution)
-
-        for (method, result) in extra_arkimex_results
-            @testset "ARKIMEX $method" begin
-                @test result.final_time ≈ 0.5 atol = 100 * eps(Float64)
-                @test result.steps > 0
-                @test length(result.solution) == 2
-                @test all(isfinite, result.solution)
-            end
-        end
-
-        @test occursin("[0.0]", monitor_output)
-        @test occursin("[0.5]", monitor_output)
-        @test length(split(chomp(monitor_output), "\n")) >= 6
-    finally
-        if PETSc.isinitialized(petsclib) && !PETSc.isfinalized(petsclib)
-            PETSc.finalize(petsclib)
-        end
+    @testset "backward Euler, imex = $imex" for imex in (true, false)
+        r₁ = Ex16.solve_ex16(; imex)
+        r₂ = Ex16.solve_ex16(; imex, dt = 0.005)
+        @test r₁.type == :beuler
+        @test r₁.steps == 50
+        @test r₁.final_time ≈ 0.5 atol = 100 * eps()
+        @test 0.9 < order(err(r₁), err(r₂)) < 1.2
     end
+
+    # Backward Euler solves the same discrete system for both forms
+    @test Ex16.solve_ex16(; imex = true).u ≈ Ex16.solve_ex16(; imex = false).u rtol = 1e-7
+    @test Ex16.solve_ex16(; mu = 100, imex = true).u ≈
+          Ex16.solve_ex16(; mu = 100, imex = false).u rtol = 1e-7
+
+    @testset "ARKIMEX $method, imex = $imex" for method in ("myark2", "ars122"), imex in (true, false)
+        e₁ = err(fixed_step(method; imex))
+        e₂ = err(fixed_step(method; imex, dt = 0.005))
+        @test 1.8 < order(e₁, e₂) < 2.3
+    end
+
+    # The higher-order schemes lose order on this stiff problem (μ = 1000),
+    # so only their accuracy at dt = 0.01 is checked
+    @testset "ARKIMEX $method, imex = $imex" for method in ("ars443", "3", "4", "5"), imex in (true, false)
+        @test err(fixed_step(method; imex)) < 5e-5
+    end
+
+    output = mktemp() do path, io
+        redirect_stdout(() -> Ex16.solve_ex16(; monitor = true), io)
+        close(io)
+        read(path, String)
+    end
+    @test occursin("[0.0]", output)
+    @test occursin("[0.5]", output)
+    @test count('\n', output) == 6
 end
+
+PETSc.finalize(PETSc.getlib(; PetscScalar = Float64))

@@ -38,9 +38,9 @@ function hand_jacobian!(J, u, x)
     h = step(x)
     J[1, 1] = 1
     for i in 2:length(u)-1
-        J[i, i-1] = 1 / h^2
-        J[i, i] = -2 / h^2 + 2u[i]
-        J[i, i+1] = 1 / h^2
+        J[i, i-1] =  1 / h^2
+        J[i, i  ] = -2 / h^2 + 2u[i]
+        J[i, i+1] =  1 / h^2
     end
     J[end, end] = 1
     return J
@@ -66,14 +66,17 @@ function solve_snes_ex2(n = 21; ad_jacobian = false, opts...)
     F = PETSc.PetscVec(petsclib, zeros(n))
 
     snes = PETSc.SNES(petsclib, MPI.COMM_SELF; snes_rtol = 1e-12, opts...)
+    
     PETSc.set_function!((F, _, u) -> (PETSc.with_local_array!((F, u); write = (true, false)) do F, u
         residual!(F, u, x)
     end; 0), snes, F)
+
     PETSc.set_snes_jacobian!(snes, J) do J, _, u
         # u[:] copies the iterate into a Vector; J[i, j] = v sets one entry
         jacobian!(J, u[:], x)
         PETSc.assemble!(J)
     end
+    
     PETSc.solve!(u, snes)
 
     result = (; u = u[:], niter = PETSc.iteration_number(snes))

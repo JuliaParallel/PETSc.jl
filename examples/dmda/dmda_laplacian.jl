@@ -2,21 +2,23 @@
 #=
   dmda_laplacian.jl: −∇²u = f on the unit square with a DMDA and KSP callbacks
 
-    −∇²u = 8π² sin 2πx sin 2πy,   u = sin 2πx sin 2πy on the boundary
+    −∇²u = 8π² sin 2πx sin 2πy,   u = 0 on the boundary,   exact u = sin 2πx sin 2πy
   The 5-point stencil on N × N points, set entry by entry with A[I, J] = v on
   grid indices, from the callbacks of set_compute_operators! and
-  set_compute_rhs!. A boundary row is d·u = d·u_b, with d = 2/h_x² + 2/h_y² the
-  interior diagonal: rows of one scale keep multigrid smoothers and coarse
-  operators sound. A is not symmetric: use GMRES-type solvers, not CG.
+  set_compute_rhs!. A boundary row is d·u = 0, with d = 2/h_x² + 2/h_y² the
+  interior diagonal, so that every row has the same scale for multigrid.
+  The interior rows leave out the boundary columns, whose values are 0:
+  A is symmetric positive definite and CG works.
 
   Oracle: the 5-point stencil is O(h²). The script solves on N and 2N − 1
   points and checks the order of the max error.
 
   Usage (from the examples/ directory):
     julia --project dmda/dmda_laplacian.jl -N 129 -ksp_type preonly -pc_type lu
-    mpiexec -n 4 julia --project dmda/dmda_laplacian.jl -N 257 -pc_type mg -pc_mg_levels 5 -pc_mg_galerkin
+    mpiexec -n 4 julia --project dmda/dmda_laplacian.jl -N 257 -ksp_type cg -pc_type mg -pc_mg_levels 5 -pc_mg_galerkin
 =#
 using PETSc, MPI, Printf
+using PETSc: LibPETSc
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 # The command line goes into the options database, so -ksp_monitor and the like apply
@@ -30,7 +32,7 @@ coordinates(I, N) = (Tuple(I) .- 1) ./ (N .- 1)
 on_boundary(I, N) = any(Tuple(I) .== 1) || any(Tuple(I) .== N)
 diagonal(h) = 2 / h[1]^2 + 2 / h[2]^2
 
-# 5-point −∇² in the interior, d times the identity on the boundary
+# 5-point −∇² in the interior without the boundary columns, d times the identity on the boundary
 function assemble_operator!(A, _, ksp)
     da = PETSc.dm(ksp)
     N = PETSc.info(da).global_size
@@ -43,7 +45,7 @@ function assemble_operator!(A, _, ksp)
             A[I, I] = diagonal(h)
         else
             for (s, w) in zip(stencil, weights)
-                A[I, I + s] = w
+                on_boundary(I + s, N) || (A[I, I + s] = w)
             end
         end
     end
@@ -51,16 +53,14 @@ function assemble_operator!(A, _, ksp)
     return 0
 end
 
-# f inside, d times the boundary value on the boundary
+# f inside, 0 on the boundary
 function assemble_rhs!(b, ksp)
     da = PETSc.dm(ksp)
     N = PETSc.info(da).global_size
-    h = 1 ./ (N .- 1)
     own = PETSc.corners(da)
     PETSc.with_local_array!(b; read = false) do b_array
         for (k, I) in enumerate(own.lower:own.upper)
-            x = coordinates(I, N)
-            b_array[k] = on_boundary(I, N) ? diagonal(h) * exact(x...) : forcing(x...)
+            b_array[k] = on_boundary(I, N) ? 0.0 : forcing(coordinates(I, N)...)
         end
     end
     return 0
@@ -82,6 +82,8 @@ function solve_dmda_laplacian(N = 65; opts...)
     PETSc.set_compute_operators!(assemble_operator!, ksp)
     PETSc.set_compute_rhs!(assemble_rhs!, ksp)
     PETSc.solve!(ksp)
+    A, _ = LibPETSc.KSPGetOperators(petsclib, ksp)
+    LibPETSc.MatIsSymmetric(petsclib, A, 0.0) || error("A is not symmetric")
 
     # The points this rank owns are in the order of `own.lower:own.upper`
     Nda = PETSc.info(da).global_size

@@ -1,20 +1,18 @@
 # INCLUDE IN MPI TEST
-#
-#!/usr/bin/env julia
 using PETSc, MPI, Printf
 
 # Convergence test usage (examples)
 #
 # Run convergence tests for `ex45` (3D) or `ex50` (2D) from the repository root.
 # - Direct (LU) baseline for ex45 (3D):
-#     julia --project=. examples/dmda/convergence_test.jl -Ns="65,129,257" -levels="1,1,1" -ksp_type preonly -pc_type lu -example ex45
+#     julia --project=. examples/dmda/convergence_test.jl -Ns 65,129,257 -levels 1,1,1 -ksp_type preonly -pc_type lu -example ex45
 # - Geometric multigrid for ex45:
-#     julia --project=. examples/dmda/convergence_test.jl -Ns="65,129,257,513" -levels="3,4,5,6" -ksp_type cg -pc_type mg -example ex45
+#     julia --project=. examples/dmda/convergence_test.jl -Ns 65,129,257,513 -levels 3,4,5,6 -ksp_type cg -pc_type mg -example ex45
 #
 # - Direct (LU) baseline for ex50 (2D):
-#     julia --project=. examples/dmda/convergence_test.jl -Ns="65,129,257" -levels="1,1,1" -ksp_type preonly -pc_type lu -example ex50
+#     julia --project=. examples/dmda/convergence_test.jl -Ns 65,129,257 -levels 1,1,1 -ksp_type preonly -pc_type lu -example ex50
 # - Geometric multigrid for ex50:
-#     julia --project=. examples/dmda/convergence_test.jl -Ns="65,129,257,513" -levels="3,4,5,6" -ksp_type cg -pc_type mg -example ex50
+#     julia --project=. examples/dmda/convergence_test.jl -Ns 65,129,257,513 -levels 3,4,5,6 -ksp_type cg -pc_type mg -example ex50
 #
 # Notes:
 # - `-levels` maps one MG level per entry in `-Ns` (comma-separated).
@@ -30,20 +28,22 @@ using PETSc, MPI, Printf
 include(joinpath(@__DIR__, "ex45.jl"))
 include(joinpath(@__DIR__, "ex50.jl"))
 
-# Parse PETSc/CLI options and build a kwargs dict to forward to `solve_ex45`.
-opts = PETSc.parse_options(ARGS)
-ns_opt = get(opts, Symbol("Ns"), nothing)
-N_start = parse(Int, get(opts, Symbol("N_start"), "9"))
-reverse_order = get(opts, Symbol("reverse"), false)
-example = get(opts, Symbol("example"), "ex50")
-dim = parse(Int, get(opts, Symbol("dim"), example == "ex50" ? "2" : "3"))
-levels_opt = get(opts, Symbol("levels"), nothing)
+# ex45.jl and ex50.jl above create and initialize `petsclib`
+# Driver options, read through the database so PETSc counts them as used
+db            = PETSc.global_options(petsclib)
+example       = get(db, :example, "ex50")
+dim           = parse(Int, get(db, :dim, example == "ex50" ? "2" : "3"))
+N_start       = parse(Int, get(db, :N_start, "9"))
+ns_opt        = get(db, :Ns, nothing)
+levels_opt    = get(db, :levels, nothing)
+reverse_order = get(db, :reverse, nothing) !== nothing
 
 if ns_opt !== nothing
     Ns = [parse(Int, strip(s)) for s in split(string(ns_opt), ",") if strip(s) != ""]
 else
     Ns = [N_start * (2^(i-1)) for i in 1:5]
 end
+
 if reverse_order
     Ns = reverse(Ns)
 end
@@ -58,17 +58,9 @@ else
     Levels = nothing
 end
 
-# Forwardable solver options: everything in opts except the control args above
-forward_keys = Set([:Ns, :N_start, :reverse, :dim, :example])
-solver_kwargs = Dict{Symbol,Any}()
-for k in keys(opts)
-    if !(k in forward_keys)
-        solver_kwargs[k] = opts[k]
-    end
-end
-
-const petsclib = PETSc.getlib(; PetscScalar = Float64)
-PETSc.initialize(petsclib)
+# Solver options to forward: everything on the command line except the driver options
+driver_keys   = Set([:Ns, :N_start, :reverse, :dim, :example, :levels])
+solver_kwargs = Dict{Symbol,Any}(k => v for (k, v) in pairs(PETSc.parse_options(ARGS)) if k ∉ driver_keys)
 
 results = []
 for (i, N) in enumerate(Ns)
@@ -103,96 +95,29 @@ for (i, N) in enumerate(Ns)
     # call selected solver programmatically, forwarding any solver kwargs
     # Wall time of the whole call: setup, solve and error evaluation
     wall = @elapsed res = example == "ex50" ? solve_ex50(N; opts_dict...) : solve_ex45(N; opts_dict...)
-    h = 1.0 / N
-    push!(results, (N, h, res.L2, wall, res.niter))
+    # Table entry only: "-" when the run sets no MG levels
+    mg = get(opts_dict, :pc_mg_levels, "-")
+    push!(results, (; N, h = 1.0 / N, L2 = res.L2, wall, iters = res.niter, mg))
 end
 
-# Compute orders and time-scaling (𝒪(Time))
-orders = fill(NaN, length(results))
-time_orders = fill(NaN, length(results))
-for i in 1:length(results)-1
-    e1 = results[i][3]
-    e2 = results[i+1][3]
-    h1 = results[i][2]
-    h2 = results[i+1][2]
-    if e1 > 0 && e2 > 0
-        orders[i] = log(e1 / e2) / log(h1 / h2)
-    end
-    t1 = results[i][4]
-    t2 = results[i+1][4]
-    N1 = results[i][1]
-    N2 = results[i+1][1]
-    if t1 > 0 && t2 > 0 && N1 > 0 && N2 > 0
-        time_orders[i] = log(t2 / t1) / (dim * log(N2 / N1))
-    end
-end
+# Observed orders against the previous row: L2 ∝ hᵖ, wall ∝ (N^dim)^q
+rate(y1, y2, x1, x2) = log(y2 / y1) / log(x2 / x1)
+p = [i == 1 ? NaN : rate(results[i-1].L2,   results[i].L2,   results[i-1].h,     results[i].h)     for i in eachindex(results)]
+q = [i == 1 ? NaN : rate(results[i-1].wall, results[i].wall, results[i-1].N^dim, results[i].N^dim) for i in eachindex(results)]
 
 if MPI.Comm_rank(MPI.COMM_WORLD) == 0
-    # Header matching ex50_convergence.jl but hide MG Lvl unless PC is multigrid
-    pc_type_val = get(solver_kwargs, :pc_type, "gamg")
-    show_mg = pc_type_val == "mg"
-    @printf("\nConvergence Analysis Results (KSP: %s, PC: %s):\n", get(solver_kwargs, :ksp_type, "cg"), pc_type_val)
-    if show_mg
-        @printf("%-11s %-8s %-10s %-10s %-12s %-8s %-10s %-8s\n", "N", "MG Lvl", "h", "KSP Iters", "L2 Error", "𝒪(N)", "Time (s)", "𝒪(Time)")
-        @printf("%-11s %-8s %-10s %-10s %-12s %-8s %-10s %-8s\n", repeat("-",11), repeat("-",8), repeat("-",10), repeat("-",10), repeat("-",12), repeat("-",8), repeat("-",10), repeat("-",8))
-    else
-        @printf("%-11s %-10s %-10s %-12s %-8s %-10s %-8s\n", "N", "h", "KSP Iters", "L2 Error", "𝒪(N)", "Time (s)", "𝒪(Time)")
-        @printf("%-11s %-10s %-10s %-12s %-8s %-10s %-8s\n", repeat("-",11), repeat("-",10), repeat("-",10), repeat("-",12), repeat("-",8), repeat("-",10), repeat("-",8))
-    end
+    pc_type = get(solver_kwargs, :pc_type, "gamg")
+    show_mg = pc_type == "mg"
+    fmt(x)  = isnan(x) ? "-" : @sprintf("%.2f", x)
 
-    for i in 1:length(results)
-        Nval, h, e, time, iters = results[i]
-        ord = orders[i]
-        tord = time_orders[i]
-        # Format N as NxN or NxNxN depending on spatial dimension
-        Nstr = dim == 3 ? string(Nval, "x", Nval, "x", Nval) : string(Nval, "x", Nval)
-        if show_mg
-            # display MG level for this row
-            mglvl = get(solver_kwargs, :pc_mg_levels, "--")
-            if Levels !== nothing
-                mglvl = string(Levels[i])
-            else
-                if haskey(solver_kwargs, :pc_mg_levels)
-                    mglvl = string(solver_kwargs[:pc_mg_levels])
-                else
-                    if pc_type_val == "mg"
-                        mglvl = string(1 + (i - 1))
-                    end
-                end
-            end
-
-            if i == 1
-                @printf("%-11s %-8s %-10.6f %-10d %-12.6e %-8s %-10.4f %-8s\n", Nstr, mglvl, h, iters, e, "-", time, "-")
-            else
-                s_ord = isnan(ord) ? "N/A" : @sprintf("%8.2f", ord)
-                s_tord = isnan(tord) ? "N/A" : @sprintf("%8.2f", tord)
-                if s_ord == "N/A" && s_tord == "N/A"
-                    @printf("%-11s %-8s %-10.6f %-10d %-12.6e %-8s %-10.4f %-8s\n", Nstr, mglvl, h, iters, e, "N/A", time, "N/A")
-                elseif s_ord == "N/A"
-                    @printf("%-11s %-8s %-10.6f %-10d %-12.6e %-8s %-10.4f %-8.2f\n", Nstr, mglvl, h, iters, e, "N/A", time, tord)
-                elseif s_tord == "N/A"
-                    @printf("%-11s %-8s %-10.6f %-10d %-12.6e %-8.2f %-10.4f %-8s\n", Nstr, mglvl, h, iters, e, ord, time, "N/A")
-                else
-                    @printf("%-11s %-8s %-10.6f %-10d %-12.6e %-8.2f %-10.4f %-8.2f\n", Nstr, mglvl, h, iters, e, ord, time, tord)
-                end
-            end
-        else
-            if i == 1
-                @printf("%-11s %-10.6f %-10d %-12.6e %-8s %-10.4f %-8s\n", Nstr, h, iters, e, "-", time, "-")
-            else
-                s_ord = isnan(ord) ? "N/A" : @sprintf("%8.2f", ord)
-                s_tord = isnan(tord) ? "N/A" : @sprintf("%8.2f", tord)
-                if s_ord == "N/A" && s_tord == "N/A"
-                    @printf("%-11s %-10.6f %-10d %-12.6e %-8s %-10.4f %-8s\n", Nstr, h, iters, e, "N/A", time, "N/A")
-                elseif s_ord == "N/A"
-                    @printf("%-11s %-10.6f %-10d %-12.6e %-8s %-10.4f %-8.2f\n", Nstr, h, iters, e, "N/A", time, tord)
-                elseif s_tord == "N/A"
-                    @printf("%-11s %-10.6f %-10d %-12.6e %-8.2f %-10.4f %-8s\n", Nstr, h, iters, e, ord, time, "N/A")
-                else
-                    @printf("%-11s %-10.6f %-10d %-12.6e %-8.2f %-10.4f %-8.2f\n", Nstr, h, iters, e, ord, time, tord)
-                end
-            end
-        end
+    @printf("\nConvergence (KSP: %s, PC: %s)\n", get(solver_kwargs, :ksp_type, "cg"), pc_type)
+    @printf("%-13s %s%-10s %6s  %-12s %6s  %-10s %6s\n",
+            "N", show_mg ? @sprintf("%-7s", "MG lvl") : "", "h", "iters", "L2 error", "𝒪(h)", "time [s]", "𝒪(N)")
+    println(repeat("-", show_mg ? 79 : 72))
+    for (r, pᵢ, qᵢ) in zip(results, p, q)
+        Nstr = join(fill(r.N, dim), "x")
+        @printf("%-13s %s%-10.6f %6d  %-12.4e %6s  %-10.4f %6s\n",
+                Nstr, show_mg ? @sprintf("%-7s", r.mg) : "", r.h, r.iters, r.L2, fmt(pᵢ), r.wall, fmt(qᵢ))
     end
 end
 

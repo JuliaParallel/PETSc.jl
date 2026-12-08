@@ -1027,6 +1027,30 @@ _"""
         rm(path)
     end
 
+    # The merge replaces one span of XML and one of binary data: arrays that are
+    # not consecutive would lose whatever sits between them
+    @testset "arrays not one after the other" begin
+        path = tempname() * ".vtu"
+        stride = 8 + 4 * 8
+        tag(k, off) = "Name=\"strainrate.$k\" NumberOfComponents=\"1\" " *
+                      "format=\"appended\" offset=\"$off\""
+
+        # Another array listed between components 4 and 5
+        _make_vtu(path, ["strainrate"])
+        other = "Name=\"other\" format=\"appended\" offset=\"0\" />\n<DataArray "
+        write(path, replace(read(path, String), tag(5, 5stride) => other * tag(5, 5stride)))
+        @test_throws "not listed one after the other" vtk_merge_tensor(path, "strainrate")
+
+        # The data of components 3 and 4 stored in swapped order
+        _make_vtu(path, ["strainrate"])
+        xml = read(path, String)
+        swapped = replace(xml, tag(3, 3stride) => tag(3, 4stride),
+                               tag(4, 4stride) => tag(4, 3stride))
+        write(path, swapped)
+        @test_throws "are not stored one after the other" vtk_merge_tensor(path, "strainrate")
+        rm(path)
+    end
+
     @testset "second name not 'T' (regression for SubString[1] bug)" begin
         # Before the fix, the Tensors attribute read "T stress_dev" instead of
         # "strainrate stress_dev" because replace() passes SubString, not RegexMatch,

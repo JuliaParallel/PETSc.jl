@@ -136,8 +136,10 @@ const SOLUTIONS = Dict(
 # ============================================================================
 # Velocity and pressure fields, residuals, Jacobians and the Dirichlet condition on `dm`
 function set_stokes!(dm, dim, simplex, μ, f0_u, u_e, p_e; vel_degree, pres_degree)
-    fe_u = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, simplex; degree = vel_degree, prefix = "vel_")
-    fe_p = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, 1, simplex; degree = pres_degree, prefix = "pres_")
+    fe_u = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, simplex;
+                                   degree = vel_degree, prefix = "vel_")
+    fe_p = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, 1, simplex;
+                                   degree = pres_degree, prefix = "pres_")
     set_stokes_fields!(dm, fe_u, fe_p)
     foreach(PETSc.destroy!, (fe_u, fe_p))
 
@@ -148,7 +150,8 @@ function set_stokes!(dm, dim, simplex, μ, f0_u, u_e, p_e; vel_degree, pres_degr
     PETSc.set_exact_solution!(ds, 1, p_e)
 
     # The box mesh marks every boundary face with value 1 of the label "marker"
-    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "wall", PETSc.label(dm, "marker"), [1], 0, Int[], u_e)
+    marker = PETSc.label(dm, "marker")
+    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "wall", marker, [1], 0, Int[], u_e)
     PETSc.set_constant_nullspace!(dm, 1)
     return dm
 end
@@ -186,10 +189,11 @@ function solve_ex62(; dim         = get(db, :dim, 2),
     PETSc.set_dm!(snes, dm)
     PETSc.set_snes_local_fem!(dm)
     u = PETSc.global_vec(dm)
+
     PETSc.solve!(u, snes)
     niter = PETSc.iteration_number(snes)
-    L2_u = field_l2diff!(u, dm, 0, u_e)
-    L2_p = field_l2diff!(u, dm, 1, p_e)
+    L2_u  = field_l2diff!(u, dm, 0, u_e)
+    L2_p  = field_l2diff!(u, dm, 1, p_e)
 
     foreach(PETSc.destroy!, (u, snes, dm))
     return (; L2_u, L2_p, niter)
@@ -198,19 +202,25 @@ end
 if abspath(PROGRAM_FILE) == @__FILE__
     N = get(db, :N, 4)
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
-    report(N, r) = @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n", N, r.niter, r.L2_u, r.L2_p)
+    report(N, r) = @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n",
+                           N, r.niter, r.L2_u, r.L2_p)
+
     coarse = solve_ex62()
     rank0 && report(N, coarse)
+
     if get(db, :sol, "trig") == "quadratic"
         max(coarse.L2_u, coarse.L2_p) < 1e-8 ||
-            error("Taylor-Hood must reproduce the quadratic solution, L2 errors $(coarse.L2_u), $(coarse.L2_p)")
+            error("Taylor-Hood must reproduce the quadratic solution, " *
+                  "L2 errors $(coarse.L2_u), $(coarse.L2_p)")
     else
         fine = solve_ex62(; N = 2N)
         rank0 && report(2N, fine)
         order_u, order_p = log2(coarse.L2_u / fine.L2_u), log2(coarse.L2_p / fine.L2_p)
-        rank0 && @printf("observed order u %.2f (expected 3), p %.2f (expected 2)\n", order_u, order_p)
+        rank0 && @printf("observed order u %.2f (expected 3), p %.2f (expected 2)\n",
+                         order_u, order_p)
         2.7 < order_u < 3.4 || error("velocity L2 error converges with order $order_u, expected 3")
         1.7 < order_p < 2.5 || error("pressure L2 error converges with order $order_p, expected 2")
     end
+
     PETSc.finalize(petsclib)
 end

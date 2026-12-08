@@ -165,11 +165,14 @@ left_face(dim)  = dim == 3 ? 6 : 4
 function add_boundaries!(dm, ds, sol_type, dim, exact)
     marker = PETSc.label(dm, "marker")
     essential(name, faces, comps, f) =
-        PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, name, marker, faces, 0, comps, f, C_NULL, C_NULL)
+        PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, name, marker, faces, 0, comps, f)
+
+    # Traction on x = 1; rollers on x = 0, the bottom and (3D) y = 0
     if sol_type == "elas_axial_disp"
-        PETSc.add_natural_boundary!(dm, ds, "traction", marker, right_face(dim), 0, f0_axial_bd_ptr)
-        essential("left", [left_face(dim)], [0], zero_u_ptr)
-        essential("bottom", [1], [dim - 1], zero_u_ptr)
+        PETSc.add_natural_boundary!(dm, ds, "traction", marker, right_face(dim), 0,
+                                    f0_axial_bd_ptr)
+        essential("left",   [left_face(dim)], [0],       zero_u_ptr)
+        essential("bottom", [1],              [dim - 1], zero_u_ptr)
         dim == 3 && essential("front", [3], [1], zero_u_ptr)
     else
         essential("wall", 1:2dim, Int[], exact)
@@ -179,14 +182,18 @@ end
 
 # DMSetNearNullSpaceConstructor callback: the rigid-body modes, which PETSc
 # attaches to every matrix it creates from the DM, for GAMG
-function rigid_body_modes(dm::Ptr{Cvoid}, field::PetscInt, ::PetscInt, nsp::Ptr{LibPETSc.CMatNullSpace})::Cint
-    sp = LibPETSc.DMPlexCreateRigidBody(petsclib, LibPETSc.PetscDM{typeof(petsclib)}(dm; own = false), field)
+function rigid_body_modes(dm::Ptr{Cvoid}, field::PetscInt, ::PetscInt,
+                          nsp::Ptr{LibPETSc.CMatNullSpace})::Cint
+    plex = LibPETSc.PetscDM{typeof(petsclib)}(dm; own = false)
+    sp   = LibPETSc.DMPlexCreateRigidBody(petsclib, plex, field)
+
     # PETSc takes over the null space
     sp.own = false
     unsafe_store!(nsp, sp.ptr)
     return 0
 end
-const rigid_body_modes_ptr = @cfunction(rigid_body_modes, Cint, (Ptr{Cvoid}, PetscInt, PetscInt, Ptr{LibPETSc.CMatNullSpace}))
+const rigid_body_modes_ptr = @cfunction(
+    rigid_body_modes, Cint, (Ptr{Cvoid}, PetscInt, PetscInt, Ptr{LibPETSc.CMatNullSpace}))
 
 # ============================================================================
 #   Solve
@@ -200,17 +207,21 @@ function solve_ex17(; dim        = get(db, :dim, 2),
                       λ          = get(db, :lambda, 1.0),
                       N_traction = get(db, :N_traction, -1.0),
                       opts...)
-    dim in (2, 3)              || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
-    haskey(PROBLEMS, sol_type) || throw(ArgumentError("-sol_type takes one of $(join(keys(PROBLEMS), ", ")), got $sol_type"))
-    0 < μ                      || throw(ArgumentError("-mu must be positive, got $μ"))
+    dim in (2, 3) || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
+    0 < μ         || throw(ArgumentError("-mu must be positive, got $μ"))
+    haskey(PROBLEMS, sol_type) ||
+        throw(ArgumentError("-sol_type takes $(join(keys(PROBLEMS), ", ")), got $sol_type"))
+
     MATERIAL[] = (; μ, λ, N = N_traction)
-    comm = MPI.COMM_WORLD
+    comm       = MPI.COMM_WORLD
 
     # CG with GAMG unless opts or the command line choose another solver
     opts = (; ksp_type = "cg", pc_type = "gamg", opts..., gpu_options()...)
-    dm = PETSc.DMPlex(petsclib, comm; dm_plex_dim = dim, dm_plex_simplex = 0,
-                      dm_plex_box_faces = join(fill(N, dim), ","), dm_plex_separate_marker = true, opts...)
-    fe = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, false; degree, prefix = "displacement_")
+    dm   = PETSc.DMPlex(petsclib, comm; dm_plex_dim = dim, dm_plex_simplex = 0,
+                        dm_plex_box_faces = join(fill(N, dim), ","),
+                        dm_plex_separate_marker = true, opts...)
+    fe   = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, false; degree,
+                                   prefix = "displacement_")
     PETSc.set_name!(fe, "displacement")
     PETSc.set_field!(dm, 0, fe)
     PETSc.create_ds!(dm)
@@ -237,17 +248,21 @@ function solve_ex17(; dim        = get(db, :dim, 2),
     PETSc.set_dm!(snes, dm)
     PETSc.set_snes_local_fem!(dm)
     u = PETSc.global_vec(dm)
+
     PETSc.solve!(u, snes)
     niter = PETSc.iteration_number(snes)
-    L2 = PETSc.l2diff(dm, 0.0, [exact], nothing, u)
+    L2    = PETSc.l2diff(dm, 0.0, [exact], nothing, u)
 
     foreach(PETSc.destroy!, (u, snes, dm))
     return (; L2, niter)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    N, degree, sol_type = get(db, :N, 4), get(db, :displacement_petscspace_degree, 1), get(db, :sol_type, "elas_quad")
-    rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
+    N        = get(db, :N, 4)
+    degree   = get(db, :displacement_petscspace_degree, 1)
+    sol_type = get(db, :sol_type, "elas_quad")
+    rank0    = MPI.Comm_rank(MPI.COMM_WORLD) == 0
+
     coarse = solve_ex17()
     rank0 && @printf("N = %3d: %d Newton iterations, L2 error %.3e\n", N, coarse.niter, coarse.L2)
 
@@ -257,8 +272,11 @@ if abspath(PROGRAM_FILE) == @__FILE__
     else
         fine = solve_ex17(; N = 2N)
         order = log2(coarse.L2 / fine.L2)
-        rank0 && @printf("N = %3d: L2 error %.3e, observed order %.2f, expected %d\n", 2N, fine.L2, order, degree + 1)
-        degree + 0.8 < order < degree + 1.3 || error("L2 error converges with order $order, expected $(degree + 1)")
+        rank0 && @printf("N = %3d: L2 error %.3e, observed order %.2f, expected %d\n",
+                         2N, fine.L2, order, degree + 1)
+        degree + 0.8 < order < degree + 1.3 ||
+            error("L2 error converges with order $order, expected $(degree + 1)")
     end
+
     PETSc.finalize(petsclib)
 end

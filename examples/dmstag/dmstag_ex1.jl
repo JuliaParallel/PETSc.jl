@@ -35,25 +35,16 @@ p_exact(x, a, b, c) = b - a - c / 2 + c * x
 # ============================================================================
 #   Discretization
 # ============================================================================
-# The vertices and elements this rank owns. The last rank also owns the vertex
-# at x = 1, the lower vertex of the partial element nx + 1.
-function owned(dm)
-    c = PETSc.corners(dm)
-    vertices = c.lower[1]:(c.upper[1] + c.nextra[1])
-    elements = c.lower[1]:c.upper[1]
-    return (; vertices, elements)
-end
-
 # Global vector with u(i, x) at vertex i and p(i, x) at element i, x its coordinate
 function fill_fields!(v, dm, u, p)
-    o = owned(dm)
+    o = PETSc.global_indices(dm)
     fields = (PETSc.vertex_location(dm) => 0, PETSc.element_location(dm) => 0)
     vl = PETSc.local_vec(dm)
     PETSc.with_product_coordinates(dm) do X
         PETSc.with_field_views!(dm, vl; fields, read = false) do (U, P)
-            # X[i, 1] is the lower vertex of element i, X[i, 2] its centre
-            U[o.vertices] .= u.(o.vertices, X[o.vertices, 1])
-            P[o.elements] .= p.(o.elements, X[o.elements, 2])
+            # X[i, 1] is the lower vertex of element i, X[i, 2] its center
+            U[o.vertex.x] .= u.(o.vertex.x, X[o.vertex.x, 1])
+            P[o.center.x] .= p.(o.center.x, X[o.center.x, 2])
         end
     end
     PETSc.local_to_global!(v, dm, vl)
@@ -64,23 +55,24 @@ end
 # Identity on the two boundary vertices, (pᵢ − pᵢ₋₁)/h at the other vertices,
 # pᵢ − (uᵢ₊₁ − uᵢ)/h on the elements
 function assemble_operator(dm, h)
-    nx = size(dm)[1]
+    n = size(dm)[1]
     A = PETSc.PetscMat(dm)
     vertex(i)  = PETSc.stencil(dm, PETSc.vertex_location(dm), (i,))
     element(i) = PETSc.stencil(dm, PETSc.element_location(dm), (i,))
-    o = owned(dm)
 
-    for i in o.vertices
-        if i in (1, nx + 1)
+    for i in PETSc.global_indices(dm).vertex.x
+        if i in (1, n + 1)
             PETSc.set_values!(A, dm, [vertex(i)], [vertex(i)], [1.0])
         else
             # (pᵢ − pᵢ₋₁)/h = c; the explicit zero diagonal lets a direct solver pivot
-            PETSc.set_values!(A, dm, [vertex(i)], [element(i), element(i - 1), vertex(i)], [1 / h, -1 / h, 0.0])
+            cols = [element(i), element(i - 1), vertex(i)]
+            PETSc.set_values!(A, dm, [vertex(i)], cols, [1 / h, -1 / h, 0.0])
         end
     end
 
-    for i in o.elements
-        PETSc.set_values!(A, dm, [element(i)], [element(i), vertex(i + 1), vertex(i)], [1.0, -1 / h, 1 / h])
+    for i in PETSc.global_indices(dm).center.x
+        cols = [element(i), vertex(i + 1), vertex(i)]
+        PETSc.set_values!(A, dm, [element(i)], cols, [1.0, -1 / h, 1 / h])
     end
 
     PETSc.assemble!(A)
@@ -90,7 +82,7 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-# Relative error ‖x − x_exact‖ / ‖x_exact‖ over all unknowns, on nx elements
+# Relative error ‖sol − sol_exact‖ / ‖sol_exact‖ over all unknowns, on nx elements
 # unless -stag_grid_x says otherwise
 function solve_ex1(; nx = get(db, :nx, 10),
                      a  = get(db, :a, 1.0),
@@ -100,16 +92,17 @@ function solve_ex1(; nx = get(db, :nx, 10),
     dm = PETSc.DMStag(petsclib, MPI.COMM_WORLD, (PETSc.DM_BOUNDARY_NONE,), (nx,), (1, 1);
                       stencil_width = 1, stencil_type = :box, opts...)
     PETSc.set_uniform_coordinates!(dm, (0.0,), (1.0,))
-    nx = size(dm)[1]
+    # -stag_grid_x overrides nx
+    n = size(dm)[1]
 
     # Boundary values on the end vertices, p′ = c on the others, p − u′ = 0 on the elements
     function rhs_u(i, _)
         i == 1      && return a
-        i == nx + 1 && return b
+        i == n + 1  && return b
         return c
     end
     rhs = fill_fields!(PETSc.global_vec(dm), dm, rhs_u, (_, _) -> 0.0)
-    A = assemble_operator(dm, 1 / nx)
+    A = assemble_operator(dm, 1 / n)
 
     x = PETSc.global_vec(dm)
     # Split by the zero diagonal: Ŝ = A₁₁ − A₁₀ diag(A₀₀)⁻¹ A₀₁ is exact, since A₀₀ = I
@@ -124,21 +117,25 @@ function solve_ex1(; nx = get(db, :nx, 10),
     # ‖x − x_exact‖ / ‖x_exact‖
     u(_, x) = u_exact(x, a, b, c)
     p(_, x) = p_exact(x, a, b, c)
+    
     x_exact = fill_fields!(PETSc.global_vec(dm), dm, u, p)
     scale = norm(x_exact)
     axpy!(-1, x_exact, x)
     rel_error = norm(x) / scale
 
     foreach(PETSc.destroy!, (x_exact, ksp, x, A, rhs, dm))
-    return (; nx, rel_error, niter)
+    return (; nx = n, rel_error, niter)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     r = solve_ex1()
+
     if MPI.Comm_rank(MPI.COMM_WORLD) == 0
         println("$(r.nx) elements, $(r.niter) GMRES iterations, relative error $(r.rel_error)")
     end
+
     # Only the solver's 1e-12 residual is left, amplified by κ(A) ~ nx²
     r.rel_error < 1e-12 * r.nx^2 || error("relative error $(r.rel_error) is above roundoff")
+
     PETSc.finalize(petsclib)
 end

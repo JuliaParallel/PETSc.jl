@@ -15,8 +15,8 @@ elseif gpu != "none"
 end
 
 # CUDABackend and ROCBackend exist only after the `using` above has run
-const backend = gpu == "cuda" ? CUDABackend() : 
-                gpu == "hip"  ? ROCBackend()  : 
+const backend = gpu == "cuda" ? CUDABackend() :
+                gpu == "hip"  ? ROCBackend()  :
                 KA.CPU()
 
 function node_rank()

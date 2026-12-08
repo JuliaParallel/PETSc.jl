@@ -82,18 +82,21 @@ end
 
 # L² error of field `field` of `u`, on the subDM of that field. The null space
 # leaves the pressure free up to a constant, so it is first shifted by
-# ∫offset dx / volume. Lagrange basis functions sum to 1, so shifting the nodal
-# values shifts p by the same amount.
+# ∫offset dx / volume, and the shift stays in `u`. Lagrange basis functions sum
+# to 1, so shifting the nodal values shifts p by the same amount.
 function field_l2diff!(u, dm, field, exact; offset = pressure_density_ptr, volume = 1.0)
     is, sub = LibPETSc.DMCreateSubDM(petsclib, dm, 1, PetscInt[field])
-    usub = LibPETSc.VecGetSubVector(petsclib, u, is)
+    usub    = LibPETSc.VecGetSubVector(petsclib, u, is)
+
     if field == 1
         LibPETSc.PetscDSSetObjective(petsclib, PETSc.ds(sub).ptr, 0, offset)
         shift = LibPETSc.DMPlexComputeIntegralFEM(petsclib, sub, usub, C_NULL) / volume
         PETSc.with_local_array!(a -> a .-= shift, usub)
     end
+
     err = PETSc.l2diff(sub, 0.0, [exact], nothing, usub)
     LibPETSc.VecRestoreSubVector(petsclib, u, is, usub)
     foreach(PETSc.destroy!, (is, sub))
+
     return err
 end

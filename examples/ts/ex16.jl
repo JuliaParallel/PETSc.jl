@@ -61,11 +61,13 @@ function register_myark2()
     A  = [0                      0                      0
           0.41421356237309504880 0                      0
           0.75                   0.25                   0]
+
     # PETSc reads the tableaus row by row
     rowmajor(M) = vec(permutedims(M))
     LibPETSc.TSARKIMEXRegister(petsclib, "myark2", 2, 3, rowmajor(At), nothing, nothing,
         rowmajor(A), nothing, nothing, nothing, nothing, 0, nothing, nothing)
 end
+
 # Once per PETSc session: registering a name twice is a PETSc error
 register_myark2()
 
@@ -74,7 +76,7 @@ function print_outputs(ts, step, t, next_output, work)
     while next_output[] <= min(t, PETSc.max_time(ts))
         x = PETSc.interpolate!(work, ts, next_output[])
         @printf("[%.1f] %d TS %.6f (dt = %.6f) X % 12.6e % 12.6e\n",
-            next_output[], step, t, PETSc.timestep(ts), x[1], x[2])
+                next_output[], step, t, PETSc.timestep(ts), x[1], x[2])
         next_output[] += 0.1
     end
 end
@@ -87,28 +89,35 @@ function solve_ex16(; mu         = get(db, :mu, 1000.0),
                       final_time = get(db, :final_time, 0.5),
                       dt         = get(db, :dt, 0.01),
                       opts...)
-    μ = mu
-    ts = PETSc.TS(petsclib, MPI.COMM_SELF;
-        exact_final_time = LibPETSc.TS_EXACTFINALTIME_STEPOVER, opts...)
-    PETSc.set_type!(ts, :beuler)
-    u = PETSc.PetscVec(petsclib, initial_state(μ))
-    J = PETSc.PetscMat(petsclib, 2, 2, petsclib.PetscInt(2))
+    μ   = mu
+    # MATCHSTEP lands every TS type on final_time, so the two forms compare at
+    # the same t; a step whose Newton solve fails is retried with a smaller dt
+    ts  = PETSc.TS(petsclib, MPI.COMM_SELF;
+                    exact_final_time = LibPETSc.TS_EXACTFINALTIME_MATCHSTEP,
+                    ts_max_snes_failures = -1, opts...)
+    u   = PETSc.PetscVec(petsclib, initial_state(μ))
+    J   = PETSc.PetscMat(petsclib, 2, 2, petsclib.PetscInt(2))
     work = similar(u)
+    PETSc.set_type!(ts, :beuler)
 
     PETSc.set_rhs_function!(ts) do G, _, _, x
         PETSc.with_local_array!((x, G); write = (false, true)) do x, G
             G .= rhs(x, imex)
         end
     end
+
     PETSc.set_ifunction!(ts) do F, _, _, x, ẋ
         PETSc.with_local_array!((x, ẋ, F); write = (false, false, true)) do x, ẋ, F
             F .= residual(ẋ, x, μ, imex)
         end
     end
+
     PETSc.set_ijacobian!(ts, J) do A, _, _, _, x, _, a
-        A[1:2, 1:2] = PETSc.with_local_array!(x -> ijacobian(x, a, μ, imex), x; write = false)
+        Jx = PETSc.with_local_array!(x -> ijacobian(x, a, μ, imex), x; write = false)
+        A[1:2, 1:2] = Jx
         PETSc.assemble!(A)
     end
+
     if monitor
         next_output = Ref(0.0)
         PETSc.set_monitor!(ts) do ts, step, t, _
@@ -127,10 +136,15 @@ function solve_ex16(; mu         = get(db, :mu, 1000.0),
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    r = solve_ex16()
-    @printf("TS %s, mu %g, imex %s, steps %d, ftime %g\n", r.type, r.mu, r.imex, r.steps, r.final_time)
-    @printf("u = [% .10e, % .10e]\n", r.u...)
+    r     = solve_ex16()
     other = solve_ex16(; imex = !r.imex, monitor = false)
-    isapprox(r.u, other.u; rtol = 1e-2) || error("IMEX and fully implicit forms disagree: $(r.u) vs $(other.u)")
+
+    @printf("TS %s, mu %g, imex %s, steps %d, ftime %g\n",
+            r.type, r.mu, r.imex, r.steps, r.final_time)
+    @printf("u = [% .10e, % .10e]\n", r.u...)
+
+    isapprox(r.u, other.u; rtol = 1e-2) ||
+        error("IMEX and fully implicit forms disagree: $(r.u) vs $(other.u)")
+
     PETSc.finalize(petsclib)
 end

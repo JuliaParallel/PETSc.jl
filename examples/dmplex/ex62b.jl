@@ -18,9 +18,10 @@
   walls, for one linear viscous fluid of viscosity μ. The L² errors must fall as
   h³ (velocity) and h² (pressure) between the Gmsh mesh refined -refine and
   -refine + 1 times (default 1).
-  -sol bg: f = 0 and pure shear u = (ε̇_xx x, ε̇_yy y[, ε̇_zz z]) on the walls. In
-  a uniform material the flow is that everywhere, and after k steps
-  τ_II = 2η ε_II (1 − r^k) in every cell, for any n and G, to 1e-8.
+  -sol bg: f = 0 and pure shear u = (ε̇_xx x, ε̇_yy y[, ε̇_zz z]) on the walls, on
+  the Gmsh mesh refined -refine times (default 0). In a uniform material the
+  flow is that everywhere, and after k steps τ_II = 2η ε_II (1 − r^k) in every
+  cell, for any n and G, to 1e-8.
 
   Q2 velocity and discontinuous P1 pressure, on the quadrilaterals (hexahedra)
   Gmsh makes by splitting each triangle (tetrahedron). P1 lives on the reference
@@ -106,6 +107,17 @@ const PROBLEMS = Dict(
 uniform(matrix, inclusion) = all(k == :ρ || matrix[k] == inclusion[k] for k in LAW)
 linear_viscous(m) = m.n == 1 && m.η_min == 0 && m.η_max == Inf && m.G == Inf
 
+# τ_II after k backward Euler Maxwell steps of Δt in the uniform flow with strain
+# rates ε̇: τ_II = 2η ε_II (1 − r^k), r = η/(η + GΔt). In 2D ε̇_zz = 0.
+function uniform_τII(m, ε̇, Δt, k)
+    (; η₀, ε₀, n, η_min, η_max, G) = m
+    εII = sqrt(sum(abs2, ε̇) / 2)
+    η   = 1 / (1 / (η₀ * (εII / ε₀)^(1 / n - 1)) + 1 / η_max) + η_min
+    r   = η / (η + G * Δt)
+
+    return 2η * εII * (1 - r^k)
+end
+
 # ============================================================================
 #   Solve
 # ============================================================================
@@ -128,15 +140,16 @@ function solve_ex62b(; dim              = get(db, :dim, 2),
     rates = (exx_bg, eyy_bg, -exx_bg - eyy_bg)
     dim in (2, 3)         || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
     haskey(PROBLEMS, sol) || throw(ArgumentError("-sol takes trig or bg, got $sol"))
-    0 < R < 1             || throw(ArgumentError("-R must lie in (0, 1), got $R"))
+    0 < R  < 1            || throw(ArgumentError("-R must lie in (0, 1), got $R"))
     0 < dt < Inf          || throw(ArgumentError("-dt must be positive and finite, got $dt"))
     0 < nsteps            || throw(ArgumentError("-nsteps must be positive, got $nsteps"))
     if dim == 2 && rates[3] != 0
-        throw(ArgumentError("in 2D -eyy_bg must be -exx_bg for ∇·u = 0, got $(rates[2])"))
+        throw(ArgumentError("in 2D ∇·u = 0 needs -eyy_bg = -exx_bg, got $exx_bg and $eyy_bg"))
     end
     if sol == "trig" && !(uniform(matrix, inclusion) && linear_viscous(matrix))
         throw(ArgumentError("-sol trig needs one linear viscous fluid: set only -mu"))
     end
+
     PURE_SHEAR[] = rates
     comm = MPI.COMM_WORLD
 
@@ -153,10 +166,12 @@ function solve_ex62b(; dim              = get(db, :dim, 2),
         update_stress!(p)
         τII = stress_range(p.aux, dim, comm)
         if MPI.Comm_rank(comm) == 0
-            @printf("step %d: %d Newton iterations, τ_II in [%.6g, %.6g]\n", step, iterations[end], τII...)
+            @printf("step %d: %d Newton iterations, τ_II in [%.6g, %.6g]\n",
+                    step, iterations[end], τII...)
         end
     end
 
+    # |Ω|, to give p the mean of p_e
     volume = 2.0^dim
     L2_u = p_e === nothing ? NaN : field_l2diff!(p.u, p.dm, 0, u_b; volume)
     L2_p = p_e === nothing ? NaN : field_l2diff!(p.u, p.dm, 1, p_e; volume)
@@ -172,7 +187,8 @@ if abspath(PROGRAM_FILE) == @__FILE__
         coarse, fine = solve_ex62b(; refine = k), solve_ex62b(; refine = k + 1)
         order_u, order_p = log2(coarse.L2_u / fine.L2_u), log2(coarse.L2_p / fine.L2_p)
         if rank0
-            @printf("L2 error u %.3e → %.3e, p %.3e → %.3e\n", coarse.L2_u, fine.L2_u, coarse.L2_p, fine.L2_p)
+            @printf("L2 error u %.3e → %.3e, p %.3e → %.3e\n",
+                    coarse.L2_u, fine.L2_u, coarse.L2_p, fine.L2_p)
             @printf("observed order u %.2f (expected 3), p %.2f (expected 2)\n", order_u, order_p)
         end
         order_u > 2.7 || error("velocity L2 error converges with order $order_u, expected 3")
@@ -181,16 +197,11 @@ if abspath(PROGRAM_FILE) == @__FILE__
         result = solve_ex62b()
         matrix, inclusion = material_constants(db)
         if uniform(matrix, inclusion)
-            # Backward Euler Maxwell in a uniform flow: τ_II = 2η ε_II (1 − r^k), r = η/(η + GΔt)
-            (; η₀, ε₀, n, η_min, η_max, G) = matrix
-            k, Δt, dim = get(db, :nsteps, 1), get(db, :dt, 1.0), get(db, :dim, 2)
             exx, eyy = get(db, :exx_bg, 1.0), get(db, :eyy_bg, -1.0)
-            ezz = dim == 3 ? -(exx + eyy) : 0.0
-            εII = sqrt((exx^2 + eyy^2 + ezz^2) / 2)
-            η = 1 / (1 / (η₀ * (εII / ε₀)^(1 / n - 1)) + 1 / η_max) + η_min
-            r = η / (η + G * Δt)
-            expected = 2η * εII * (1 - r^k)
+            rates = (exx, eyy, -exx - eyy)
+            expected = uniform_τII(matrix, rates, get(db, :dt, 1.0), get(db, :nsteps, 1))
             rank0 && @printf("τ_II expected %.10g\n", expected)
+
             all(abs.(result.τII .- expected) .< 1e-8 * expected) ||
                 error("τ_II in $(result.τII), expected $expected in every cell")
         else

@@ -31,7 +31,7 @@ end
         ts = PETSc.TS(
             petsclib,
             comm;
-            exact_final_time = PETSc.LibPETSc.TS_EXACTFINALTIME_STEPOVER,
+            exact_final_time = PETSc.LibPETSc.TS_EXACTFINALTIME_MATCHSTEP,
         )
         PETSc.set_type!(ts, :beuler)
         PETSc.set_problem_type!(ts, PETSc.LibPETSc.TS_NONLINEAR)

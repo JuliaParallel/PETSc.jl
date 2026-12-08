@@ -15,7 +15,8 @@ import Gmsh: gmsh
 const LAW = (:η₀, :ε₀, :n, :η_min, :η_max, :ρ, :G)
 gravity(c)  = c[2length(LAW)+1]
 timestep(c) = c[2length(LAW)+2]
-constants(matrix, inclusion, g, Δt) = [collect(values(matrix)); collect(values(inclusion)); g; Δt]
+constants(matrix, inclusion, g, Δt) =
+    [collect(values(matrix)); collect(values(inclusion)); g; Δt]
 
 # The LAW of phase 1 (matrix) or 2 (inclusion)
 function law(c, phase)
@@ -26,7 +27,8 @@ end
 phase_of(a, aOff) = round(Int, real(a[aOff[1]+1]))
 old_stress(a, aOff, dim) = [real(a[aOff[2]+k]) for k in 1:dim*dim]
 # ε = ½(∇u + ∇uᵀ)
-strain_rate(u_x, dim) = [(u_x[i*dim+j+1] + u_x[j*dim+i+1]) / 2 for i in 0:dim-1 for j in 0:dim-1]
+strain_rate(u_x, dim) =
+    [(u_x[i*dim+j+1] + u_x[j*dim+i+1]) / 2 for i in 0:dim-1 for j in 0:dim-1]
 
 # η_ve and r of one backward Euler step of the Maxwell model, with the creep law at ε_II
 function maxwell_factors(ε, c, phase)
@@ -137,7 +139,8 @@ function load_inclusion_mesh(comm; dim, h, h_inclusion, R, opts...)
     file = MPI.bcast(file, 0, comm)
     dm = PETSc.DMPlex(petsclib, comm; dm_plex_filename = file, opts...)
     MPI.Comm_rank(comm) == 0 && rm(file)
-    PETSc.issimplex(dm) && error("Gmsh wrote simplices; Q2/P1disc needs quadrilaterals or hexahedra")
+    PETSc.issimplex(dm) &&
+        error("Gmsh wrote simplices; Q2/P1disc needs quadrilaterals or hexahedra")
     return dm
 end
 
@@ -156,7 +159,8 @@ function discontinuous_fe(dim, ncomp, degree, prefix)
     return fe
 end
 
-# A clone of `dm` with the given FEs as fields, sharing the quadrature of `fe_q`
+# A clone of `dm` with the given FEs as fields, sharing the quadrature of `fe_q`.
+# The FEs are destroyed: the clone holds its own references.
 function clone_with_fields(dm, fe_q, fes)
     new = PETSc.clone(dm)
     for (k, fe) in enumerate(fes)
@@ -168,17 +172,23 @@ function clone_with_fields(dm, fe_q, fes)
     return new
 end
 
-# Velocity and pressure fields, residuals, Jacobians and the Dirichlet condition on `dm`
+# Velocity and pressure fields, residuals, Jacobians and the Dirichlet condition on
+# `dm`. Returns the velocity FE, whose quadrature other fields share; the caller
+# destroys it.
 function set_stokes!(dm, dim, constants, f0_u, u_b; vel_degree, pres_degree)
-    fe_u = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, false; degree = vel_degree, prefix = "vel_")
+    fe_u = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, false;
+                                   degree = vel_degree, prefix = "vel_")
     fe_p = discontinuous_fe(dim, 1, pres_degree, "pres_")
     set_stokes_fields!(dm, fe_u, fe_p)
+    # dm holds its own reference
+    PETSc.destroy!(fe_p)
 
     ds = PETSc.ds(dm)
     PETSc.set_constants!(ds, constants)
     set_stokes_ds!(ds, f0_u, f1_u_ptr, g3_uu_ptr, g0_pp_ptr)
 
-    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "walls", PETSc.label(dm, "Face Sets"), [3], 0, Int[], u_b)
+    walls = PETSc.label(dm, "Face Sets")
+    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "walls", walls, [3], 0, Int[], u_b)
     PETSc.set_constant_nullspace!(dm, 1)
     return fe_u
 end
@@ -226,9 +236,9 @@ function inclusion_problem(comm; dim, h, h_inclusion, R, refine, constants, f0_u
     PETSc.set_auxiliary_vec!(dm_aux, aux)
 
     # In 3D the velocity block goes to MUMPS: its ordering factors a Q2 block much
-    # faster than PETSc's LU, which wins in 2D
+    # faster than PETSc's LU, which wins in 2D. snes_rtol holds for any solver.
     mumps = dim == 3 ? (; fieldsplit_velocity_pc_factor_mat_solver_type = "mumps") : (;)
-    snes = PETSc.SNES(petsclib, comm; solver_options(opts, (; snes_rtol = 1e-10, mumps...))...)
+    snes = PETSc.SNES(petsclib, comm; snes_rtol = 1e-10, solver_options(opts, mumps)...)
     PETSc.set_dm!(snes, dm)
     PETSc.set_snes_local_fem!(dm)
     return (; dm, dm_aux, aux, aux_next, fe_u, snes, u = PETSc.global_vec(dm))
@@ -262,7 +272,7 @@ function material_constants(db; defaults = (;))
         0 <  η₀    <  Inf || throw(ArgumentError("-mu must be positive and finite, got $η₀"))
         0 <  ε₀    <  Inf || throw(ArgumentError("-eps0 must be positive and finite, got $ε₀"))
         0 <  n     <  Inf || throw(ArgumentError("-n must be positive and finite, got $n"))
-        0 <= η_min <  Inf || throw(ArgumentError("-eta_min must be non-negative and finite, got $η_min"))
+        0 <= η_min <  Inf || throw(ArgumentError("-eta_min must be finite and ≥ 0, got $η_min"))
         0 <  η_max <= Inf || throw(ArgumentError("-eta_max must be positive, got $η_max"))
         0 <= ρ     <  Inf || throw(ArgumentError("-rho must be non-negative and finite, got $ρ"))
         0 <  G     <= Inf || throw(ArgumentError("-G must be positive, got $G"))

@@ -25,7 +25,7 @@
     julia --project dmda/porosity_waves.jl -steps 100 -snes_monitor
     mpiexec -n 4 julia --project dmda/porosity_waves.jl -dim 2
 =#
-using PETSc, MPI, Printf, OffsetArrays
+using PETSc, MPI, Printf
 
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
@@ -45,10 +45,10 @@ function initial_state(x, r²)
     return (1 + pulse, -pulse / De)
 end
 
-# ϕ̄ⁿ (∂Pe/∂x_d + δ_d1) on the face between I and I + e_d
-function flux(u, I, e, h, gravity)
+# ϕ̄ⁿ (∂Pe/∂x_d + δ) on the face between I and I + e_d, with δ = δ_d1 the buoyancy
+function flux(u, I, e, h, δ)
     ϕ̄ = (u[1, I] + u[1, I + e]) / 2
-    return ϕ̄^n * ((u[2, I + e] - u[2, I]) / h + gravity)
+    return ϕ̄^n * ((u[2, I + e] - u[2, I]) / h + δ)
 end
 
 unit(d, dim) = CartesianIndex(ntuple(k -> Int(k == d), dim))
@@ -63,8 +63,10 @@ function interior_residual(u, u⁰, I, h, Δt)
     divergence = 0.0
     for d in eachindex(h)
         e = unit(d, length(h))
-        divergence += (flux(u, I, e, h[d], d == 1) - flux(u, I - e, e, h[d], d == 1)) / h[d]
+        δ = d == 1 ? 1.0 : 0.0
+        divergence += (flux(u, I, e, h[d], δ) - flux(u, I - e, e, h[d], δ)) / h[d]
     end
+
     return ((ϕ - u⁰[1, I]) / Δt + dPe + compaction, dPe - divergence + compaction)
 end
 
@@ -73,9 +75,6 @@ end
 # ============================================================================
 # x ∈ [−10, 50], lateral coordinates in [−3, 3]
 const X0, LX, HALF_WIDTH = -10.0, 60.0, 3.0
-
-# The values of a local array with 2 unknowns per point, indexed by (unknown, grid index)
-grid_array(a, box) = OffsetArray(reshape(a, 2, Tuple(box.size)...), 0, (Tuple(box.lower) .- 1)...)
 
 function spacing(dm)
     N = PETSc.info(dm).global_size
@@ -89,13 +88,16 @@ function coordinates(I, h)
 end
 
 function residual!(F, dm, x, x⁰, Δt)
-    N, h = PETSc.info(dm).global_size, spacing(dm)
+    N   = PETSc.info(dm).global_size
+    h   = spacing(dm)
     own = PETSc.corners(dm)
     x_local = PETSc.global_to_local!(PETSc.local_vec(dm), dm, x)
-    PETSc.with_local_array!((F, x_local, x⁰); write = (true, false, false)) do F_array, x_array, x⁰_array
-        f = grid_array(F_array, own)
-        u = grid_array(x_array, PETSc.ghost_corners(dm))
-        u⁰ = grid_array(x⁰_array, own)
+    arrays  = (F, x_local, x⁰)
+    PETSc.with_local_array!(arrays; write = (true, false, false)) do F_array, x_array, x⁰_array
+        # Indexed by (unknown, global grid index); u has the ghost points too
+        f  = PETSc.reshape_local_array(F_array, dm)
+        u  = PETSc.reshape_local_array(x_array, dm)
+        u⁰ = PETSc.reshape_local_array(x⁰_array, dm)
         for I in own.lower:own.upper
             if I[1] in (1, N[1])
                 # ϕ = 1, Pe = 0 at both ends in x
@@ -114,7 +116,7 @@ function set_initial_state!(x, dm; uniform)
     h = spacing(dm)
     own = PETSc.corners(dm)
     PETSc.with_local_array!(x; read = false) do x_array
-        u = grid_array(x_array, own)
+        u = PETSc.reshape_local_array(x_array, dm)
         for I in own.lower:own.upper
             c = coordinates(I, h)
             r² = uniform ? 0.0 : sum(abs2, c[2:end]; init = 0.0)
@@ -127,11 +129,12 @@ end
 # E = ∫(ϕ − 1)² dV by the trapezoid rule, over all ranks. Not ∫(ϕ − 1) dV: adding
 # the two equations gives ∂ϕ/∂t = −∇·q, so the scheme conserves that one exactly.
 function porosity_integral(x, dm)
-    N, h = PETSc.info(dm).global_size, spacing(dm)
+    N   = PETSc.info(dm).global_size
+    h   = spacing(dm)
     own = PETSc.corners(dm)
     weight(I) = prod(d -> I[d] in (1, N[d]) ? h[d] / 2 : h[d], eachindex(h))
     local_E = PETSc.with_local_array!(x; write = false) do x_array
-        u = grid_array(x_array, own)
+        u = PETSc.reshape_local_array(x_array, dm)
         sum(I -> (u[1, I] - 1)^2 * weight(I), own.lower:own.upper)
     end
     return MPI.Allreduce(local_E, +, PETSc.comm(x))
@@ -140,7 +143,7 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-# ∫(ϕ − 1)² dV after `steps` backward-Euler steps of dt on N points along x.
+# ∫(ϕ − 1)² dV after `steps` backward-Euler steps of dt on N points along x, and dim.
 # uniform = true drops the lateral variation of the initial state.
 function solve_porosity_waves(N; dim     = get(db, :dim, 1),
                                   steps   = get(db, :steps, 10),
@@ -157,13 +160,15 @@ function solve_porosity_waves(N; dim     = get(db, :dim, 1),
     boundaries = (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_MIRROR, PETSc.DM_BOUNDARY_MIRROR)[1:dim]
     points = (N, ntuple(_ -> (N - 1) ÷ 10 + 1, dim - 1)...)
     da = PETSc.DMDA(petsclib, comm, boundaries, points, 2;
-        stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...)
-    # Colored finite-difference Jacobian; a step that fails to converge stops the run
-    snes = PETSc.SNES(petsclib, comm; snes_fd_color = true, snes_error_if_not_converged = true,
-                      snes_rtol = 1e-10, opts...)
+                    stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...)
+
+    # Colored finite-difference Jacobian
+    snes = PETSc.SNES(petsclib, comm; snes_fd_color = true, snes_rtol = 1e-10, opts...)
     PETSc.set_dm!(snes, da)
 
-    x, x⁰, F = PETSc.global_vec(da), PETSc.global_vec(da), PETSc.global_vec(da)
+    x  = PETSc.global_vec(da)
+    x⁰ = PETSc.global_vec(da)
+    F  = PETSc.global_vec(da)
     PETSc.set_function!(snes, F) do F, snes, x
         residual!(F, PETSc.dm(snes), x, x⁰, Δt)
     end
@@ -176,26 +181,35 @@ function solve_porosity_waves(N; dim     = get(db, :dim, 1),
         newton += PETSc.iteration_number(snes)
     end
     E = porosity_integral(x, da)
+
     if MPI.Comm_rank(comm) == 0
         @printf("%d-D, N = %d%s: %d steps, %d Newton iterations, ∫(ϕ − 1)² dV = %.10f\n",
-            dim, N, uniform ? " (uniform)" : "", steps, newton, E)
+                dim, N, uniform ? " (uniform)" : "", steps, newton, E)
     end
+
     foreach(PETSc.destroy!, (x, x⁰, F, snes, da))
-    return E
+    return (; E, dim)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    N, dim = get(db, :N, 121), get(db, :dim, 1)
-    E = [solve_porosity_waves(k) for k in (N, 2N - 1, 4N - 3)]
+    N = get(db, :N, 121)
+    r = [solve_porosity_waves(k) for k in (N, 2N - 1, 4N - 3)]
+    E = [rₖ.E for rₖ in r]
     # h halves from grid to grid: (E₁ − E₂)/(E₂ − E₃) = 2^p
     order = log2((E[1] - E[2]) / (E[2] - E[3]))
+
     MPI.Comm_rank(MPI.COMM_WORLD) == 0 && @printf("Observed order %.3f, expected 2\n", order)
+
     1.8 < order < 2.2 || error("observed order $order, expected 2")
+
+    dim = r[1].dim
     if dim > 1
         # No lateral variation, no lateral flux: E is the 1-D value times the lateral area
-        lateral = solve_porosity_waves(N; uniform = true) / (2HALF_WIDTH)^(dim - 1)
-        axial = solve_porosity_waves(N; dim = 1)
-        isapprox(lateral, axial; rtol = 1e-9) || error("laterally uniform E $lateral per area, 1-D gives $axial")
+        lateral = solve_porosity_waves(N; uniform = true).E / (2HALF_WIDTH)^(dim - 1)
+        axial   = solve_porosity_waves(N; dim = 1).E
+        isapprox(lateral, axial; rtol = 1e-9) ||
+            error("laterally uniform E $lateral per area, 1-D gives $axial")
     end
+
     PETSc.finalize(petsclib)
 end

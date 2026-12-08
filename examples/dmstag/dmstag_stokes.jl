@@ -30,6 +30,16 @@ using PETSc: LibPETSc
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
+# Defines gpu, backend and gpu_options() from -gpu
+include(joinpath(@__DIR__, "..", "gpu.jl"))
+
+# The multigrid smoothers must run on the GPU too: Chebyshev with Jacobi instead of SOR
+const gpu_smoother = gpu == "none" ? (;) : (; fieldsplit_u_mg_levels_pc_type = "jacobi")
+
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
+
 # ============================================================================
 #   Physics
 # ============================================================================
@@ -79,7 +89,7 @@ manufactured() = (η  = (x, y) -> η_mms((x, y)),
 #         +-------↑-------+
 #    (i,j)     Vy(i,j)
 #
-# Vx sits on the left face, Vy on the bottom face, P in the centre, and the shear stress τxy
+# Vx sits on the left face, Vy on the bottom face, P in the center, and the shear stress τxy
 # on the lower-left vertex. With n cells per side, Vx runs to i = n + 1 and Vy to j = n + 1.
 const VX = LibPETSc.DMSTAG_LEFT
 const VY = LibPETSc.DMSTAG_DOWN
@@ -101,10 +111,11 @@ on_wall(g, i, j) = i in (1, g.n + 1) || j in (1, g.n + 1)
 # Zero on the walls, so τxy vanishes there: the free-slip condition
 η_vertex(g, i, j) = on_wall(g, i, j) ? 0.0 : g.η((i - 1) * g.h, (j - 1) * g.h)
 
-# Stresses: τxx and τyy in the cell centres, τxy on the vertices
+# Stresses: τxx and τyy in the cell centers, τxy on the vertices
 τxx(g, vx, i, j)     = 2η_cell(g, i, j) * (vx(i + 1, j) - vx(i, j)) / g.h
 τyy(g, vy, i, j)     = 2η_cell(g, i, j) * (vy(i, j + 1) - vy(i, j)) / g.h
-τxy(g, vx, vy, i, j) = η_vertex(g, i, j) * ((vx(i, j) - vx(i, j - 1)) / g.h + (vy(i, j) - vy(i - 1, j)) / g.h)
+τxy(g, vx, vy, i, j) = η_vertex(g, i, j) * ((vx(i, j) - vx(i, j - 1)) / g.h +
+                                             (vy(i, j) - vy(i - 1, j)) / g.h)
 
 # x momentum at Vx(i, j): −∂τxx/∂x − ∂τxy/∂y + ∂P/∂x − fx = 0
 x_momentum(g, vx, vy, p, i, j) =
@@ -149,17 +160,6 @@ function linearize(equation, g, dm, i, j)
     return entries, residual(u0)
 end
 
-# The cells and faces this rank owns. The last rank along an axis also owns the faces on
-# the upper wall: `nextra` is 1 there.
-function owned(dm)
-    c = PETSc.corners(dm)
-    cells_i = c.lower[1]:c.upper[1]
-    cells_j = c.lower[2]:c.upper[2]
-    faces_i = c.lower[1]:(c.upper[1] + c.nextra[1])
-    faces_j = c.lower[2]:(c.upper[2] + c.nextra[2])
-    return (; cells_i, cells_j, faces_i, faces_j)
-end
-
 # The DMStag, A, b, and the preconditioning matrix P for `problem` (sinker(contrast)
 # or manufactured()) on n × n cells. P is A plus −1/(2η) in the pressure block,
 # the Schur complement approximation. `opts` go to the DMStag.
@@ -170,6 +170,8 @@ function stokes_system(petsclib, comm, n, problem; opts...)
                       (n, n),                       # cells per side
                       (0, 1, 1);                    # nothing on vertices, 1 per face, 1 per cell
                       stencil_width = 1, stencil_type = PETSc.DMSTAG_STENCIL_BOX, opts...)
+
+    # -stag_grid_x and -stag_grid_y override n
     n, ny = size(dm)
     n == ny || error("dmstag_stokes needs a square grid, got $n × $ny")
     A = PETSc.PetscMat(dm)
@@ -177,10 +179,11 @@ function stokes_system(petsclib, comm, n, problem; opts...)
     b = PETSc.global_vec(dm)
     g = (; n, h = 1 / n, problem...)
 
-    o = owned(dm)
-    rows = ((VX, x_momentum, o.faces_i, o.cells_j),
-            (VY, y_momentum, o.cells_i, o.faces_j),
-            (PC, mass, o.cells_i, o.cells_j))
+    # The face range along an axis is the vertex range: the last rank owns the upper wall
+    (; center, vertex) = PETSc.global_indices(dm)
+    rows = ((VX, x_momentum, vertex.x, center.y),
+            (VY, y_momentum, center.x, vertex.y),
+            (PC, mass,       center.x, center.y))
     for (loc, equation, irange, jrange) in rows, j in jrange, i in irange
         row = PETSc.stencil(dm, loc, (i, j))
         if is_wall(g, loc, i, j)
@@ -200,15 +203,6 @@ function stokes_system(petsclib, comm, n, problem; opts...)
     return dm, A, P, b
 end
 
-# Defines gpu, backend and gpu_options() from -gpu
-include(joinpath(@__DIR__, "..", "gpu.jl"))
-# The multigrid smoothers must run on the GPU too: Chebyshev with Jacobi instead of SOR
-const gpu_smoother = gpu == "none" ? (;) : (; fieldsplit_u_mg_levels_pc_type = "jacobi")
-
-const petsclib = PETSc.getlib(; PetscScalar = Float64)
-PETSc.initialize(petsclib; options = cli)
-const db = PETSc.global_options(petsclib)
-
 # ============================================================================
 #   Solver
 # ============================================================================
@@ -222,7 +216,8 @@ function stokes_solver(dm, A, P; levels, options...)
         pc_type  = "fieldsplit",
         pc_fieldsplit_type = "schur",
         pc_fieldsplit_schur_fact_type = "upper",
-        pc_fieldsplit_schur_precondition = "a11",   # the Schur approximation is P's pressure block
+        # The Schur approximation is P's pressure block
+        pc_fieldsplit_schur_precondition = "a11",
         fieldsplit_u_ksp_type = "preonly",
         fieldsplit_p_ksp_type = "preonly",
         fieldsplit_p_pc_type = "jacobi",
@@ -255,18 +250,22 @@ end
 function velocity_multigrid!(fieldsplit, dm, levels)
     _, split_ksps = LibPETSc.PCFieldSplitGetSubKSP(petsclib, fieldsplit)
     mg = PETSc.pc(split_ksps[1])
-    PETSc.type_name(mg) === :mg && return nothing      # done at an earlier setup
+    # Done at an earlier setup
+    PETSc.type_name(mg) === :mg && return nothing
     PETSc.set_type!(mg, :mg)
     LibPETSc.PCMGSetLevels(petsclib, mg, levels, C_NULL)
     LibPETSc.PCMGSetGalerkin(petsclib, mg, LibPETSc.PC_MG_GALERKIN_BOTH)
 
     fine = dm
-    for level in (levels - 1):-1:1         # level 0 is the coarsest
+    # Level 0 is the coarsest
+    for level in (levels - 1):-1:1
         coarse = LibPETSc.DMCoarsen(petsclib, fine, PETSc.comm(dm))
         interp, scaling = LibPETSc.DMCreateInterpolation(petsclib, coarse, fine)
         fine_u   = LibPETSc.IS(PETSc.narrow(fine), VX => 0, VY => 0)
         coarse_u = LibPETSc.IS(PETSc.narrow(coarse), VX => 0, VY => 0)
-        interp_u = LibPETSc.MatCreateSubMatrix(petsclib, interp, fine_u, coarse_u, LibPETSc.MAT_INITIAL_MATRIX)
+        # Keep the velocity rows and columns only
+        interp_u = LibPETSc.MatCreateSubMatrix(petsclib, interp, fine_u, coarse_u,
+                                               LibPETSc.MAT_INITIAL_MATRIX)
         set_interpolation!(mg, level, interp_u)
         foreach(PETSc.destroy!, (interp_u, coarse_u, fine_u, scaling, interp))
         fine === dm || PETSc.destroy!(fine)
@@ -284,7 +283,8 @@ function set_interpolation!(mg, level, interp)
     if gpu == "none"
         LibPETSc.PCMGSetInterpolation(petsclib, mg, level, interp)
     else
-        device = LibPETSc.MatConvert(petsclib, interp, gpu_options().dm_mat_type, LibPETSc.MAT_INITIAL_MATRIX)
+        mat_type = gpu_options().dm_mat_type
+        device = LibPETSc.MatConvert(petsclib, interp, mat_type, LibPETSc.MAT_INITIAL_MATRIX)
         LibPETSc.PCMGSetInterpolation(petsclib, mg, level, device)
         PETSc.destroy!(device)
     end
@@ -299,14 +299,14 @@ end
 function owned_fields(dm, x, h)
     xl = PETSc.local_vec(dm)
     PETSc.global_to_local!(xl, dm, x; mode = PETSc.INSERT_VALUES)
-    o = owned(dm)
+    (; center, vertex) = PETSc.global_indices(dm)
     fields = (VX => 0, VY => 0, PC => 0)
     sol = PETSc.with_field_views!(dm, xl; fields, write = false, memtype = :host) do (Vx, Vy, P)
         divergence(i, j) = (Vx[i + 1, j] - Vx[i, j] + Vy[i, j + 1] - Vy[i, j]) / h
-        (Vx  = [Vx[i, j] for i in o.faces_i, j in o.cells_j],
-         Vy  = [Vy[i, j] for i in o.cells_i, j in o.faces_j],
-         P   = [P[i, j] for i in o.cells_i, j in o.cells_j],
-         div = [divergence(i, j) for i in o.cells_i, j in o.cells_j])
+        (Vx  = [Vx[i, j] for i in vertex.x, j in center.y],
+         Vy  = [Vy[i, j] for i in center.x, j in vertex.y],
+         P   = [P[i, j]  for i in center.x, j in center.y],
+         div = [divergence(i, j) for i in center.x, j in center.y])
     end
     PETSc.destroy!(xl)
     return sol
@@ -315,11 +315,11 @@ end
 # L² errors h (Σ e²)^½ of the fields against `exact`. Only pressure differences
 # are determined, so the pressure error has its mean removed.
 function l2_errors(dm, sol, exact, h, comm)
-    o = owned(dm)
+    (; center, vertex) = PETSc.global_indices(dm)
     n = size(dm)[1]
-    Vx = [exact.vx((i - 1) * h, (j - 0.5) * h) for i in o.faces_i, j in o.cells_j]
-    Vy = [exact.vy((i - 0.5) * h, (j - 1) * h) for i in o.cells_i, j in o.faces_j]
-    P  = [exact.P((i - 0.5) * h, (j - 0.5) * h) for i in o.cells_i, j in o.cells_j]
+    Vx = [exact.vx((i - 1  ) * h, (j - 0.5) * h) for i in vertex.x, j in center.y]
+    Vy = [exact.vy((i - 0.5) * h, (j - 1  ) * h) for i in center.x, j in vertex.y]
+    P  = [exact.P( (i - 0.5) * h, (j - 0.5) * h) for i in center.x, j in center.y]
 
     # mean(P − P_exact) over all n² cells
     shift = MPI.Allreduce(sum(sol.P - P), +, comm) / n^2
@@ -347,7 +347,8 @@ function solve_stokes(; n        = get(db, :n, 32),
                         problem  = get(db, :problem, "sinker"),
                         contrast = get(db, :contrast, 1e4),
                         opts...)
-    problem in ("sinker", "mms") || throw(ArgumentError("-problem takes sinker or mms, got $problem"))
+    problem in ("sinker", "mms") ||
+        throw(ArgumentError("-problem takes sinker or mms, got $problem"))
     comm = MPI.COMM_WORLD
 
     setup = problem == "sinker" ? sinker(contrast) : manufactured()
@@ -372,20 +373,26 @@ end
 if abspath(PROGRAM_FILE) == @__FILE__
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
     r = solve_stokes()
+
     if rank0
         println("$(r.n)² cells: $(r.iterations) FGMRES iterations, max |v| = $(r.max_v)")
         println("max |∇·v| h/max|v| = $(r.max_div)")
     end
-    r.max_div < 1e-6 || error("the velocity is not divergence free, max |∇·v| h/max|v| = $(r.max_div)")
+
+    r.max_div < 1e-6 ||
+        error("the velocity is not divergence free, max |∇·v| h/max|v| = $(r.max_div)")
 
     if !isnothing(r.errors)
         r2 = solve_stokes(; n = 2r.n)
         orders = map((e, e2) -> log2(e / e2), r.errors, r2.errors)
+
         if rank0
             println("L² errors at $(r.n)²: $(r.errors)")
             println("observed orders to $(r2.n)²: $orders")
         end
+
         all(o -> 1.8 < o < 2.3, orders) || error("observed orders $orders, expected 2")
     end
+
     PETSc.finalize(petsclib)
 end

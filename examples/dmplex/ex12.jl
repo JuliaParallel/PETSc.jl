@@ -141,7 +141,8 @@ function set_problem!(dm, coeff, bc)
     # The box mesh marks every boundary face with value 1 of the label "marker"
     marker = PETSc.label(dm, "marker")
     if bc == "dirichlet"
-        PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "wall", marker, [1], 0, Int[], u_exact_ptr)
+        PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, "wall", marker, [1], 0, Int[],
+                            u_exact_ptr)
     else
         PETSc.add_natural_boundary!(dm, ds, "flux", marker, 1, 0, f0_bd_field_ptr)
     end
@@ -169,16 +170,19 @@ function solve_ex12(; dim    = get(db, :dim, 2),
                       bc     = get(db, :bc, "dirichlet"),
                       opts...)
     dim in (2, 3)                   || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
-    coeff in ("field", "nonlinear") || throw(ArgumentError("-coeff takes field or nonlinear, got $coeff"))
-    bc in ("dirichlet", "neumann")  || throw(ArgumentError("-bc takes dirichlet or neumann, got $bc"))
+    coeff in ("field", "nonlinear") || throw(ArgumentError("-coeff: field or nonlinear, got $coeff"))
+    bc in ("dirichlet", "neumann")  || throw(ArgumentError("-bc: dirichlet or neumann, got $bc"))
+
     # With κ = 1 + u the Neumann Jacobian is singular along 1/(1 + u), not the constants
-    (coeff, bc) == ("nonlinear", "neumann") && throw(ArgumentError("-bc neumann needs -coeff field"))
+    if (coeff, bc) == ("nonlinear", "neumann")
+        throw(ArgumentError("-bc neumann needs -coeff field"))
+    end
     comm = MPI.COMM_WORLD
 
     # Triangles in 2D; hexahedra in 3D, as PETSc_jll has no tetrahedral mesher
     simplex = dim == 2
-    dm = PETSc.DMPlex(petsclib, comm, dim, simplex, fill(N, dim); opts..., gpu_options()...)
-    fe = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, 1, simplex; degree)
+    dm      = PETSc.DMPlex(petsclib, comm, dim, simplex, fill(N, dim); opts..., gpu_options()...)
+    fe      = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, 1, simplex; degree)
     PETSc.set_name!(fe, "u")
     PETSc.set_field!(dm, 0, fe)
     PETSc.create_ds!(dm)
@@ -196,11 +200,13 @@ function solve_ex12(; dim    = get(db, :dim, 2),
     PETSc.set_dm!(snes, dm)
     PETSc.set_snes_local_fem!(dm)
     u = PETSc.global_vec(dm)
-    nullspace = PETSc.mat_nullspace_create(petsclib, comm; has_const = true)
+
+    # The Jacobian exists only after setup; it holds its own reference to the null space
     if bc == "neumann"
-        # The Jacobian exists only after setup
+        nullspace = PETSc.mat_nullspace_create(petsclib, comm; has_const = true)
         PETSc.setup!(snes)
         PETSc.set_jacobian_nullspace!(snes, nullspace)
+        PETSc.destroy!(nullspace)
     end
 
     # Zero initial guess; the assembly inserts the Dirichlet values
@@ -210,7 +216,7 @@ function solve_ex12(; dim    = get(db, :dim, 2),
     bc == "neumann" && remove_offset!(u, dm)
     L2 = PETSc.l2diff(dm, 0.0, [u_exact_ptr], nothing, u)
 
-    foreach(PETSc.destroy!, (nullspace, u, snes, dm))
+    foreach(PETSc.destroy!, (u, snes, dm))
     return (; L2, niter)
 end
 
@@ -218,15 +224,18 @@ if abspath(PROGRAM_FILE) == @__FILE__
     N, degree = get(db, :N, 8), get(db, :petscspace_degree, 1)
     coarse, fine = solve_ex12(), solve_ex12(; N = 2N)
     order = log2(coarse.L2 / fine.L2)
+
     if MPI.Comm_rank(MPI.COMM_WORLD) == 0
         @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", N, coarse.L2, coarse.niter)
         @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", 2N, fine.L2, fine.niter)
         degree == 1 && @printf("observed order %.2f, expected 2\n", order)
     end
+
     if degree == 1
         1.8 < order < 2.3 || error("L2 error converges with order $order, expected 2")
     else
         fine.L2 < 1e-8 || error("degree $degree must reproduce u = |x|², L2 error $(fine.L2)")
     end
+
     PETSc.finalize(petsclib)
 end

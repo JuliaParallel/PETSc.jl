@@ -63,7 +63,7 @@ function out_τII(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_
 end
 
 function copy_velocity(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, v)
-    v .= u[1:dim]
+    v .= view(u, 1:dim)
     return
 end
 
@@ -83,7 +83,8 @@ const SINKING_DEFAULTS = (rho_inclusion = 2.0, mu_inclusion = 100.0, G_bg = 10.0
 # The velocity at the vertices: its Q1 interpolant, whose local layout is the local
 # coordinate layout, dim values per vertex in point order
 function vertex_velocity!(v_q1, v_q1_local, dm_q1, u)
-    PETSc.project_field!(v_q1, dm_q1, 0.0, u, [copy_velocity_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
+    PETSc.project_field!(v_q1, dm_q1, 0.0, u, [copy_velocity_ptr];
+                         mode = LibPETSc.INSERT_ALL_VALUES)
     PETSc.global_to_local!(v_q1_local, dm_q1, v_q1)
     return v_q1_local
 end
@@ -120,7 +121,8 @@ function write_pvd(file, entries)
         println(io, """<VTKFile type="Collection" version="0.1">""")
         println(io, "  <Collection>")
         for (t, vtu) in entries
-            println(io, """    <DataSet timestep="$(round(t; sigdigits = 10))" file="$(relpath(vtu, dir))"/>""")
+            timestep = round(t; sigdigits = 10)
+            println(io, """    <DataSet timestep="$timestep" file="$(relpath(vtu, dir))"/>""")
         end
         println(io, "  </Collection>")
         println(io, "</VTKFile>")
@@ -128,8 +130,9 @@ function write_pvd(file, entries)
 end
 
 # Write velocity, pressure and τ at the vertices, τ_II and the phase per cell, to `file`
-function write_output(dm_out, u, file, dim)
+function write_output(dm_out, u, file)
     out = PETSc.global_vec(dm_out)
+    # No name, so the VTK arrays are named after the fields alone, as vtk_merge_tensor expects
     PETSc.set_name!(out, "")
     fields = [copy_velocity_ptr, out_pressure_ptr, out_stress_ptr, out_τII_ptr, keep_phase_ptr]
     PETSc.project_field!(out, dm_out, 0.0, u, fields; mode = LibPETSc.INSERT_ALL_VALUES)
@@ -143,7 +146,8 @@ end
 #   Solve
 # ============================================================================
 # Take nsteps steps of dt, moving the mesh after each. Returns the Newton
-# iterations and the vertical velocity at the inclusion center of each step.
+# iterations and the vertical velocity at the inclusion center of each step, and
+# the materials and gravity used.
 function solve_sinking(; dim              = get(db, :dim, 2),
                          mesh_h           = get(db, :mesh_h, 0.25),
                          mesh_h_inclusion = get(db, :mesh_h_inclusion, mesh_h / 2),
@@ -162,15 +166,17 @@ function solve_sinking(; dim              = get(db, :dim, 2),
     matrix, inclusion = material_constants(db; defaults = SINKING_DEFAULTS)
     comm = MPI.COMM_WORLD
     c = constants(matrix, inclusion, gravity, dt)
-    p = inclusion_problem(comm; dim, h = mesh_h, h_inclusion = mesh_h_inclusion, R, refine = 0,
-                          constants = c, f0_u = f0_gravity_u_ptr, u_b = zero_fn_ptr,
+    p = inclusion_problem(comm; dim, h = mesh_h, h_inclusion = mesh_h_inclusion, R,
+                          refine = 0, constants = c, f0_u = f0_gravity_u_ptr, u_b = zero_fn_ptr,
                           vel_degree, pres_degree, opts...)
 
     # Vertex velocity for moving the mesh, and the output fields
     q1(ncomp) = PETSc.fe_create_lagrange(petsclib, MPI.COMM_SELF, dim, ncomp, false, 1)
     dm_q1 = clone_with_fields(p.dm, p.fe_u, (q1(dim),))
-    v_q1, v_q1_local = PETSc.global_vec(dm_q1), PETSc.local_vec(dm_q1)
-    fes_out = (q1(dim), q1(1), q1(9), discontinuous_fe(dim, 1, 0, "tau_ii_"), discontinuous_fe(dim, 1, 0, "phase_"))
+    v_q1       = PETSc.global_vec(dm_q1)
+    v_q1_local = PETSc.local_vec(dm_q1)
+    fes_out = (q1(dim), q1(1), q1(9),
+               discontinuous_fe(dim, 1, 0, "tau_ii_"), discontinuous_fe(dim, 1, 0, "phase_"))
     for (fe, name) in zip(fes_out, ("velocity", "pressure", "tau", "tau_II", "phase"))
         PETSc.set_name!(fe, name)
     end
@@ -179,7 +185,7 @@ function solve_sinking(; dim              = get(db, :dim, 2),
     PETSc.destroy!(p.fe_u)
 
     iterations = Int[]
-    w_center = Float64[]
+    w_center   = Float64[]
     # (t, file) of the .vtu files written so far
     pvd = Tuple{Float64,String}[]
     rank0 = MPI.Comm_rank(comm) == 0
@@ -190,33 +196,38 @@ function solve_sinking(; dim              = get(db, :dim, 2),
         update_stress!(p)
 
         if stem !== nothing
-            file = nsteps == 1 ? string(vtk_output) : string(stem, "_", lpad(step, 4, '0'), ".vtu")
-            write_output(dm_out, p.u, file, dim)
+            file = nsteps == 1 ? string(vtk_output) :
+                                 string(stem, "_", lpad(step, 4, '0'), ".vtu")
+            write_output(dm_out, p.u, file)
             if rank0
                 push!(pvd, (step * dt, abspath(file)))
                 write_pvd(stem * ".pvd", pvd)
             end
         end
+
         vertex_velocity!(v_q1, v_q1_local, dm_q1, p.u)
         push!(w_center, center_velocity(p.dm, v_q1_local, dim))
         move_mesh!((p.dm, p.dm_aux, dm_q1, dm_out), v_q1_local, dt)
         τII = stress_range(p.aux, dim, comm)
+
         if rank0
             @printf("step %d: %d Newton iterations, center velocity %.6g, τ_II in [%.6g, %.6g]\n",
                     step, iterations[end], w_center[end], τII...)
         end
     end
 
-    foreach(PETSc.destroy!, (p.u, p.snes, p.aux, p.aux_next, v_q1, v_q1_local, dm_out, dm_q1, p.dm_aux, p.dm))
-    return (; iterations, w_center)
+    foreach(PETSc.destroy!, (p.u, p.snes, p.aux, p.aux_next, v_q1, v_q1_local,
+                             dm_out, dm_q1, p.dm_aux, p.dm))
+    return (; iterations, w_center, matrix, inclusion, gravity)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     r = solve_sinking()
-    matrix, inclusion = material_constants(db; defaults = SINKING_DEFAULTS)
+
     # Denser than the matrix with g > 0: the net force on the inclusion points down
-    if inclusion.ρ > matrix.ρ && get(db, :gravity, 1.0) > 0
+    if r.inclusion.ρ > r.matrix.ρ && r.gravity > 0
         all(<(0), r.w_center) || error("center velocity $(r.w_center), expected downward")
     end
+
     PETSc.finalize(petsclib)
 end

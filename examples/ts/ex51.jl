@@ -3,7 +3,7 @@
   Port of PETSc ts/tutorials/ex51.c.
 
     u₁′ = cos t,   u₂′ = sin u₂,   u(0) = (0, 1)
-    u₁ = sin t,    u₂ = 2 atan(eᵗ tan ½)
+    u₁  = sin t,   u₂  = 2 atan(eᵗ tan ½)
 
   -form rhs (default) gives PETSc u′ = f(t, u) and uses the Rosenbrock scheme
   ra34pw2, order 3. -form implicit gives F(t, u, u′) = u′ − f(t, u) = 0 with its
@@ -58,46 +58,51 @@ function set_implicit_form!(ts, J)
         end
     end
     PETSc.set_ijacobian!(ts, J) do A, _, _, _, u, _, a
-        A[1:2, 1:2] = PETSc.with_local_array!(u -> ijacobian(u, a), u; write = false)
+        Ju = PETSc.with_local_array!(u -> ijacobian(u, a), u; write = false)
+        A[1:2, 1:2] = Ju
         PETSc.assemble!(A)
     end
 end
 
 # Integrate to t = 1 with constant steps dt; `opts` are PETSc TS options.
-# Returns the error norm at t = 1 and the TS type.
+# Returns the error norm at t = 1, the TS type and dt.
 function solve_ex51(; form = get(db, :form, "rhs"), dt = get(db, :dt, 0.25), opts...)
     form in ("rhs", "implicit") || throw(ArgumentError("-form takes rhs or implicit, got $form"))
+
     # TSIRK's stage matrix (KAIJ) has no ILU, the default preconditioner
-    pc = form == "implicit" ? (; pc_type = "none") : (;)
+    pc  = form == "implicit" ? (; pc_type = "none") : (;)
+
     # MATCHSTEP cuts the last step to land on t = 1
-    ts = PETSc.TS(petsclib, MPI.COMM_SELF;
-                  exact_final_time = LibPETSc.TS_EXACTFINALTIME_MATCHSTEP, pc..., opts...)
-    u = PETSc.PetscVec(petsclib, [0.0, 1.0])
-    J = PETSc.PetscMat(petsclib, 2, 2, petsclib.PetscInt(2))
-    if form == "rhs"
-        set_rhs_form!(ts)
-    else
-        set_implicit_form!(ts, J)
-    end
+    ts  = PETSc.TS(petsclib, MPI.COMM_SELF;
+                   exact_final_time = LibPETSc.TS_EXACTFINALTIME_MATCHSTEP, pc..., opts...)
+    u   = PETSc.PetscVec(petsclib, [0.0, 1.0])
+    J   = PETSc.PetscMat(petsclib, 2, 2, petsclib.PetscInt(2))
+
+    form == "rhs" ? set_rhs_form!(ts) : set_implicit_form!(ts, J)
 
     PETSc.set_adapt_type!(ts, :none)
     PETSc.set_max_time!(ts, 1.0)
     PETSc.set_timestep!(ts, dt)
     PETSc.solve!(u, ts)
 
-    error = norm(u[:] - exact(1.0))
+    err  = norm(u[:] - exact(1.0))
     type = PETSc.type_name(ts)
+
     foreach(PETSc.destroy!, (J, u, ts))
-    return (; error, type)
+    return (; error = err, type, dt)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    p, dt = get(db, :order, 3.0), get(db, :dt, 0.25)
-    e₁, e₂ = solve_ex51(), solve_ex51(; dt = dt / 2)
+    p   = get(db, :order, 3.0)
+    e₁  = solve_ex51()
+    e₂  = solve_ex51(; dt = e₁.dt / 2)
     observed = log2(e₁.error / e₂.error)
+
     @printf("TS %s: error %.3e at dt = %g, %.3e at dt/2, order %.2f (expected %g)\n",
-        e₁.type, e₁.error, dt, e₂.error, observed, p)
+            e₁.type, e₁.error, e₁.dt, e₂.error, observed, p)
+
     # At coarse dt the higher-order terms can push the observed order above p
     observed > p - 0.2 || error("observed order $observed, expected at least $p")
+
     PETSc.finalize(petsclib)
 end

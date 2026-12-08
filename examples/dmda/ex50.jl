@@ -27,6 +27,13 @@ using PETSc: LibPETSc
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
+# Defines gpu, backend and gpu_options() from -gpu
+include(joinpath(@__DIR__, "..", "gpu.jl"))
+
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
+
 # ============================================================================
 #   Physics
 # ============================================================================
@@ -40,7 +47,7 @@ p_exact(x, y) = -cos(π * x) * cos(π * y) / (2π^2)
 cell_center(I, M) = (Tuple(I) .- 0.5) ./ M
 
 # 0-based local index of every point of this rank's ghosted box, by grid index
-function local_indices(dm)
+function local_numbering(dm)
     ghost = PETSc.ghost_corners(dm)
     return OffsetArray(LinearIndices(Tuple(ghost.size)) .- 1, Tuple(ghost.lower) .- 1)
 end
@@ -54,7 +61,7 @@ function laplacian_coo(dm)
     M = PETSc.info(dm).global_size
     hx, hy = 1 ./ M
     w = (hy / hx, hx / hy)
-    index = local_indices(dm)
+    index = local_numbering(dm)
     unit = (CartesianIndex(1, 0), CartesianIndex(0, 1))
     rows, cols, vals = Int[], Int[], Float64[]
     for I in own.lower:own.upper, d in 1:2, s in (-1, 1)
@@ -71,6 +78,7 @@ end
 function fill_cells!(v, dm, g)
     own = PETSc.corners(dm)
     M = PETSc.info(dm).global_size
+    # The owned block is stored x fastest, the order CartesianIndices iterate in
     PETSc.with_local_array!(v; read = false, memtype = :host) do v_array
         for (k, I) in enumerate(own.lower:own.upper)
             v_array[k] = g(cell_center(I, M)...)
@@ -85,9 +93,9 @@ function errors(p, dm)
     own = PETSc.corners(dm)
     M = PETSc.info(dm).global_size
     comm = PETSc.comm(dm)
-    p_e = [p_exact(cell_center(I, M)...) for I in own.lower:own.upper]
+    p_ref = [p_exact(cell_center(I, M)...) for I in own.lower:own.upper]
     e = PETSc.with_local_array!(p; write = false, memtype = :host) do p_array
-        vec(p_array) .- vec(p_e)
+        vec(p_array) .- vec(p_ref)
     end
 
     # e − ē, with ē the mean over all cells
@@ -95,14 +103,9 @@ function errors(p, dm)
 
     L2 = sqrt(MPI.Allreduce(sum(abs2, e), +, comm) / prod(M))
     max_error = MPI.Allreduce(maximum(abs, e), max, comm)
+
     return L2, max_error
 end
-
-# Defines gpu, backend and gpu_options() from -gpu
-include(joinpath(@__DIR__, "..", "gpu.jl"))
-
-const petsclib = PETSc.getlib(; PetscScalar = Float64)
-PETSc.initialize(petsclib; options = cli)
 
 # ============================================================================
 #   Solve
@@ -112,10 +115,9 @@ function solve_ex50(N; opts...)
     comm = MPI.COMM_WORLD
     # CG and GAMG unless opts or the command line choose another solver
     opts = (; ksp_type = "cg", pc_type = "gamg", ksp_rtol = 1e-12, opts..., gpu_options()...)
-    da = PETSc.DMDA(
-        petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (N, N), 1;
-        stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...,
-    )
+    da = PETSc.DMDA(petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (N, N), 1;
+                    stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...)
+
     # Piecewise-constant transfer between the cell grids of multigrid; the default Q1
     # transfer assumes vertex grids
     LibPETSc.DMDASetInterpolationType(petsclib, da, LibPETSc.DMDA_Q0)
@@ -126,6 +128,8 @@ function solve_ex50(N; opts...)
         rows, cols, vals = laplacian_coo(PETSc.dm(ksp))
         PETSc.set_preallocation_coo_local!(jac, rows, cols)
         PETSc.set_values_coo!(jac, vals)
+
+        # The constants: ∂p/∂n = 0 fixes p only up to one
         nullspace = PETSc.mat_nullspace_create(petsclib, comm; has_const = true)
         PETSc.set_nullspace!(jac, nullspace)
         # jac keeps its own reference
@@ -151,11 +155,15 @@ function solve_ex50(N; opts...)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    N = get(PETSc.global_options(petsclib), :N, 32)
-    coarse, fine = solve_ex50(N), solve_ex50(2N)
-    # -da_grid_x can change the grids
-    order = log(coarse.L2 / fine.L2) / log(fine.final_grid[1] / coarse.final_grid[1])
+    N = get(db, :N, 32)
+    coarse = solve_ex50(N)
+    coarse.final_grid == (N, N) || error("-da_grid_x/-da_grid_y fix both grids; use -N")
+    fine   = solve_ex50(2N)
+    order  = log2(coarse.L2 / fine.L2)
+
     MPI.Comm_rank(MPI.COMM_WORLD) == 0 && @printf("Observed order %.3f, expected 2\n", order)
+
     1.8 < order < 2.2 || error("observed order $order, expected 2")
+
     PETSc.finalize(petsclib)
 end

@@ -20,7 +20,7 @@
   rates ex69.c's q2q1_conv and q1p0_conv tests list.
 
   Usage (from the examples/ directory):
-    julia --project dmplex/ex69.jl -m 1 -n 2 -B 3
+    julia --project dmplex/ex69.jl -m 1 -n 2 -B 3 -cells 8
     julia --project dmplex/ex69.jl -vel_petscspace_degree 1 -pres_petscspace_degree 0
     mpiexec -n 4 julia --project dmplex/ex69.jl -cells 8
 =#
@@ -119,7 +119,7 @@ function create_split_boundary_labels!(dm)
         LibPETSc.DMCreateLabel(petsclib, dm, name)
         is = LibPETSc.DMGetStratumIS(petsclib, dm, "marker", PetscInt(id))
         is.ptr == C_NULL && continue
-        LibPETSc.DMLabelInsertIS(petsclib, LibPETSc.DMGetLabel(petsclib, dm, name), is, PetscInt(1))
+        LibPETSc.DMLabelInsertIS(petsclib, PETSc.label(dm, name), is, PetscInt(1))
         LibPETSc.ISDestroy(petsclib, is)
     end
     return dm
@@ -127,8 +127,10 @@ end
 
 # Velocity and pressure fields, residuals, Jacobians and free slip on `dm`
 function set_stokes!(dm, simplex, m, n, B; vel_degree, pres_degree)
-    fe_u = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, 2, 2, simplex; degree = vel_degree, prefix = "vel_")
-    fe_p = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, 2, 1, simplex; degree = pres_degree, prefix = "pres_")
+    fe_u = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, 2, 2, simplex;
+                                   degree = vel_degree, prefix = "vel_")
+    fe_p = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, 2, 1, simplex;
+                                   degree = pres_degree, prefix = "pres_")
     set_stokes_fields!(dm, fe_u, fe_p)
     foreach(PETSc.destroy!, (fe_u, fe_p))
 
@@ -141,7 +143,8 @@ function set_stokes!(dm, simplex, m, n, B; vel_degree, pres_degree)
     # Free slip: the normal velocity component (0-based) is set to the exact one,
     # which is zero on the walls; the shear traction is the natural condition
     for (wall, component) in zip(WALLS, (1, 0, 1, 0))
-        PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, wall, PETSc.label(dm, wall), [1], 0, [component], exact_u_ptr)
+        PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, wall, PETSc.label(dm, wall), [1], 0,
+                            [component], exact_u_ptr)
     end
     PETSc.set_constant_nullspace!(dm, 1)
     return dm
@@ -159,12 +162,14 @@ function solve_ex69(; N           = get(db, :cells, 4),
                       vel_degree  = get(db, :vel_petscspace_degree, 2),
                       pres_degree = get(db, :pres_petscspace_degree, 1),
                       opts...)
-    0 < N || throw(ArgumentError("-cells must be positive, got $N"))
+    0 < N  || throw(ArgumentError("-cells must be positive, got $N"))
+    B != 0 || throw(ArgumentError("-B must be nonzero: the SolKx solution is singular at B = 0"))
+
     SOLKX[] = (; m, n, B)
-    comm = MPI.COMM_WORLD
+    comm    = MPI.COMM_WORLD
 
     dm = PETSc.DMPlex(petsclib, comm; dm_plex_dim = 2, dm_plex_simplex = Int(simplex),
-        dm_plex_box_faces = "$N,$N", dm_plex_separate_marker = true, opts...)
+                      dm_plex_box_faces = "$N,$N", dm_plex_separate_marker = true, opts...)
     create_split_boundary_labels!(dm)
     set_stokes!(dm, simplex, m, n, B; vel_degree, pres_degree)
 
@@ -181,29 +186,38 @@ function solve_ex69(; N           = get(db, :cells, 4),
     PETSc.set_dm!(snes, dm)
     PETSc.set_snes_local_fem!(dm)
     u = PETSc.global_vec(dm)
+
     PETSc.solve!(u, snes)
     niter = PETSc.iteration_number(snes)
-    L2_u = field_l2diff!(u, dm, 0, exact_u_ptr)
-    L2_p = field_l2diff!(u, dm, 1, exact_p_ptr; offset = pressure_offset_ptr)
+    L2_u  = field_l2diff!(u, dm, 0, exact_u_ptr)
+    L2_p  = field_l2diff!(u, dm, 1, exact_p_ptr; offset = pressure_offset_ptr)
 
     foreach(PETSc.destroy!, (u, snes, dm))
     return (; L2_u, L2_p, niter)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    N = get(db, :cells, 4)
+    N          = get(db, :cells, 4)
     expected_u = get(db, :vel_petscspace_degree, 2) + 1
     expected_p = get(db, :pres_petscspace_degree, 1) + 1
-    rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
-    coarse, fine = solve_ex69(), solve_ex69(; N = 2N)
-    for (k, r) in ((N, coarse), (2N, fine))
-        rank0 && @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n", k, r.niter, r.L2_u, r.L2_p)
-    end
+    rank0      = MPI.Comm_rank(MPI.COMM_WORLD) == 0
+
+    coarse, fine     = solve_ex69(), solve_ex69(; N = 2N)
     order_u, order_p = log2(coarse.L2_u / fine.L2_u), log2(coarse.L2_p / fine.L2_p)
+
     if rank0
-        @printf("observed order u %.2f (expected %d), p %.2f (expected %d)\n", order_u, expected_u, order_p, expected_p)
+        for (k, r) in ((N, coarse), (2N, fine))
+            @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n",
+                    k, r.niter, r.L2_u, r.L2_p)
+        end
+        @printf("observed order u %.2f (expected %d), p %.2f (expected %d)\n",
+                order_u, expected_u, order_p, expected_p)
     end
-    order_u > expected_u - 0.3 || error("velocity L2 error converges with order $order_u, expected $expected_u")
-    order_p > expected_p - 0.3 || error("pressure L2 error converges with order $order_p, expected $expected_p")
+
+    order_u > expected_u - 0.3 ||
+        error("velocity L2 error converges with order $order_u, expected $expected_u")
+    order_p > expected_p - 0.3 ||
+        error("pressure L2 error converges with order $order_p, expected $expected_p")
+
     PETSc.finalize(petsclib)
 end

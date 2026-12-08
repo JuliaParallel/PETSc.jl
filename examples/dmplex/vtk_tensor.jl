@@ -23,10 +23,12 @@ function vtk_merge_one_tensor(fname::AbstractString, name::AbstractString)
 
     # PETSc's VTK viewer writes the arrays as raw binary after <AppendedData ...>_
     appended = findfirst(b"<AppendedData", raw)
-    appended === nothing && throw(ArgumentError("$fname has no <AppendedData>: write it with PETSc's .vtu viewer"))
+    appended === nothing &&
+        throw(ArgumentError("$fname has no <AppendedData>: write it with PETSc's .vtu viewer"))
     gt  = findnext(isequal(UInt8('>')), raw, last(appended) + 1)
     sep = gt === nothing ? nothing : findnext(isequal(UInt8('_')), raw, gt + 1)
-    sep === nothing && throw(ArgumentError("$fname: <AppendedData> has no '_' before its binary data"))
+    sep === nothing &&
+        throw(ArgumentError("$fname: <AppendedData> has no '_' before its binary data"))
 
     xml = String(raw[1:sep-1])
     bin = raw[sep+1:end]
@@ -38,7 +40,8 @@ function vtk_merge_one_tensor(fname::AbstractString, name::AbstractString)
 
     pat = Regex("""<DataArray\\b[^>]*\\bName=\"$(name)\\.(\\d+)\"[^>]*/?>""")
     ms  = collect(eachmatch(pat, xml))
-    length(ms) == 9 || throw(ArgumentError("$fname has $(length(ms)) arrays named $name.k, expected 9"))
+    length(ms) == 9 ||
+        throw(ArgumentError("$fname has $(length(ms)) arrays named $name.k, expected 9"))
 
     entries = [(comp    = parse(Int, m[1]),
                 xml_beg = m.offset,
@@ -64,6 +67,15 @@ function vtk_merge_one_tensor(fname::AbstractString, name::AbstractString)
 
     scalars = [read_scalar(off) for off in offsets]
     npoints = length(scalars[1])
+
+    # One XML span and one binary span are replaced, so the 9 arrays must be
+    # written one after the other, in component order, with nothing in between
+    block = hdr_size + npoints * val_size
+    xml_rest = replace(xml[xml_first:xml_last], pat => "")
+    [e.comp for e in entries] == 0:8 && all(isspace, xml_rest) ||
+        throw(ArgumentError("$fname: $name.0 … $name.8 are not listed one after the other"))
+    offsets == offsets[1] .+ block .* (0:8) ||
+        throw(ArgumentError("$fname: $name.0 … $name.8 are not stored one after the other"))
 
     merged = Vector{RT}(undef, npoints * 9)
     for i in 0:npoints-1, k in 0:8

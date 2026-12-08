@@ -47,10 +47,21 @@ using PETSc: LibPETSc
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
+# Defines gpu, backend and gpu_options() from -gpu
+include(joinpath(@__DIR__, "..", "gpu.jl"))
+
+# A copy of the array `a` in the memory of `backend`
+to_device(a) = copyto!(KA.allocate(backend, eltype(a), size(a)), a)
+
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
+
 # ============================================================================
 #   Physics
 # ============================================================================
-const U, V, Ω, T = 1, 2, 3, 4   # the four unknowns at every grid point
+# The four unknowns at every grid point
+const U, V, Ω, T = 1, 2, 3, 4
 
 # The residual (F_u, F_v, F_ω, F_T) at global grid point (i, j), with every
 # equation multiplied by hx hy, as in ex19.c. The point is at (a, b) in the
@@ -186,15 +197,8 @@ function fd_jacobian_setup(da, x)
     J = PETSc.PetscMat(da)
     PETSc.set_preallocation_coo_local!(J, coloring.row_coo_local_0b, coloring.col_coo_local_0b)
 
-    # The Jacobian values, on the device for a device matrix. MatSetValuesCOO
-    # takes an Array and reads device memory for a device matrix, so on the GPU
-    # it gets an Array over the device memory, which Julia code must never index.
+    # The Jacobian values, on the device for a device matrix
     vals = to_device(zeros(coloring.nnz_coo))
-    if gpu == "none"
-        coo_vals = vals
-    else
-        coo_vals = unsafe_wrap(Array, Ptr{Float64}(UInt(pointer(vals))), length(vals))
-    end
 
     # For each color: the columns to perturb, the COO entries they fill and the
     # residual rows those entries come from
@@ -206,7 +210,7 @@ function fd_jacobian_setup(da, x)
     h = sqrt(eps())
 
     # x1 = x + h eₖ, f0 = F(x) and f1 = F(x + h eₖ)
-    return (; J, vals, coo_vals, cols, slots, rows, h,
+    return (; J, vals, cols, slots, rows, h,
               x1 = similar(x), f0 = similar(x), f1 = similar(x))
 end
 
@@ -236,16 +240,6 @@ function fd_jacobian!(fd, dm, x, params)
     return nothing
 end
 
-# Defines gpu, backend and gpu_options() from -gpu
-include(joinpath(@__DIR__, "..", "gpu.jl"))
-
-# A copy of the array `a` in the memory of `backend`
-to_device(a) = copyto!(KA.allocate(backend, eltype(a), size(a)), a)
-
-const petsclib = PETSc.getlib(; PetscScalar = Float64)
-PETSc.initialize(petsclib; options = cli)
-const db = PETSc.global_options(petsclib)
-
 # ============================================================================
 #   Solve
 # ============================================================================
@@ -255,10 +249,9 @@ function solve_ex19(N; prandtl = get(db, :prandtl, 1.0),
                         grashof = get(db, :grashof, 1.0),
                         opts...)
     comm = MPI.COMM_WORLD
-    da = PETSc.DMDA(
-        petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (N, N), 4;
-        stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts..., gpu_options()...,
-    )
+    da = PETSc.DMDA(petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (N, N), 4;
+                    stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR,
+                    opts..., gpu_options()...)
     snes = PETSc.SNES(petsclib, comm; opts...)
     PETSc.set_dm!(snes, da)
 
@@ -280,7 +273,7 @@ function solve_ex19(N; prandtl = get(db, :prandtl, 1.0),
         dm = PETSc.dm(snes)
         if dm.ptr == da.ptr
             fd_jacobian!(fd, dm, x, params)
-            PETSc.set_values_coo!(J, fd.coo_vals)
+            PETSc.set_values_coo!(J, fd.vals)
         else
             LibPETSc.SNESComputeJacobianDefaultColor(petsclib, snes, x, J, J, C_NULL)
         end
@@ -288,10 +281,13 @@ function solve_ex19(N; prandtl = get(db, :prandtl, 1.0),
 
     fnorm0 = norm(residual!(F, da, x, params))
     PETSc.solve!(x, snes)
-    niter, fnorm = PETSc.iteration_number(snes), PETSc.function_norm(snes)
+    niter  = PETSc.iteration_number(snes)
+    fnorm  = PETSc.function_norm(snes)
+
     if MPI.Comm_rank(comm) == 0
         @printf("lid velocity = %g, prandtl # = %g, grashof # = %g\n", params...)
-        @printf("Grid %d × %d: ‖F‖ = %g → %g in %d Newton iterations\n", grid..., fnorm0, fnorm, niter)
+        @printf("Grid %d × %d: ‖F‖ = %g → %g in %d Newton iterations\n",
+                grid..., fnorm0, fnorm, niter)
     end
 
     foreach(PETSc.destroy!, (snes, fd.J, fd.x1, fd.f0, fd.f1, x, F, da))
@@ -301,13 +297,17 @@ end
 if abspath(PROGRAM_FILE) == @__FILE__
     # 25 × 25 by default, the grid of ex19.c's tests (4 × 4 refined three times)
     r = solve_ex19(get(db, :N, 25))
+
     # Check against ex19.c's reference output only for its parameters
     if r.grid == (25, 25) && r.params == (; lid = 1 / 625, prandtl = 1.0, grashof = 1.0)
-        isapprox(r.fnorm0, 0.0406612; rtol = 1e-5) || error("initial residual norm $(r.fnorm0), ex19.c has 0.0406612")
+        isapprox(r.fnorm0, 0.0406612; rtol = 1e-5) ||
+            error("initial residual norm $(r.fnorm0), ex19.c has 0.0406612")
         r.niter == 2 || error("Newton took $(r.niter) iterations, ex19.c takes 2")
+
         # On 4 ranks some ranks own no column of some colors, and the Jacobian must still be right
         r4 = solve_ex19(4)
         r4.niter == 2 || error("Newton took $(r4.niter) iterations on the 4 × 4 grid, not 2")
     end
+
     PETSc.finalize(petsclib)
 end

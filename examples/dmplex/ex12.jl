@@ -1,23 +1,23 @@
 # INCLUDE IN MPI TEST
 #=
-  ex12.jl: −∇·(κ∇u) = f on the unit square or cube with PetscFE
-  Port of PETSc snes/tutorials/ex12.c (its field and nonlinear coefficients)
+  ex12.jl: −∇·(κ∇u) = f on the unit square or cube with PetscFE.
+  Port of PETSc snes/tutorials/ex12.c, its field and nonlinear coefficients.
 
-  κ = 1 + y (-coeff field) or κ = 1 + u (-coeff nonlinear), and f = −∇·(κ∇u_e)
-  for the exact solution u_e = |x|²:
+  The exact solution is u_e = |x|², with κ = 1 + y (-coeff field) or κ = 1 + u
+  (-coeff nonlinear) and f = −∇·(κ∇u_e):
     field:      f = −(2d + 2) y − 2d
     nonlinear:  f = −(2d + 4)|x|² − 2d
-  The boundary condition is u = u_e (-bc dirichlet) or the flux κ∇u_e·n on
-  every face (-bc neumann, field coefficient only; u is then known up to a
-  constant, which is removed before comparing).
-  Lagrange elements (P on triangles in 2D, Q on hexahedra in 3D) of degree
-  -petscspace_degree (default 1), Newton with the assembled Jacobian.
-  The assembly runs on the CPU (the pointwise functions are Julia callbacks);
-  with -gpu only the Vecs, the Mat and the linear solve live on the device.
+  On the boundary either u = u_e (-bc dirichlet) or the flux κ∇u_e·n
+  (-bc neumann, field only). With Neumann conditions u is only known up to a
+  constant, which we remove before comparing.
 
-  Check: u_e is quadratic, so degree ≥ 2 reproduces it to solver tolerance and
-  degree 1 converges as O(h²) in L². The default run solves on N and 2N cells
-  per side and checks that order.
+  Lagrange elements of degree -petscspace_degree (P on triangles in 2D, Q on
+  hexahedra in 3D), Newton with the assembled Jacobian. The pointwise functions
+  are Julia callbacks, so assembly runs on the CPU; with -gpu only the Vecs, the
+  Mat and the linear solve live on the device.
+
+  u_e is quadratic: degree 1 must converge as h² in L² (N and 2N cells per
+  side), and degree ≥ 2 must reproduce it to solver tolerance.
 
   Usage (from the examples/ directory):
     julia --project dmplex/ex12.jl -dim 2 -N 16 -coeff nonlinear
@@ -33,18 +33,17 @@ using PETSc: LibPETSc
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
-# -gpu cuda or -gpu hip: defines gpu, backend and gpu_options
+# Defines gpu, backend and gpu_options() from -gpu
 include(joinpath(@__DIR__, "..", "gpu.jl"))
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
 # ============================================================================
 #   Physics
 # ============================================================================
-# PETSc's residual is ∫ v f0 + ∇v·f1 dx, so f0 = −f and f1 = κ∇u.
-# Each pointwise function gets the field values u, gradients u_x (component-major)
-# and the point x; uOff[1] is the offset of the only field.
+# PETSc's residual is ∫ v f0 + ∇v·f1 dx, so f0 = −f and f1 = κ∇u
 u_exact(t, x, u, ctx) = (u[1] = sum(abs2, x); nothing)
 
 # f0 = −f = ∇·(κ∇u_e) with κ = 1 + y
@@ -149,8 +148,9 @@ function set_problem!(dm, coeff, bc)
     return dm
 end
 
-# Shift u by the constant c = ∫(u − u_e) dx / |Ω| (|Ω| = 1), which a pure-Neumann
-# problem leaves undetermined. A nodal shift shifts a Lagrange function.
+# Subtract c = ∫(u − u_e) dx (|Ω| = 1), the constant a pure-Neumann problem
+# leaves free. Lagrange basis functions sum to 1, so shifting the nodal values
+# shifts u by the same amount.
 function remove_offset!(u, dm)
     LibPETSc.PetscDSSetObjective(petsclib, PETSc.ds(dm).ptr, 0, offset_density_ptr)
     c = LibPETSc.DMPlexComputeIntegralFEM(petsclib, dm, u, C_NULL)
@@ -161,25 +161,23 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-"""
-    solve_ex12(; dim = 2, N = 8, degree = 1, coeff = "field", bc = "dirichlet", opts...)
-
-Solve the problem on a box mesh with `N` cells per side and Lagrange elements of degree `degree`.
-`opts` are PETSc options for the mesh and the solver.
-Returns `(; L2, niter, h)`, with `L2` the L² error against u_e = |x|².
-"""
-function solve_ex12(; dim = 2, N = 8, degree = 1, coeff = "field", bc = "dirichlet", opts...)
-    dim in (2, 3) || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
+# L² error against u_e on a box mesh of N cells per side
+function solve_ex12(; dim    = get(db, :dim, 2),
+                      N      = get(db, :N, 8),
+                      degree = get(db, :petscspace_degree, 1),
+                      coeff  = get(db, :coeff, "field"),
+                      bc     = get(db, :bc, "dirichlet"),
+                      opts...)
+    dim in (2, 3)                   || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
     coeff in ("field", "nonlinear") || throw(ArgumentError("-coeff takes field or nonlinear, got $coeff"))
-    bc in ("dirichlet", "neumann") || throw(ArgumentError("-bc takes dirichlet or neumann, got $bc"))
-    # with κ = 1 + u the Neumann Jacobian is singular along 1/(1 + u), not the constants
+    bc in ("dirichlet", "neumann")  || throw(ArgumentError("-bc takes dirichlet or neumann, got $bc"))
+    # With κ = 1 + u the Neumann Jacobian is singular along 1/(1 + u), not the constants
     (coeff, bc) == ("nonlinear", "neumann") && throw(ArgumentError("-bc neumann needs -coeff field"))
     comm = MPI.COMM_WORLD
-    opts = (; opts..., gpu_options...)
 
     # Triangles in 2D; hexahedra in 3D, as PETSc_jll has no tetrahedral mesher
     simplex = dim == 2
-    dm = PETSc.DMPlex(petsclib, comm, dim, simplex, fill(N, dim); opts...)
+    dm = PETSc.DMPlex(petsclib, comm, dim, simplex, fill(N, dim); opts..., gpu_options()...)
     fe = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, 1, simplex; degree)
     PETSc.set_name!(fe, "u")
     PETSc.set_field!(dm, 0, fe)
@@ -213,31 +211,22 @@ function solve_ex12(; dim = 2, N = 8, degree = 1, coeff = "field", bc = "dirichl
     L2 = PETSc.l2diff(dm, 0.0, [u_exact_ptr], nothing, u)
 
     foreach(PETSc.destroy!, (nullspace, u, snes, dm))
-    return (; L2, niter, h = 1 / N)
+    return (; L2, niter)
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(cli)
-    db = PETSc.global_options(petsclib)
-    params = (;
-        dim    = get(db, :dim, 2),
-        N      = get(db, :N, 8),
-        degree = get(db, :petscspace_degree, 1),
-        coeff  = get(db, :coeff, "field"),
-        bc     = get(db, :bc, "dirichlet"),
-    )
-    coarse = solve_ex12(; opts..., params...)
-    fine   = solve_ex12(; opts..., params..., N = 2params.N)
-    order  = log2(coarse.L2 / fine.L2)
+if abspath(PROGRAM_FILE) == @__FILE__
+    N, degree = get(db, :N, 8), get(db, :petscspace_degree, 1)
+    coarse, fine = solve_ex12(), solve_ex12(; N = 2N)
+    order = log2(coarse.L2 / fine.L2)
     if MPI.Comm_rank(MPI.COMM_WORLD) == 0
-        @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", params.N, coarse.L2, coarse.niter)
-        @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", 2params.N, fine.L2, fine.niter)
-        params.degree == 1 && @printf("observed order %.2f (expected 2)\n", order)
+        @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", N, coarse.L2, coarse.niter)
+        @printf("N = %3d: L2 error %.3e, %d Newton iterations\n", 2N, fine.L2, fine.niter)
+        degree == 1 && @printf("observed order %.2f, expected 2\n", order)
     end
-    if params.degree == 1
-        1.8 < order < 2.3 || error("ex12: L2 error converges with order $order, expected 2")
+    if degree == 1
+        1.8 < order < 2.3 || error("L2 error converges with order $order, expected 2")
     else
-        fine.L2 < 1e-8 || error("ex12: degree $(params.degree) must reproduce u = |x|², L2 error $(fine.L2)")
+        fine.L2 < 1e-8 || error("degree $degree must reproduce u = |x|², L2 error $(fine.L2)")
     end
     PETSc.finalize(petsclib)
 end

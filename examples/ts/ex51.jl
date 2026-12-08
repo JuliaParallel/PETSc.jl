@@ -1,21 +1,18 @@
 #=
-  ex51.jl: accuracy of TS schemes on an ODE with a closed-form solution
-  Port of PETSc ts/tutorials/ex51.c. Serial: a 2-unknown ODE.
+  ex51.jl: order of accuracy of TS schemes on a small ODE with a known solution.
+  Port of PETSc ts/tutorials/ex51.c.
 
-    u₁′ = cos t,   u₂′ = sin u₂,   u(0) = (0, 1),   0 ≤ t ≤ 1
-  Exact solution u₁ = sin t,  u₂ = 2 atan(eᵗ tan ½).
+    u₁′ = cos t,   u₂′ = sin u₂,   u(0) = (0, 1)
+    u₁ = sin t,    u₂ = 2 atan(eᵗ tan ½)
 
-  Two ways to hand the ODE to PETSc:
-    -form rhs       u′ = f(t, u) through set_rhs_function!, with the Rosenbrock
-                    scheme ra34pw2 (order 3) by default
-    -form implicit  F(t, u, u′) = u′ − f(t, u) = 0 through set_ifunction! and
-                    set_ijacobian!, with s-stage Gauss (order 2s, -ts_irk_nstages s)
-  TSIRK needs an AIJ Jacobian; -snes_mf works, -snes_mf_operator does not.
-  From 3 stages on, the default SNES tolerance limits the accuracy: add
-  -snes_rtol 1e-14 -snes_atol 1e-14 to see order 2s.
+  -form rhs (default) gives PETSc u′ = f(t, u) and uses the Rosenbrock scheme
+  ra34pw2, order 3. -form implicit gives F(t, u, u′) = u′ − f(t, u) = 0 with its
+  Jacobian, and uses s-stage Gauss (TSIRK, order 2s with -ts_irk_nstages s).
+  TSIRK wants an AIJ Jacobian, so -snes_mf works but -snes_mf_operator doesn't,
+  and from 3 stages on you need -snes_rtol 1e-14 -snes_atol 1e-14 to see 2s.
 
-  Check: the errors at t = 1 for dt and dt/2 give at least the scheme's order
-  p (-order p).
+  The script integrates to t = 1 with dt and dt/2 and fails if the error drops
+  by less than 2^p, p given by -order (3 by default).
 
   Usage (from the examples/ directory):
     julia --project ts/ex51.jl
@@ -24,23 +21,21 @@
 =#
 using PETSc, MPI, Printf
 using PETSc: LibPETSc
+using LinearAlgebra: norm
 
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
-
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
 # ============================================================================
 #   Physics
 # ============================================================================
-f(t, u) = (cos(t), sin(u[2]))
+f(t, u)  = (cos(t), sin(u[2]))
 exact(t) = [sin(t), 2atan(exp(t) * tan(0.5))]
 
-# F = u′ − f(t, u)
-residual(t, u, u̇) = u̇ .- f(t, u)
-
-# Shifted Jacobian a ∂F/∂u′ + ∂F/∂u
+# Shifted Jacobian a ∂F/∂u′ + ∂F/∂u of F = u′ − f
 ijacobian(u, a) = [a 0; 0 a - cos(u[2])]
 
 # ============================================================================
@@ -53,66 +48,56 @@ function set_rhs_form!(ts)
             F .= f(t, u)
         end
     end
-    return nothing
 end
 
 function set_implicit_form!(ts, J)
     PETSc.set_type!(ts, :irk)
     PETSc.set_ifunction!(ts) do F, _, t, u, u̇
         PETSc.with_local_array!((u, u̇, F); write = (false, false, true)) do u, u̇, F
-            F .= residual(t, u, u̇)
+            F .= u̇ .- f(t, u)
         end
     end
     PETSc.set_ijacobian!(ts, J) do A, _, _, _, u, _, a
         A[1:2, 1:2] = PETSc.with_local_array!(u -> ijacobian(u, a), u; write = false)
         PETSc.assemble!(A)
     end
-    return nothing
 end
 
-"""
-    solve_ex51(; form = "rhs", dt = 0.25, opts...)
-
-Integrate to t = 1 with constant steps `dt`, with the ODE in the `form` "rhs" or "implicit".
-`opts` are PETSc TS options.
-Returns `(; error, steps, type)`, where `error` is the 2-norm of the error at t = 1.
-"""
-function solve_ex51(; form = "rhs", dt = 0.25, opts...)
-    form in ("rhs", "implicit") || throw(ArgumentError("form is rhs or implicit, got $form"))
+# Integrate to t = 1 with constant steps dt; `opts` are PETSc TS options.
+# Returns the error norm at t = 1 and the TS type.
+function solve_ex51(; form = get(db, :form, "rhs"), dt = get(db, :dt, 0.25), opts...)
+    form in ("rhs", "implicit") || throw(ArgumentError("-form takes rhs or implicit, got $form"))
     # TSIRK's stage matrix (KAIJ) has no ILU, the default preconditioner
     pc = form == "implicit" ? (; pc_type = "none") : (;)
-    # The last step is cut to land on t = 1, where the error is measured
+    # MATCHSTEP cuts the last step to land on t = 1
     ts = PETSc.TS(petsclib, MPI.COMM_SELF;
-        exact_final_time = LibPETSc.TS_EXACTFINALTIME_MATCHSTEP, pc..., opts...)
+                  exact_final_time = LibPETSc.TS_EXACTFINALTIME_MATCHSTEP, pc..., opts...)
     u = PETSc.PetscVec(petsclib, [0.0, 1.0])
     J = PETSc.PetscMat(petsclib, 2, 2, petsclib.PetscInt(2))
-    form == "rhs" ? set_rhs_form!(ts) : set_implicit_form!(ts, J)
+    if form == "rhs"
+        set_rhs_form!(ts)
+    else
+        set_implicit_form!(ts, J)
+    end
 
-    # Constant steps, as in ex51.c
     PETSc.set_adapt_type!(ts, :none)
     PETSc.set_max_time!(ts, 1.0)
     PETSc.set_timestep!(ts, dt)
     PETSc.solve!(u, ts)
 
-    result = (; error = hypot((u[:] .- exact(1.0))...), steps = PETSc.step_number(ts),
-        type = PETSc.type_name(ts))
+    error = norm(u[:] - exact(1.0))
+    type = PETSc.type_name(ts)
     foreach(PETSc.destroy!, (J, u, ts))
-    return result
+    return (; error, type)
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(cli)
-    db = PETSc.global_options(petsclib)
-    # The default -order 3 is that of the default scheme, ra34pw2
-    expected = get(db, :order, 3.0)
-    dt = get(db, :dt, 0.25)
-    form = get(db, :form, "rhs")
-    e₁ = solve_ex51(; opts..., form, dt)
-    e₂ = solve_ex51(; opts..., form, dt = dt / 2)
+if abspath(PROGRAM_FILE) == @__FILE__
+    p, dt = get(db, :order, 3.0), get(db, :dt, 0.25)
+    e₁, e₂ = solve_ex51(), solve_ex51(; dt = dt / 2)
     observed = log2(e₁.error / e₂.error)
     @printf("TS %s: error %.3e at dt = %g, %.3e at dt/2, order %.2f (expected %g)\n",
-        e₁.type, e₁.error, dt, e₂.error, observed, expected)
-    # At coarse dt the higher-order error terms can push the observed order above p
-    observed > expected - 0.2 || error("observed order $observed, expected at least $expected")
+        e₁.type, e₁.error, dt, e₂.error, observed, p)
+    # At coarse dt the higher-order terms can push the observed order above p
+    observed > p - 0.2 || error("observed order $observed, expected at least $p")
     PETSc.finalize(petsclib)
 end

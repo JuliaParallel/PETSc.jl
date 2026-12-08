@@ -1,24 +1,24 @@
 # INCLUDE IN MPI TEST
 #=
-  ex17.jl: linear elasticity −∇·σ(u) = f on the unit square or cube with PetscFE
-  Port of PETSc snes/tutorials/ex17.c
+  ex17.jl: linear elasticity −∇·σ(u) = f on the unit square or cube with PetscFE,
+  σ = 2μ ε(u) + λ (∇·u) I. Port of PETSc snes/tutorials/ex17.c.
 
-  σ = 2μ ε(u) + λ (∇·u) I with ε = ½(∇u + ∇uᵀ). Problems (-sol_type):
+  -sol_type picks the problem:
     elas_quad         u = (x², y² − 2xy, z² − 2yz), Dirichlet on every face
     elas_trig         u = (sin 2πx, sin 2πy − 2xy, sin 2πz − 2yz), Dirichlet
-    elas_axial_disp   uniaxial stress σ_xx = −N: traction −N on x = 1, roller
-                      supports on x = 0, y = 0 (and z = 0); plane strain in 2D
-  Q_k Lagrange elements on quadrilaterals or hexahedra (k = -displacement_petscspace_degree,
-  default 1), CG with algebraic multigrid (GAMG) given the rigid-body modes as near-null space.
-  The assembly runs on the CPU (the pointwise functions are Julia callbacks);
-  with -gpu only the Vecs, the Mat and the solve with GAMG live on the device.
+    elas_axial_disp   uniaxial stress σ_xx = −N: traction −N on x = 1, rollers
+                      on x = 0, y = 0 (and z = 0); plane strain in 2D
+  -mu and -lambda set the Lamé parameters (default 1), -N_traction sets N
+  (default −1, a pull), -N the cells per side.
 
-  Check: degree k converges as O(h^(k+1)) in L² for the trig solution, the
-  quadratic one is exact for k ≥ 2 and the linear axial one for every k. The
-  default run solves elas_quad with Q1 on N and 2N cells per side and checks order 2.
+  Q_k elements on quadrilaterals or hexahedra, k = -displacement_petscspace_degree,
+  and CG with GAMG, which gets the rigid-body modes as its near-null space.
+  Assembly runs on the CPU (Julia callbacks); with -gpu the Vecs, the Mat and
+  GAMG live on the device.
 
-  Options: -dim 2|3, -N cells per side, -sol_type, -mu shear modulus (default 1),
-  -lambda Lamé's first parameter (default 1), -N_traction N (default −1, a pull).
+  Q_k must converge as h^(k+1) in L² for elas_trig, and reproduce elas_quad for
+  k ≥ 2 and elas_axial_disp for any k. The default run checks order 2 for
+  elas_quad with Q1 on N and 2N cells.
 
   Usage (from the examples/ directory):
     julia --project dmplex/ex17.jl -sol_type elas_trig -displacement_petscspace_degree 2
@@ -31,19 +31,20 @@ using PETSc: LibPETSc
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
-# -gpu cuda or -gpu hip: defines gpu, backend and gpu_options
+# Defines gpu, backend and gpu_options() from -gpu
 include(joinpath(@__DIR__, "..", "gpu.jl"))
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 const PetscInt = PETSc.inttype(petsclib)
 PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
 # ============================================================================
 #   Physics
 # ============================================================================
-# PETSc's residual is ∫ v·f0 + ∇v:f1 dx with f0 = −f and f1 = σ.
-# Gradients are component-major: u_x[c*dim + d + 1] = ∂u_c/∂x_d (0-based c, d).
-# The constants are c = [μ, λ, N]; the exact solutions read them from MATERIAL.
+# PETSc's residual is ∫ v·f0 + ∇v:f1 dx with f0 = −f and f1 = σ. Gradients are
+# component-major, u_x[c*dim + d + 1] = ∂u_c/∂x_d (0-based c, d). The pointwise
+# functions get c = [μ, λ, N]; the exact solutions can't, so they read MATERIAL.
 const MATERIAL = Ref((μ = 1.0, λ = 1.0, N = -1.0))
 
 zero_u(t, x, u, ctx) = (fill!(u, 0); nothing)
@@ -64,10 +65,14 @@ function trig_u(t, x, u, ctx)
     return
 end
 
-# Young's modulus and Poisson ratio of uniaxial stress: in 3D the usual ones,
-# in 2D plane strain E' = 4μ(λ + μ)/(λ + 2μ) and ν' = λ/(λ + 2μ)
-uniaxial_moduli(μ, λ, dim) = dim == 3 ? (μ * (3λ + 2μ) / (λ + μ), λ / (2(λ + μ))) :
-                                        (4μ * (λ + μ) / (λ + 2μ), λ / (λ + 2μ))
+# Young's modulus E and Poisson ratio ν; in 2D the plane strain ones
+function uniaxial_moduli(μ, λ, dim)
+    if dim == 3
+        return μ * (3λ + 2μ) / (λ + μ), λ / (2(λ + μ))
+    else
+        return 4μ * (λ + μ) / (λ + 2μ), λ / (λ + 2μ)
+    end
+end
 
 # σ_xx = −N, every other σ_ij = 0: ε_xx = −N/E, the transverse strains ν N/E
 function axial_disp_u(t, x, u, ctx)
@@ -92,7 +97,11 @@ end
 function f0_trig(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f0)
     μ, λ = c[1], c[2]
     for d in 1:dim
-        f0[d] = -(2μ + λ) * 4π^2 * sin(2π * x[d]) - (d < dim ? 2(μ + λ) : 0)
+        f0[d] = -(2μ + λ) * 4π^2 * sin(2π * x[d])
+    end
+    # The −2 x_d x_{d+1} term of u_{d+1} adds −2 to ∂(∇·u_e)/∂x_d
+    for d in 1:dim-1
+        f0[d] -= 2(μ + λ)
     end
     return
 end
@@ -146,8 +155,9 @@ const PROBLEMS = Dict(
 # ============================================================================
 #   Discretization
 # ============================================================================
-# Face values of the "marker" label with -dm_plex_separate_marker:
-# 2D bottom 1, right 2, top 3, left 4; 3D z = 0 1, z = 1 2, y = 0 3, y = 1 4, x = 1 5, x = 0 6
+# Values of the "marker" label with -dm_plex_separate_marker
+#   2D: bottom 1, right 2, top 3, left 4
+#   3D: z = 0 1, z = 1 2, y = 0 3, y = 1 4, x = 1 5, x = 0 6
 right_face(dim) = dim == 3 ? 5 : 2
 left_face(dim)  = dim == 3 ? 6 : 4
 
@@ -167,8 +177,8 @@ function add_boundaries!(dm, ds, sol_type, dim, exact)
     return dm
 end
 
-# Rigid-body modes of `dm` as the near-null space PETSc attaches to each matrix
-# it creates from the DM, for GAMG. Signature of DMSetNearNullSpaceConstructor.
+# DMSetNearNullSpaceConstructor callback: the rigid-body modes, which PETSc
+# attaches to every matrix it creates from the DM, for GAMG
 function rigid_body_modes(dm::Ptr{Cvoid}, field::PetscInt, ::PetscInt, nsp::Ptr{LibPETSc.CMatNullSpace})::Cint
     sp = LibPETSc.DMPlexCreateRigidBody(petsclib, LibPETSc.PetscDM{typeof(petsclib)}(dm; own = false), field)
     # PETSc takes over the null space
@@ -181,22 +191,25 @@ const rigid_body_modes_ptr = @cfunction(rigid_body_modes, Cint, (Ptr{Cvoid}, Pet
 # ============================================================================
 #   Solve
 # ============================================================================
-"""
-    solve_ex17(; dim = 2, N = 4, degree = 1, sol_type = "elas_quad", μ = 1.0, λ = 1.0, N_traction = -1.0, opts...)
-
-Solve with `N` cells per side and Q`degree` elements; `opts` are PETSc options for the mesh and the solver.
-Returns `(; L2, niter, h)`, with `L2` the L² error.
-"""
-function solve_ex17(; dim = 2, N = 4, degree = 1, sol_type = "elas_quad", μ = 1.0, λ = 1.0, N_traction = -1.0, opts...)
-    dim in (2, 3) || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
+# L² error with N cells per side and Q`degree` elements
+function solve_ex17(; dim        = get(db, :dim, 2),
+                      N          = get(db, :N, 4),
+                      degree     = get(db, :displacement_petscspace_degree, 1),
+                      sol_type   = get(db, :sol_type, "elas_quad"),
+                      μ          = get(db, :mu, 1.0),
+                      λ          = get(db, :lambda, 1.0),
+                      N_traction = get(db, :N_traction, -1.0),
+                      opts...)
+    dim in (2, 3)              || throw(ArgumentError("-dim takes 2 or 3, got $dim"))
     haskey(PROBLEMS, sol_type) || throw(ArgumentError("-sol_type takes one of $(join(keys(PROBLEMS), ", ")), got $sol_type"))
-    0 < μ || throw(ArgumentError("-mu must be positive, got $μ"))
+    0 < μ                      || throw(ArgumentError("-mu must be positive, got $μ"))
     MATERIAL[] = (; μ, λ, N = N_traction)
     comm = MPI.COMM_WORLD
-    opts = (; ksp_type = "cg", pc_type = "gamg", opts..., gpu_options...)
 
+    # CG with GAMG unless opts or the command line choose another solver
+    opts = (; ksp_type = "cg", pc_type = "gamg", opts..., gpu_options()...)
     dm = PETSc.DMPlex(petsclib, comm; dm_plex_dim = dim, dm_plex_simplex = 0,
-                      dm_plex_box_faces = join(fill(N, dim), ","), dm_plex_separate_marker = nothing, opts...)
+                      dm_plex_box_faces = join(fill(N, dim), ","), dm_plex_separate_marker = true, opts...)
     fe = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, false; degree, prefix = "displacement_")
     PETSc.set_name!(fe, "displacement")
     PETSc.set_field!(dm, 0, fe)
@@ -229,40 +242,23 @@ function solve_ex17(; dim = 2, N = 4, degree = 1, sol_type = "elas_quad", μ = 1
     L2 = PETSc.l2diff(dm, 0.0, [exact], nothing, u)
 
     foreach(PETSc.destroy!, (u, snes, dm))
-    return (; L2, niter, h = 1 / N)
+    return (; L2, niter)
 end
 
-# Order k + 1 for the trig solution with Q_k, `:exact` where Q_k holds u_e
-function expected_order(sol_type, degree)
-    sol_type == "elas_axial_disp" && return :exact
-    sol_type == "elas_quad" && degree >= 2 && return :exact
-    return degree + 1
-end
-
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(cli)
-    db = PETSc.global_options(petsclib)
-    params = (;
-        dim        = get(db, :dim, 2),
-        N          = get(db, :N, 4),
-        degree     = get(db, :displacement_petscspace_degree, 1),
-        sol_type   = get(db, :sol_type, "elas_quad"),
-        μ          = get(db, :mu, 1.0),
-        λ          = get(db, :lambda, 1.0),
-        N_traction = get(db, :N_traction, -1.0),
-    )
+if abspath(PROGRAM_FILE) == @__FILE__
+    N, degree, sol_type = get(db, :N, 4), get(db, :displacement_petscspace_degree, 1), get(db, :sol_type, "elas_quad")
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
-    expected = expected_order(params.sol_type, params.degree)
-    coarse = solve_ex17(; opts..., params...)
-    rank0 && @printf("N = %3d: %d Newton iterations\n", params.N, coarse.niter)
-    rank0 && @printf("N = %3d: L2 error %.3e\n", params.N, coarse.L2)
-    if expected isa Integer
-        fine = solve_ex17(; opts..., params..., N = 2params.N)
-        order = log2(coarse.L2 / fine.L2)
-        rank0 && @printf("N = %3d: L2 error %.3e, observed order %.2f (expected %d)\n", 2params.N, fine.L2, order, expected)
-        expected - 0.2 < order < expected + 0.3 || error("ex17: L2 error converges with order $order, expected $expected")
+    coarse = solve_ex17()
+    rank0 && @printf("N = %3d: %d Newton iterations, L2 error %.3e\n", N, coarse.niter, coarse.L2)
+
+    # Q_k holds the axial and (for k ≥ 2) the quadratic solution exactly
+    if sol_type == "elas_axial_disp" || (sol_type == "elas_quad" && degree >= 2)
+        coarse.L2 < 1e-8 || error("Q$degree must reproduce $sol_type, L2 error $(coarse.L2)")
     else
-        coarse.L2 < 1e-8 || error("ex17: Q$(params.degree) must reproduce $(params.sol_type), L2 error $(coarse.L2)")
+        fine = solve_ex17(; N = 2N)
+        order = log2(coarse.L2 / fine.L2)
+        rank0 && @printf("N = %3d: L2 error %.3e, observed order %.2f, expected %d\n", 2N, fine.L2, order, degree + 1)
+        degree + 0.8 < order < degree + 1.3 || error("L2 error converges with order $order, expected $(degree + 1)")
     end
     PETSc.finalize(petsclib)
 end

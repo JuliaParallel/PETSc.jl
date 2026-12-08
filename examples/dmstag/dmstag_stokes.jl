@@ -1,28 +1,27 @@
 # INCLUDE IN MPI TEST
 #=
-  dmstag_stokes.jl: 2D incompressible Stokes flow on a staggered grid (DMStag)
+  dmstag_stokes.jl: 2D incompressible Stokes flow on a staggered grid (DMStag),
 
     −∇·(2ηε̇) + ∇P = f,   −∇·v = 0,   ε̇ = ½(∇v + ∇vᵀ)
 
-  on the unit square with free-slip walls. Finite differences on the staggered
-  grid, rows from ForwardDiff of pointwise residuals. FGMRES with an upper Schur
-  fieldsplit: Ŝ = −1/(2η) for the pressure, a Galerkin multigrid V-cycle on the
-  velocity built from DMStag's coarse grids. Walkthrough: docs/src/man/dmstag_stokes.md.
+  on the unit square with free-slip walls. Each matrix row is the gradient of a
+  pointwise residual, taken with ForwardDiff. The solver is FGMRES with an upper
+  Schur fieldsplit, −1/(2η) as the pressure Schur approximation and a Galerkin
+  multigrid V-cycle on the velocity built from DMStag's coarse grids.
+  docs/src/man/dmstag_stokes.md walks through the code.
 
-  `-problem sinker` (default): a disc of radius 0.15 in the middle with ρ = 1 and
-  η = contrast inside, ρ = 0 and η = 1 outside, f = −ρg ŷ with g = 1.
-  `-problem mms`: the manufactured solution vx = 2π sin πx cos 2πy,
-  vy = −π cos πx sin 2πy, P = cos πx cos πy, η = exp(x + y), with f from it.
+  -problem sinker (default) is a disc of radius 0.15 in the middle, ρ = 1 and
+  η = contrast inside, ρ = 0 and η = 1 outside, f = −ρ ŷ. -problem mms is the
+  manufactured solution vx = 2π sin πx cos 2πy, vy = −π cos πx sin 2πy,
+  P = cos πx cos πy with η = exp(x + y).
 
-  Check: the velocity is divergence free to 1e-6 (relative), and with -problem mms
-  the L² errors converge with order 2 from n to 2n cells.
+  The run fails if the velocity isn't divergence free to 1e-6 (relative), and
+  for mms if the L² errors don't drop by 4 from n to 2n cells.
 
   Usage (from the examples/ directory):
     julia --project dmstag/dmstag_stokes.jl -n 64 -contrast 1e4 -ksp_monitor
     julia --project dmstag/dmstag_stokes.jl -problem mms -n 32
     mpiexec -n 4 julia --project dmstag/dmstag_stokes.jl -n 128
-
-    # One GPU per rank, as in dmda/ex45.jl (`-gpu cuda` or `-gpu hip`)
     julia --project dmstag/dmstag_stokes.jl -gpu hip -n 256
 =#
 using PETSc, MPI, ForwardDiff
@@ -97,8 +96,9 @@ on_wall(g, i, j) = i in (1, g.n + 1) || j in (1, g.n + 1)
 # vx(i, j), vy(i, j) and p(i, j). `g` holds the grid (n cells per side of width h)
 # and the problem (η, fx, fy).
 
+η_cell(g, i, j) = g.η(x_cell(g, i, j)...)
+
 # Zero on the walls, so τxy vanishes there: the free-slip condition
-η_cell(g, i, j)   = g.η(x_cell(g, i, j)...)
 η_vertex(g, i, j) = on_wall(g, i, j) ? 0.0 : g.η((i - 1) * g.h, (j - 1) * g.h)
 
 # Stresses: τxx and τyy in the cell centres, τxy on the vertices
@@ -127,17 +127,16 @@ is_wall(g, loc, i, j) = (loc == VX && i in (1, g.n + 1)) || (loc == VY && j in (
 # The unknowns a row can reach: each field in the 3×3 box of cells around the row's cell
 const BOX = [(loc, di, dj) for loc in (VX, VY, PC) for dj in -1:1 for di in -1:1]
 
-"""
-    linearize(equation, g, dm, i, j) -> entries, constant
-
-Row (i, j) of a linear `equation`, as `stencil => coefficient` pairs, and its constant
-part: the equation's value is `Σ coefficient * unknown + constant`.
-The coefficients are the gradient with respect to the unknowns in `BOX`, from ForwardDiff.
-A wall velocity is read as the constant 0, so its column is left out, which keeps the matrix symmetric.
-"""
+# Row (i, j) of a linear `equation` as `stencil => coefficient` pairs plus its
+# constant part, the coefficients being the ForwardDiff gradient over BOX. Wall
+# velocities are read as the constant 0, so their columns drop out and the matrix
+# stays symmetric.
 function linearize(equation, g, dm, i, j)
     function residual(u)
-        unknown(loc, k, l) = is_wall(g, loc, k, l) ? 0.0 : u[findfirst(==((loc, k - i, l - j)), BOX)]
+        function unknown(loc, k, l)
+            is_wall(g, loc, k, l) && return 0.0
+            return u[findfirst(==((loc, k - i, l - j)), BOX)]
+        end
         vx(k, l) = unknown(VX, k, l)
         vy(k, l) = unknown(VY, k, l)
         p( k, l) = unknown(PC, k, l)
@@ -161,15 +160,9 @@ function owned(dm)
     return (; cells_i, cells_j, faces_i, faces_j)
 end
 
-"""
-    stokes_system(petsclib, comm, n, problem; opts...) -> dm, A, P, b
-
-Assemble the Stokes equations of `problem` (`sinker(contrast)` or `manufactured()`) on
-an `n × n` grid: the matrix `A`, the right-hand side `b`, and `P`, the matrix the
-preconditioner is built from. `P` is `A` plus −1/(2η) in the pressure block, the
-approximation of the Schur complement. `opts` are PETSc options for the DMStag, which
-the options database overrides (`-stag_grid_x`). The caller destroys all four.
-"""
+# The DMStag, A, b, and the preconditioning matrix P for `problem` (sinker(contrast)
+# or manufactured()) on n × n cells. P is A plus −1/(2η) in the pressure block,
+# the Schur complement approximation. `opts` go to the DMStag.
 function stokes_system(petsclib, comm, n, problem; opts...)
     ghosted = PETSc.DM_BOUNDARY_GHOSTED
     dm = PETSc.DMStag(petsclib, comm,
@@ -196,7 +189,9 @@ function stokes_system(petsclib, comm, n, problem; opts...)
             entries, constant = linearize(equation, g, dm, i, j)
         end
         PETSc.set_values!(A, dm, [row], first.(entries), last.(entries))
-        loc == PC && push!(entries, row => -1 / (2η_cell(g, i, j)))
+        if loc == PC
+            push!(entries, row => -1 / (2η_cell(g, i, j)))
+        end
         PETSc.set_values!(P, dm, [row], first.(entries), last.(entries))
         PETSc.set_values!(b, dm, [row], [-constant])
     end
@@ -205,25 +200,21 @@ function stokes_system(petsclib, comm, n, problem; opts...)
     return dm, A, P, b
 end
 
-# -gpu cuda or -gpu hip: defines gpu, backend and gpu_options
+# Defines gpu, backend and gpu_options() from -gpu
 include(joinpath(@__DIR__, "..", "gpu.jl"))
 # The multigrid smoothers must run on the GPU too: Chebyshev with Jacobi instead of SOR
 const gpu_smoother = gpu == "none" ? (;) : (; fieldsplit_u_mg_levels_pc_type = "jacobi")
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-# The command line goes into the options database, so -stag_grid_x, -log_view and the like apply
 PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
 # ============================================================================
 #   Solver
 # ============================================================================
-"""
-    stokes_solver(dm, A, P; levels, options...) -> ksp
-
-FGMRES with a Schur-complement fieldsplit: a geometric multigrid V-cycle with `levels`
-levels for the velocity, the diagonal of `P`'s pressure block for the Schur complement.
-`options` go to the KSP and override these.
-"""
+# FGMRES with a Schur fieldsplit: a geometric multigrid V-cycle on `levels` levels
+# for the velocity, Jacobi on P's pressure block for the Schur complement.
+# `options` go to the KSP and override these.
 function stokes_solver(dm, A, P; levels, options...)
     ksp = PETSc.KSP(A, P;
         ksp_type = "fgmres",
@@ -248,7 +239,8 @@ function stokes_solver(dm, A, P; levels, options...)
     PETSc.compose_constant_nullspace!(pressure)
     PETSc.set_fieldsplit_is!(PETSc.pc(ksp), "u", velocity)
     PETSc.set_fieldsplit_is!(PETSc.pc(ksp), "p", pressure)
-    PETSc.destroy!(velocity)                # the fieldsplit keeps its own reference
+    # The fieldsplit keeps its own references
+    PETSc.destroy!(velocity)
     PETSc.destroy!(pressure)
 
     # The velocity split's solver exists only once the fieldsplit has been set up
@@ -289,12 +281,12 @@ end
 
 # The interpolation of one level, as a GPU matrix when the DM has one
 function set_interpolation!(mg, level, interp)
-    if haskey(gpu_options, :dm_mat_type)
-        device = LibPETSc.MatConvert(petsclib, interp, gpu_options.dm_mat_type, LibPETSc.MAT_INITIAL_MATRIX)
+    if gpu == "none"
+        LibPETSc.PCMGSetInterpolation(petsclib, mg, level, interp)
+    else
+        device = LibPETSc.MatConvert(petsclib, interp, gpu_options().dm_mat_type, LibPETSc.MAT_INITIAL_MATRIX)
         LibPETSc.PCMGSetInterpolation(petsclib, mg, level, device)
         PETSc.destroy!(device)
-    else
-        LibPETSc.PCMGSetInterpolation(petsclib, mg, level, interp)
     end
     return nothing
 end
@@ -302,33 +294,26 @@ end
 # ============================================================================
 #   Solution
 # ============================================================================
-"""
-    owned_fields(dm, x, h) -> (; Vx, Vy, P, div)
-
-The owned Vx, Vy and P of the global vector `x`, as host matrices over the faces and
-cells of `owned(dm)`, and the discrete divergence ∇·v in the owned cells of width `h`.
-"""
+# This rank's Vx, Vy and P from the global vector x as host matrices, and ∇·v in
+# its cells
 function owned_fields(dm, x, h)
     xl = PETSc.local_vec(dm)
     PETSc.global_to_local!(xl, dm, x; mode = PETSc.INSERT_VALUES)
     o = owned(dm)
-    fields = PETSc.with_field_views!(dm, xl; fields = (VX => 0, VY => 0, PC => 0), write = false, memtype = :host) do (Vx, Vy, P)
+    fields = (VX => 0, VY => 0, PC => 0)
+    sol = PETSc.with_field_views!(dm, xl; fields, write = false, memtype = :host) do (Vx, Vy, P)
+        divergence(i, j) = (Vx[i + 1, j] - Vx[i, j] + Vy[i, j + 1] - Vy[i, j]) / h
         (Vx  = [Vx[i, j] for i in o.faces_i, j in o.cells_j],
          Vy  = [Vy[i, j] for i in o.cells_i, j in o.faces_j],
          P   = [P[i, j] for i in o.cells_i, j in o.cells_j],
-         div = [(Vx[i + 1, j] - Vx[i, j] + Vy[i, j + 1] - Vy[i, j]) / h for i in o.cells_i, j in o.cells_j])
+         div = [divergence(i, j) for i in o.cells_i, j in o.cells_j])
     end
     PETSc.destroy!(xl)
-    return fields
+    return sol
 end
 
-"""
-    l2_errors(dm, sol, exact, h, comm) -> (; vx, vy, P)
-
-The L² errors ‖u − u_exact‖ ≈ h (Σ e²)^½ of the owned fields `sol` against `exact`.
-Both pressures have their mean removed first, since only pressure differences are
-determined.
-"""
+# L² errors h (Σ e²)^½ of the fields against `exact`. Only pressure differences
+# are determined, so the pressure error has its mean removed.
 function l2_errors(dm, sol, exact, h, comm)
     o = owned(dm)
     n = size(dm)[1]
@@ -347,29 +332,30 @@ end
 #   Solve
 # ============================================================================
 # Multigrid levels: halve the grid while it stays even and at least 8 cells per side
-default_levels(n) = iseven(n) && n ≥ 16 ? 1 + default_levels(n ÷ 2) : 1
+function default_levels(n)
+    levels = 1
+    while iseven(n) && n ≥ 16
+        n ÷= 2
+        levels += 1
+    end
+    return levels
+end
 
-"""
-    solve_stokes(; n = 32, problem = "sinker", contrast = 1e4, levels = nothing, opts...)
-
-Solve the Stokes problem `"sinker"` or `"mms"` on an `n × n` grid; `opts` are PETSc
-options for the DMStag and the KSP.
-`levels = nothing` halves the grid down to 8 cells per side or an odd count.
-Returns `(; n, iterations, max_v, max_div, errors)`: the largest |v|, the largest
-|∇·v| h / max|v| over the cells, and the L² errors `(; vx, vy, P)` for `"mms"`
-(`nothing` for `"sinker"`).
-"""
-function solve_stokes(; n = 32, problem = "sinker", contrast = 1e4, levels = nothing, opts...)
+# Returns the iteration count, max |v|, the largest |∇·v| h / max|v|, and for mms
+# the L² errors (vx, vy, P)
+function solve_stokes(; n        = get(db, :n, 32),
+                        problem  = get(db, :problem, "sinker"),
+                        contrast = get(db, :contrast, 1e4),
+                        opts...)
+    problem in ("sinker", "mms") || throw(ArgumentError("-problem takes sinker or mms, got $problem"))
     comm = MPI.COMM_WORLD
-    setup = problem == "sinker" ? sinker(contrast) :
-            problem == "mms"    ? manufactured() :
-            error("-problem takes sinker or mms, got $problem")
-    opts = (; opts..., gpu_options...)
-    dm, A, P, b = stokes_system(petsclib, comm, n, setup; opts...)
-    n = size(dm)[1]
-    levels = isnothing(levels) ? default_levels(n) : levels
 
-    ksp = stokes_solver(dm, A, P; levels, opts...)
+    setup = problem == "sinker" ? sinker(contrast) : manufactured()
+    dm, A, P, b = stokes_system(petsclib, comm, n, setup; opts..., gpu_options()...)
+    # -stag_grid_x can change n
+    n = size(dm)[1]
+
+    ksp = stokes_solver(dm, A, P; levels = get(db, :levels, default_levels(n)), opts...)
     x = PETSc.global_vec(dm)
     PETSc.solve!(x, ksp, b)
     iterations = PETSc.iteration_number(ksp)
@@ -383,27 +369,23 @@ function solve_stokes(; n = 32, problem = "sinker", contrast = 1e4, levels = not
     return (; n, iterations, max_v, max_div, errors)
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(cli)
-    db = PETSc.global_options(petsclib)
-    levels = get(db, :levels, nothing)
-    params = (;
-        n        = get(db, :n, 32),
-        problem  = get(db, :problem, "sinker"),
-        contrast = get(db, :contrast, 1e4),
-        levels   = isnothing(levels) ? nothing : parse(Int, levels),
-    )
+if abspath(PROGRAM_FILE) == @__FILE__
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
-    r = solve_stokes(; opts..., params...)
-    rank0 && println("$(r.n)² cells: $(r.iterations) FGMRES iterations, max |v| = $(r.max_v), max |∇·v| h/max|v| = $(r.max_div)")
-    r.max_div < 1e-6 || error("dmstag_stokes: the velocity is not divergence free, max |∇·v| h/max|v| = $(r.max_div)")
+    r = solve_stokes()
+    if rank0
+        println("$(r.n)² cells: $(r.iterations) FGMRES iterations, max |v| = $(r.max_v)")
+        println("max |∇·v| h/max|v| = $(r.max_div)")
+    end
+    r.max_div < 1e-6 || error("the velocity is not divergence free, max |∇·v| h/max|v| = $(r.max_div)")
 
-    # Second order: the L² errors drop by 4 from n to 2n cells
-    if params.problem == "mms"
-        r2 = solve_stokes(; opts..., params..., n = 2r.n)
+    if !isnothing(r.errors)
+        r2 = solve_stokes(; n = 2r.n)
         orders = map((e, e2) -> log2(e / e2), r.errors, r2.errors)
-        rank0 && println("L² errors at $(r.n)²: $(r.errors)\nobserved orders to $(r2.n)²: $orders")
-        all(o -> 1.8 < o < 2.3, orders) || error("dmstag_stokes: observed orders $orders, expected 2")
+        if rank0
+            println("L² errors at $(r.n)²: $(r.errors)")
+            println("observed orders to $(r2.n)²: $orders")
+        end
+        all(o -> 1.8 < o < 2.3, orders) || error("observed orders $orders, expected 2")
     end
     PETSc.finalize(petsclib)
 end

@@ -1,28 +1,25 @@
 # INCLUDE IN MPI TEST
 #=
-  ex50.jl: −∇²p = f on the unit square with zero-flux walls, a singular system
-  Port of PETSc ksp/tutorials/ex50.c
+  ex50.jl: −∇²p = −cos(πx) cos(πy) on the unit square with ∂p/∂n = 0 on every
+  wall. Port of PETSc ksp/tutorials/ex50.c.
 
-    −∇²p = −cos(πx) cos(πy),   ∂p/∂n = 0 on every wall
-  The solution is p = −cos(πx) cos(πy) / (2π²) + C for any constant C, so the
-  matrix has the constants as its null space, which the KSP is told about.
-  Cell-centered finite differences on N × N cells: the 5-point stencil, with no
-  flux through a face on the wall. CG with algebraic multigrid by default.
+  The solution, −cos(πx) cos(πy)/(2π²), is only defined up to a constant, so the
+  matrix is singular with the constants as its null space, and we tell the KSP
+  so. Cell-centered finite differences on N × N cells, nothing flows through a
+  wall face. CG with algebraic multigrid by default.
 
-  Check: the error against the exact solution, after removing its mean, falls
-  as h². The script solves on N × N and 2N × 2N cells and checks the order.
+  The script solves on N × N and 2N × 2N cells and fails unless the error
+  (mean removed) falls as h².
 
-  With -gpu cuda or -gpu hip, the matrix and the vectors live on the GPU and the
-  solve runs there. Assembly runs on the host: PETSc copies the matrix values
+  With -gpu cuda or -gpu hip the matrix and vectors live on the GPU and the
+  solve runs there. Assembly stays on the host; PETSc copies the matrix values
   and the right-hand side over once.
 
   Usage (from the examples/ directory):
     julia --project dmda/ex50.jl -N 64 -ksp_monitor
-    mpiexec -n 4 julia --project dmda/ex50.jl -N 128 -pc_type mg -pc_mg_levels 4 \
-        -ksp_converged_reason
+    mpiexec -n 4 julia --project dmda/ex50.jl -N 128 -pc_type mg -pc_mg_levels 4 -ksp_converged_reason
     julia --project dmda/ex50.jl -gpu cuda -N 512 -pc_type mg -pc_mg_levels 6 \
         -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi
-  -N sets the grid; -da_grid_x would override both grids of the order check.
 =#
 using PETSc, MPI, Printf, OffsetArrays
 using PETSc: LibPETSc
@@ -58,9 +55,10 @@ function laplacian_coo(dm)
     hx, hy = 1 ./ M
     w = (hy / hx, hx / hy)
     index = local_indices(dm)
+    unit = (CartesianIndex(1, 0), CartesianIndex(0, 1))
     rows, cols, vals = Int[], Int[], Float64[]
     for I in own.lower:own.upper, d in 1:2, s in (-1, 1)
-        J = I + s * CartesianIndex(ntuple(k -> k == d, 2))
+        J = I + s * unit[d]
         1 <= J[d] <= M[d] || continue
         append!(rows, (index[I], index[I]))
         append!(cols, (index[I], index[J]))
@@ -74,7 +72,9 @@ function fill_cells!(v, dm, g)
     own = PETSc.corners(dm)
     M = PETSc.info(dm).global_size
     PETSc.with_local_array!(v; read = false, memtype = :host) do v_array
-        reshape(v_array, own.size) .= (I -> g(cell_center(I, M)...)).(own.lower:own.upper)
+        for (k, I) in enumerate(own.lower:own.upper)
+            v_array[k] = g(cell_center(I, M)...)
+        end
     end
     return v
 end
@@ -85,8 +85,9 @@ function errors(p, dm)
     own = PETSc.corners(dm)
     M = PETSc.info(dm).global_size
     comm = PETSc.comm(dm)
+    p_e = [p_exact(cell_center(I, M)...) for I in own.lower:own.upper]
     e = PETSc.with_local_array!(p; write = false, memtype = :host) do p_array
-        vec(p_array) .- vec((I -> p_exact(cell_center(I, M)...)).(own.lower:own.upper))
+        vec(p_array) .- vec(p_e)
     end
 
     # e − ē, with ē the mean over all cells
@@ -97,7 +98,7 @@ function errors(p, dm)
     return L2, max_error
 end
 
-# -gpu cuda or -gpu hip: defines gpu, backend and gpu_options
+# Defines gpu, backend and gpu_options() from -gpu
 include(joinpath(@__DIR__, "..", "gpu.jl"))
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
@@ -106,16 +107,11 @@ PETSc.initialize(petsclib; options = cli)
 # ============================================================================
 #   Solve
 # ============================================================================
-"""
-    solve_ex50(N = 32; opts...)
-
-Solve the Neumann problem on `N × N` cells; `opts` are PETSc options for the DMDA and the KSP, on top of CG with GAMG.
-Returns `(; final_grid, niter, L2, max_error)`, with the errors after removing the mean.
-"""
-function solve_ex50(N = 32; opts...)
+# Solve on N × N cells; returns the grid, the iteration count and the errors
+function solve_ex50(N; opts...)
     comm = MPI.COMM_WORLD
     # CG and GAMG unless opts or the command line choose another solver
-    opts = (; ksp_type = "cg", pc_type = "gamg", ksp_rtol = 1e-12, opts..., gpu_options...)
+    opts = (; ksp_type = "cg", pc_type = "gamg", ksp_rtol = 1e-12, opts..., gpu_options()...)
     da = PETSc.DMDA(
         petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (N, N), 1;
         stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...,
@@ -132,7 +128,8 @@ function solve_ex50(N = 32; opts...)
         PETSc.set_values_coo!(jac, vals)
         nullspace = PETSc.mat_nullspace_create(petsclib, comm; has_const = true)
         PETSc.set_nullspace!(jac, nullspace)
-        PETSc.destroy!(nullspace)               # jac keeps its own reference
+        # jac keeps its own reference
+        PETSc.destroy!(nullspace)
     end
 
     # b = f hx hy. Its cell sum is zero by symmetry, so b is in the range of
@@ -153,11 +150,10 @@ function solve_ex50(N = 32; opts...)
     return (; final_grid, niter, L2, max_error)
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(cli)
-    db = PETSc.global_options(petsclib)
-    N = get(db, :N, 32)
-    coarse, fine = solve_ex50(N; opts...), solve_ex50(2N; opts...)
+if abspath(PROGRAM_FILE) == @__FILE__
+    N = get(PETSc.global_options(petsclib), :N, 32)
+    coarse, fine = solve_ex50(N), solve_ex50(2N)
+    # -da_grid_x can change the grids
     order = log(coarse.L2 / fine.L2) / log(fine.final_grid[1] / coarse.final_grid[1])
     MPI.Comm_rank(MPI.COMM_WORLD) == 0 && @printf("Observed order %.3f, expected 2\n", order)
     1.8 < order < 2.2 || error("observed order $order, expected 2")

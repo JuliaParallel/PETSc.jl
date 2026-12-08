@@ -1,18 +1,17 @@
 #=
-  ex16.jl: the van der Pol oscillator with an IMEX or fully implicit time stepper
-  Port of PETSc ts/tutorials/ex16.c. Serial: a 2-unknown ODE.
+  ex16.jl: the van der Pol oscillator, IMEX or fully implicit.
+  Port of PETSc ts/tutorials/ex16.c.
 
-    y″ − μ((1 − y²) y′ − y) = 0,   as   u₁′ = u₂,   u₂′ = μ((1 − u₁²) u₂ − u₁)
+    y″ − μ((1 − y²) y′ − y) = 0,   i.e.   u₁′ = u₂,   u₂′ = μ((1 − u₁²) u₂ − u₁)
 
-  With -imex (the default) the TS solves F(u′, u) = G(u), with the nonstiff
-  G = [u₂, 0] and the stiff F = [u₁′, u₂′ − μ((1 − u₁²) u₂ − u₁)]; ARKIMEX
-  methods treat G explicitly. With -imex false, G = 0 and F holds the whole
-  system, F₁ = u₁′ − u₂. ex16.c writes F₁ = u₁′ + u₂ there, a sign error that
-  solves u₁′ = −u₂.
-  The example registers the 2nd-order ARKIMEX scheme `myark2`, as ex16.c does.
+  With -imex (the default) the TS solves F(u′, u) = G(u), with the nonstiff part
+  G = [u₂, 0] treated explicitly by ARKIMEX methods and the stiff part
+  F = [u₁′, u₂′ − μ((1 − u₁²) u₂ − u₁)]. With -imex false everything goes in F,
+  F₁ = u₁′ − u₂. (ex16.c has u₁′ + u₂ there, a sign error.) The 2nd-order
+  ARKIMEX scheme myark2 of ex16.c is registered too.
 
-  Check: the IMEX split and the fully implicit form are the same ODE, so they
-  agree to the time-stepping error (exactly, for the default backward Euler).
+  Both forms are the same ODE, so the script runs both and fails if they
+  disagree by more than the time-stepping error.
 
   Usage (from the examples/ directory):
     julia --project ts/ex16.jl -mu 1000 -monitor
@@ -24,9 +23,9 @@ using PETSc: LibPETSc
 
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
-
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
 # ============================================================================
 #   Physics
@@ -45,8 +44,11 @@ function residual(u̇, u, μ, imex)
 end
 
 # Shifted Jacobian a ∂F/∂u′ + ∂F/∂u
-ijacobian(u, a, μ, imex) = [a                        (imex ? 0.0 : -1.0)
-                            μ * (2u[1] * u[2] + 1)   a - μ * (1 - u[1]^2)]
+function ijacobian(u, a, μ, imex)
+    J₁₂ = imex ? 0.0 : -1.0
+    return [a                       J₁₂
+            μ * (2u[1] * u[2] + 1)  a - μ * (1 - u[1]^2)]
+end
 
 # ============================================================================
 #   Solve
@@ -77,14 +79,14 @@ function print_outputs(ts, step, t, next_output, work)
     end
 end
 
-"""
-    solve_ex16(; mu = 1000, imex = true, monitor = false, final_time = 0.5, dt = 0.01, opts...)
-
-Integrate the van der Pol system to `final_time` with backward Euler, or the stepper `opts` select.
-`opts` are PETSc TS options.
-Returns `(; u, steps, final_time, mu, imex, type)`.
-"""
-function solve_ex16(; mu = 1000, imex = true, monitor = false, final_time = 0.5, dt = 0.01, opts...)
+# Integrate to final_time with backward Euler, or the stepper `opts` (PETSc TS
+# options) select
+function solve_ex16(; mu         = get(db, :mu, 1000.0),
+                      imex       = get(db, :imex, true),
+                      monitor    = get(db, :monitor, false),
+                      final_time = get(db, :final_time, 0.5),
+                      dt         = get(db, :dt, 0.01),
+                      opts...)
     μ = mu
     ts = PETSc.TS(petsclib, MPI.COMM_SELF;
         exact_final_time = LibPETSc.TS_EXACTFINALTIME_STEPOVER, opts...)
@@ -109,7 +111,9 @@ function solve_ex16(; mu = 1000, imex = true, monitor = false, final_time = 0.5,
     end
     if monitor
         next_output = Ref(0.0)
-        PETSc.set_monitor!((ts, step, t, _) -> print_outputs(ts, step, t, next_output, work), ts)
+        PETSc.set_monitor!(ts) do ts, step, t, _
+            print_outputs(ts, step, t, next_output, work)
+        end
     end
 
     PETSc.set_max_time!(ts, final_time)
@@ -117,28 +121,16 @@ function solve_ex16(; mu = 1000, imex = true, monitor = false, final_time = 0.5,
     PETSc.solve!(u, ts)
 
     result = (; u = u[:], steps = PETSc.step_number(ts), final_time = PETSc.solve_time(ts),
-        mu = μ, imex, type = PETSc.type_name(ts))
+                mu = μ, imex, type = PETSc.type_name(ts))
     foreach(PETSc.destroy!, (work, J, u, ts))
     return result
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(cli)
-    db = PETSc.global_options(petsclib)
-    params = (;
-        mu         = get(db, :mu, 1000.0),
-        imex       = get(db, :imex, true),
-        monitor    = get(db, :monitor, false),
-        final_time = get(db, :final_time, 0.5),
-        dt         = get(db, :dt, 0.01),
-    )
-    r = solve_ex16(; opts..., params...)
+if abspath(PROGRAM_FILE) == @__FILE__
+    r = solve_ex16()
     @printf("TS %s, mu %g, imex %s, steps %d, ftime %g\n", r.type, r.mu, r.imex, r.steps, r.final_time)
     @printf("u = [% .10e, % .10e]\n", r.u...)
-
-    # The other form of the same ODE
-    other = solve_ex16(; opts..., params..., imex = !r.imex, monitor = false)
-    isapprox(r.u, other.u; rtol = 1e-2) ||
-        error("IMEX and fully implicit forms disagree: $(r.u) vs $(other.u)")
+    other = solve_ex16(; imex = !r.imex, monitor = false)
+    isapprox(r.u, other.u; rtol = 1e-2) || error("IMEX and fully implicit forms disagree: $(r.u) vs $(other.u)")
     PETSc.finalize(petsclib)
 end

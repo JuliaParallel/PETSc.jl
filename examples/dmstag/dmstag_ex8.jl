@@ -1,16 +1,12 @@
 # INCLUDE IN MPI TEST
 #=
-  dmstag_ex8.jl: −u″ = f on [0, 1] with geometric multigrid on a 1D DMStag
-  Port of PETSc dm/impls/stag/tutorials/ex8.c
+  dmstag_ex8.jl: −u″ = x − ½ on [0, 1], u(0) = u(1) = 0, with geometric
+  multigrid on a 1D DMStag. Port of PETSc dm/impls/stag/tutorials/ex8.c.
 
-    −u″ = x − ½,   u(0) = u(1) = 0
-
-  u lives on the vertices; the 3-point stencil (−uᵢ₋₁ + 2uᵢ − uᵢ₊₁) = h² f(xᵢ) gives
-  a symmetric positive definite matrix. CG with a Galerkin multigrid V-cycle,
-  whose levels come from coarsening the DMStag.
-
-  Check: the exact solution u = x²/4 − x³/6 − x/12 is a cubic, for which the
-  stencil is exact at the vertices (its error is h²u⁗/12 = 0), so the error is roundoff.
+  u on the vertices, the 3-point stencil, CG with a Galerkin V-cycle whose
+  levels come from coarsening the DMStag. The exact solution
+  u = x²/4 − x³/6 − x/12 is a cubic, which the stencil reproduces exactly at the
+  vertices (its error is h²u⁗/12 = 0), so anything above roundoff is a bug.
 
   Usage (from the examples/ directory):
     julia --project dmstag/dmstag_ex8.jl -ksp_monitor
@@ -21,7 +17,6 @@ using LinearAlgebra: norm, axpy!
 
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
-
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 PETSc.initialize(petsclib; options = cli)
 
@@ -44,7 +39,8 @@ end
 function fill_vertices!(v, dm, f)
     vertices = owned_vertices(dm)
     vl = PETSc.local_vec(dm)
-    PETSc.with_field_views!(dm, vl; fields = (PETSc.vertex_location(dm) => 0,), read = false) do (U,)
+    fields = (PETSc.vertex_location(dm) => 0,)
+    PETSc.with_field_views!(dm, vl; fields, read = false) do (U,)
         U[vertices] .= f.(vertices)
     end
     PETSc.local_to_global!(v, dm, vl)
@@ -52,13 +48,8 @@ function fill_vertices!(v, dm, f)
     return v
 end
 
-"""
-    assemble_laplacian(dm) -> A
-
-The 3-point stencil (−uᵢ₋₁ + 2uᵢ − uᵢ₊₁) on the interior vertices and the identity
-on the two boundary vertices. The boundary values are zero, so the interior rows
-leave out their columns, which keeps `A` symmetric.
-"""
+# (−uᵢ₋₁ + 2uᵢ − uᵢ₊₁) inside, the identity on the two boundary vertices. The
+# boundary values are zero, so leaving their columns out keeps A symmetric.
 function assemble_laplacian(dm)
     N = size(dm)[1]
     A = PETSc.PetscMat(dm)
@@ -67,8 +58,14 @@ function assemble_laplacian(dm)
         if i in (1, N + 1)
             PETSc.set_values!(A, dm, [vertex(i)], [vertex(i)], [1.0])
         else
-            neighbors = filter(k -> 1 < k < N + 1, [i - 1, i + 1])
-            PETSc.set_values!(A, dm, [vertex(i)], vertex.([i; neighbors]), [2.0; fill(-1.0, length(neighbors))])
+            cols, vals = [vertex(i)], [2.0]
+            for k in (i - 1, i + 1)
+                if 1 < k < N + 1
+                    push!(cols, vertex(k))
+                    push!(vals, -1.0)
+                end
+            end
+            PETSc.set_values!(A, dm, [vertex(i)], cols, vals)
         end
     end
     PETSc.assemble!(A)
@@ -78,13 +75,8 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-"""
-    solve_ex8(; N = 64, opts...)
-
-Solve the Poisson problem on `N` elements (`-stag_grid_x` overrides it); `opts` are PETSc options for the DMStag and the KSP.
-Returns `(; N, rel_error, niter)`, `rel_error` being the largest error at a vertex relative to the largest |u|.
-"""
-function solve_ex8(; N = 64, opts...)
+# Max error relative to max |u| on N elements, unless -stag_grid_x says otherwise
+function solve_ex8(N; opts...)
     dm = PETSc.DMStag(petsclib, MPI.COMM_WORLD, (PETSc.DM_BOUNDARY_NONE,), (N,), (1, 0);
                       stencil_width = 1, stencil_type = :box, opts...)
     N = size(dm)[1]
@@ -92,7 +84,8 @@ function solve_ex8(; N = 64, opts...)
 
     # h² f on the interior vertices, the boundary values 0 on the others
     A = assemble_laplacian(dm)
-    b = fill_vertices!(PETSc.global_vec(dm), dm, i -> i in (1, N + 1) ? 0.0 : forcing(x(i)) / N^2)
+    rhs(i) = i in (1, N + 1) ? 0.0 : forcing(x(i)) / N^2
+    b = fill_vertices!(PETSc.global_vec(dm), dm, rhs)
 
     # The KSP keeps the DM for the multigrid hierarchy only; A and b are ours
     ksp = PETSc.KSP(dm; ksp_type = "cg", ksp_rtol = 1e-12,
@@ -113,11 +106,12 @@ function solve_ex8(; N = 64, opts...)
     return (; N, rel_error, niter)
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    result = solve_ex8(; PETSc.parse_options(cli)..., N = get(PETSc.global_options(petsclib), :N, 64))
-    MPI.Comm_rank(MPI.COMM_WORLD) == 0 &&
-        println("$(result.N) elements, $(result.niter) CG iterations, relative error $(result.rel_error)")
-    # Exact for a cubic: only the solver's 10⁻¹² residual remains, times κ(A) ~ N²
-    result.rel_error < 1e-12 * result.N^2 || error("dmstag_ex8: relative error $(result.rel_error) is above roundoff")
+if abspath(PROGRAM_FILE) == @__FILE__
+    r = solve_ex8(get(PETSc.global_options(petsclib), :N, 64))
+    if MPI.Comm_rank(MPI.COMM_WORLD) == 0
+        println("$(r.N) elements, $(r.niter) CG iterations, relative error $(r.rel_error)")
+    end
+    # Only the solver's 1e-12 residual is left, amplified by κ(A) ~ N²
+    r.rel_error < 1e-12 * r.N^2 || error("relative error $(r.rel_error) is above roundoff")
     PETSc.finalize(petsclib)
 end

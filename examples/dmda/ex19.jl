@@ -1,7 +1,7 @@
 # INCLUDE IN MPI TEST
 #=
-  ex19.jl: 2-D driven cavity in the velocity–vorticity–temperature formulation
-  Port of PETSc snes/tutorials/ex19.c
+  ex19.jl: 2-D driven cavity in the velocity–vorticity–temperature formulation.
+  Port of PETSc snes/tutorials/ex19.c.
 
   On the unit square, with the unknowns (u, v, ω, T) at every grid point:
     −∇²u − ∂ω/∂y            = 0
@@ -18,25 +18,27 @@
   On the finest grid the Jacobian values come from the same kernel, on the device;
   coarser multigrid levels use PETSc's own coloring, on the host.
 
-  Check: with ex19.c's defaults (25 × 25 grid, lid = 1/(25·25), Pr = Gr = 1) the
-  initial residual norm is 0.0406612 and Newton converges in 2 iterations, as in
-  PETSc's reference output snes/tutorials/output/ex19_1.out, on any number of ranks.
-  On ex19.c's 4 × 4 grid Newton also takes 2 iterations on 4 ranks.
+  With ex19.c's defaults (25 × 25 grid, lid = 1/(25·25), Pr = Gr = 1) the
+  initial residual norm must be 0.0406612 and Newton must take 2 iterations,
+  as in PETSc's snes/tutorials/output/ex19_1.out, on any number of ranks. Same
+  for ex19.c's own 4 × 4 grid.
 
   Usage (from the examples/ directory):
     mpiexec -n 4 julia --project dmda/ex19.jl -snes_monitor -snes_converged_reason
 
-    # Multigrid with Chebyshev/Jacobi smoothers, with PETSc's log
+  Multigrid with Chebyshev/Jacobi smoothers, with PETSc's log:
+
     mpiexec -n 4 julia --project dmda/ex19.jl -da_grid_x 257 -da_grid_y 257 \
         -pc_type mg -pc_mg_levels 4 -mg_levels_ksp_type chebyshev \
         -mg_levels_pc_type jacobi -snes_monitor -log_view
 
-    # One GPU per rank: PETSc built with CUDA (e.g. PETSc.set_library!(:cuda)) and
-    # CUDA.jl, or `-gpu hip` with HIP and AMDGPU.jl
+  On a GPU, with a PETSc built for CUDA (PETSc.set_library!(:cuda)) and CUDA.jl
+  loaded, or -gpu hip with AMDGPU.jl:
+
     julia --project dmda/ex19.jl -gpu cuda -da_grid_x 257 -da_grid_y 257 \
         -pc_type mg -pc_mg_levels 4 -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi
 
-  Physical parameters: -lidvelocity, -prandtl, -grashof.
+  The physical parameters are -lidvelocity, -prandtl and -grashof.
 =#
 using PETSc, MPI, KernelAbstractions, Printf
 using LinearAlgebra: norm
@@ -53,8 +55,9 @@ const U, V, Ω, T = 1, 2, 3, 4   # the four unknowns at every grid point
 # The residual (F_u, F_v, F_ω, F_T) at global grid point (i, j), with every
 # equation multiplied by hx hy, as in ex19.c. The point is at (a, b) in the
 # ghosted array x_ghost, which also holds its neighbors.
-# The helpers are anonymous functions (`f = q -> ...`): Julia would create a named
-# one (`f(q) = ...`) before its variables are set and box them, which GPUs reject.
+# The helpers below are written `f = q -> ...` on purpose: a local `f(q) = ...`
+# is defined before the variables it uses, Julia boxes them, and a GPU kernel
+# can't take a box.
 @inline function cavity_residual(x_ghost, a, b, i, j, grid, params)
     hx, hy = grid.hx, grid.hy
     # X(q) is unknown q at this point, X(q, di, dj) at the neighbor (i + di, j + dj)
@@ -111,18 +114,18 @@ end
 # The grid of one multigrid level, as this rank sees it
 function grid_metrics(dm)
     mx, my = PETSc.info(dm).global_size
-    own = PETSc.corners(dm)                 # the points this rank owns
-    ghost = PETSc.ghost_corners(dm)         # the same, plus one layer of neighbors
-    return (;
-        mx, my,                             # points in the whole grid
-        hx = 1 / (mx - 1), hy = 1 / (my - 1),
-        i_first = own.lower[1], j_first = own.lower[2],   # global index of this rank's first point
-        nx = own.size[1], ny = own.size[2],               # number of points this rank owns
-        # The ghosted array starts with the neighbor layer, except at a wall:
-        # this rank's first point sits at (1 + i_shift, 1 + j_shift) in it.
-        i_shift = own.lower[1] - ghost.lower[1], j_shift = own.lower[2] - ghost.lower[2],
-        nx_ghost = ghost.size[1], ny_ghost = ghost.size[2],
-    )
+    own = PETSc.corners(dm)
+    ghost = PETSc.ghost_corners(dm)
+
+    # The ghosted array starts with a layer of neighbors, except at a wall, so
+    # this rank's first point sits at (1 + i_shift, 1 + j_shift) in it
+    i_shift, j_shift = Tuple(own.lower - ghost.lower)
+
+    return (; mx, my, hx = 1 / (mx - 1), hy = 1 / (my - 1),
+              i_first = own.lower[1], j_first = own.lower[2],
+              nx = own.size[1], ny = own.size[2],
+              nx_ghost = ghost.size[1], ny_ghost = ghost.size[2],
+              i_shift, j_shift)
 end
 
 # F = F(x) on the grid of dm, any multigrid level. The kernel needs the
@@ -150,9 +153,12 @@ end
 function initial_guess!(x, da, params)
     grid = grid_metrics(da)
     PETSc.with_local_array!(x; read = false, memtype = :host) do x_array
-        X = reshape(x_array, 4, grid.nx, grid.ny)   # X[q, i, j]: unknown q at point (i, j)
+        X = reshape(x_array, 4, grid.nx, grid.ny)
         fill!(X, 0)
-        params.grashof > 0 && (X[T, :, :] .= (grid.i_first - 1 .+ (0:grid.nx - 1)) .* grid.hx)
+        if params.grashof > 0
+            # T = x
+            X[T, :, :] .= (grid.i_first - 1 .+ (0:grid.nx - 1)) .* grid.hx
+        end
     end
     return x
 end
@@ -184,20 +190,24 @@ function fd_jacobian_setup(da, x)
     # takes an Array and reads device memory for a device matrix, so on the GPU
     # it gets an Array over the device memory, which Julia code must never index.
     vals = to_device(zeros(coloring.nnz_coo))
-    coo_vals = gpu == "none" ? vals :
-        unsafe_wrap(Array, Ptr{Float64}(UInt(pointer(vals))), length(vals))
+    if gpu == "none"
+        coo_vals = vals
+    else
+        coo_vals = unsafe_wrap(Array, Ptr{Float64}(UInt(pointer(vals))), length(vals))
+    end
 
-    return (; J, vals, coo_vals,
-              # for each color: the columns to perturb, the COO entries they
-              # fill, and the residual rows those entries come from
-              cols  = map(to_device, coloring.perturb_cols_1b),
-              slots = map(to_device, coloring.coo_idxs_1b),
-              rows  = map(to_device, coloring.local_rows_1b),
-              # x + h eₖ, F(x) and F(x + h eₖ)
-              x1 = similar(x), f0 = similar(x), f1 = similar(x),
-              # shortcut: h is not scaled by |xₖ|, fine for unknowns of order 1;
-              # scale it per column for problems with large values
-              h = sqrt(eps()))
+    # For each color: the columns to perturb, the COO entries they fill and the
+    # residual rows those entries come from
+    cols  = map(to_device, coloring.perturb_cols_1b)
+    slots = map(to_device, coloring.coo_idxs_1b)
+    rows  = map(to_device, coloring.local_rows_1b)
+
+    # Not scaled by |xₖ|, which is fine while the unknowns are of order 1
+    h = sqrt(eps())
+
+    # x1 = x + h eₖ, f0 = F(x) and f1 = F(x + h eₖ)
+    return (; J, vals, coo_vals, cols, slots, rows, h,
+              x1 = similar(x), f0 = similar(x), f1 = similar(x))
 end
 
 # Fill fd.vals with the finite-difference Jacobian at x. Every rank evaluates
@@ -226,7 +236,7 @@ function fd_jacobian!(fd, dm, x, params)
     return nothing
 end
 
-# -gpu cuda or -gpu hip: defines gpu, backend and gpu_options
+# Defines gpu, backend and gpu_options() from -gpu
 include(joinpath(@__DIR__, "..", "gpu.jl"))
 
 # A copy of the array `a` in the memory of `backend`
@@ -234,34 +244,33 @@ to_device(a) = copyto!(KA.allocate(backend, eltype(a), size(a)), a)
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
 # ============================================================================
 #   Solve
 # ============================================================================
-"""
-    solve_ex19(N = 25; lidvelocity = 1/(mx·my), prandtl = 1, grashof = 1, opts...)
-
-Solve the driven cavity on an `N × N` grid (`-da_grid_x` and `-da_refine` change it); `opts` are PETSc options for the DMDA and the SNES.
-The lid velocity defaults to 1/(mx·my) of the final grid, as in ex19.c, and stays the same on every multigrid level.
-Returns `(; grid, params, fnorm0, fnorm, niter)`, with the residual norm before and after the solve.
-"""
-function solve_ex19(N = 25; lidvelocity = nothing, prandtl = 1.0, grashof = 1.0, opts...)
+# Driven cavity on an N × N grid (-da_grid_x and -da_refine change it). The lid
+# velocity defaults to 1/(mx·my) of the final grid, as in ex19.c.
+function solve_ex19(N; prandtl = get(db, :prandtl, 1.0),
+                        grashof = get(db, :grashof, 1.0),
+                        opts...)
     comm = MPI.COMM_WORLD
-    opts = (; opts..., gpu_options...)
     da = PETSc.DMDA(
         petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (N, N), 4;
-        stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...,
+        stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts..., gpu_options()...,
     )
     snes = PETSc.SNES(petsclib, comm; opts...)
     PETSc.set_dm!(snes, da)
 
     grid = PETSc.info(da).global_size
-    lid = isnothing(lidvelocity) ? 1 / prod(grid) : lidvelocity
+    lid = get(db, :lidvelocity, 1 / prod(grid))
     params = (; lid, prandtl, grashof)
 
     x = initial_guess!(PETSc.global_vec(da), da, params)
     F = similar(x)
-    PETSc.set_function!((F, snes, x) -> residual!(F, PETSc.dm(snes), x, params), snes, F)
+    PETSc.set_function!(snes, F) do F, snes, x
+        residual!(F, PETSc.dm(snes), x, params)
+    end
 
     # Multigrid calls this for every level, each with its own SNES and DM: on
     # the finest grid (da) the kernels above fill the Jacobian, on coarser grids
@@ -289,20 +298,14 @@ function solve_ex19(N = 25; lidvelocity = nothing, prandtl = 1.0, grashof = 1.0,
     return (; grid, params, fnorm0, fnorm, niter)
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(cli)
-    db = PETSc.global_options(petsclib)
-    lid = get(db, :lidvelocity, nothing)
-    params = (; lidvelocity = isnothing(lid) ? nothing : parse(Float64, lid), prandtl = get(db, :prandtl, 1.0), grashof = get(db, :grashof, 1.0))
+if abspath(PROGRAM_FILE) == @__FILE__
     # 25 × 25 by default, the grid of ex19.c's tests (4 × 4 refined three times)
-    r = solve_ex19(get(db, :N, 25); opts..., params...)
-    # ex19.c's defaults and its reference output, snes/tutorials/output/ex19_1.out
+    r = solve_ex19(get(db, :N, 25))
+    # Check against ex19.c's reference output only for its parameters
     if r.grid == (25, 25) && r.params == (; lid = 1 / 625, prandtl = 1.0, grashof = 1.0)
-        isapprox(r.fnorm0, 0.0406612; rtol = 1e-5) ||
-            error("initial residual norm $(r.fnorm0), ex19.c has 0.0406612")
+        isapprox(r.fnorm0, 0.0406612; rtol = 1e-5) || error("initial residual norm $(r.fnorm0), ex19.c has 0.0406612")
         r.niter == 2 || error("Newton took $(r.niter) iterations, ex19.c takes 2")
-        # ex19.c's own 4 × 4 grid: on 4 ranks some ranks own no column of some
-        # colors, which the Jacobian must still get right
+        # On 4 ranks some ranks own no column of some colors, and the Jacobian must still be right
         r4 = solve_ex19(4)
         r4.niter == 2 || error("Newton took $(r4.niter) iterations on the 4 × 4 grid, not 2")
     end

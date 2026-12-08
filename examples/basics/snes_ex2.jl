@@ -1,15 +1,15 @@
 #=
-  snes_ex2.jl: Newton's method for u″ + u² = f on [0, 1], after PETSc's snes/tutorials/ex2.c
+  snes_ex2.jl: Newton's method for u″ + u² = 6x + x⁶ on [0, 1], u(0) = 0, u(1) = 1.
+  After PETSc's snes/tutorials/ex2.c.
 
-    u″ + u² = 6x + x⁶,   u(0) = 0,   u(1) = 1,   exact u = x³
   Central differences on n points. The Jacobian tridiag(1, −2 + 2h²uᵢ, 1)/h² is
-  coded by hand, or with -ad_jacobian computed by ForwardDiff from the residual.
-  The ForwardDiff Jacobian is dense, which is fine for a few dozen points;
-  dmstag/dmstag_stokes.jl has one that follows the stencil. Serial: the matrix
-  is built from a Julia SparseMatrixCSC.
+  written out by hand; with -ad_jacobian ForwardDiff computes it from the
+  residual instead. That Jacobian is dense, which is fine for a few dozen points
+  (dmstag/dmstag_stokes.jl shows one that follows the stencil). The matrix comes
+  from a Julia SparseMatrixCSC, so the example is serial.
 
-  Check: the central second difference is exact for a cubic, so the discrete
-  solution is x³ up to the Newton tolerance.
+  The exact solution is x³, and the second difference of a cubic is exact, so
+  the discrete solution must match x³ to the Newton tolerance.
 
   Usage (from the examples/ directory):
     julia --project basics/snes_ex2.jl -snes_monitor
@@ -21,11 +21,10 @@ using SparseArrays: sparse
 
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
-
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
-# The residual: the boundary values, and u″ + u² − f inside
 function residual!(F, u, x)
     h = step(x)
     F[1] = u[1]
@@ -48,39 +47,33 @@ function hand_jacobian!(J, u, x)
     return J
 end
 
-# Only the nonzeros go in: the matrix has the tridiagonal pattern
-ad_jacobian!(J, u, x) = copyto!(J, sparse(jacobian(v -> residual!(similar(v), v, x), u)))
+# ForwardDiff gives a dense matrix; sparse() drops its zeros, and the rest
+# fits the tridiagonal pattern of J
+function ad_jacobian!(J, u, x)
+    dense = jacobian(v -> residual!(similar(v), v, x), u)
+    return copyto!(J, sparse(dense))
+end
 
-"""
-    solve_snes_ex2(n = 21; ad_jacobian = false, opts...)
-
-Solve on `n` points from the initial guess u = 0.5; `opts` are PETSc options for the SNES.
-Returns `(; u, niter)`.
-"""
-function solve_snes_ex2(n = 21; ad_jacobian = false, opts...)
+# Solution and Newton iterations on n points, from the initial guess u = 0.5
+function solve_snes_ex2(n; ad_jacobian = get(db, :ad_jacobian, false), opts...)
     x = range(0, 1; length = n)
     jacobian! = ad_jacobian ? ad_jacobian! : hand_jacobian!
-
-    # The matrix gets the tridiagonal pattern of the hand-coded Jacobian
-    pattern = sparse(hand_jacobian!(zeros(n, n), zeros(n), x) .!= 0)
-    J = PETSc.PetscMat(petsclib, MPI.COMM_SELF, Float64.(pattern))
+    # J gets the nonzero pattern of the hand-written Jacobian
+    pattern = hand_jacobian!(zeros(n, n), zeros(n), x) .!= 0
+    J = PETSc.PetscMat(petsclib, MPI.COMM_SELF, sparse(Float64.(pattern)))
     u = PETSc.PetscVec(petsclib, fill(0.5, n))
     F = PETSc.PetscVec(petsclib, zeros(n))
 
     snes = PETSc.SNES(petsclib, MPI.COMM_SELF; snes_rtol = 1e-12, opts...)
-
     PETSc.set_function!(snes, F) do F, _, u
         PETSc.with_local_array!((F, u); write = (true, false)) do F, u
             residual!(F, u, x)
         end
     end
-
     PETSc.set_snes_jacobian!(snes, J) do J, _, u
-        # u[:] copies the iterate into a Vector; J[i, j] = v sets one entry
         jacobian!(J, u[:], x)
         PETSc.assemble!(J)
     end
-
     PETSc.solve!(u, snes)
 
     result = (; u = u[:], niter = PETSc.iteration_number(snes))
@@ -88,9 +81,11 @@ function solve_snes_ex2(n = 21; ad_jacobian = false, opts...)
     return result
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    r = solve_snes_ex2(; ad_jacobian = get(PETSc.global_options(petsclib), :ad_jacobian, false))
-    max_error = maximum(abs.(r.u .- range(0, 1; length = length(r.u)) .^ 3))
+if abspath(PROGRAM_FILE) == @__FILE__
+    n = 21
+    r = solve_snes_ex2(n)
+    x = range(0, 1; length = n)
+    max_error = maximum(abs.(r.u .- x .^ 3))
     @printf("%d Newton iterations, max |u − x³| = %.3e\n", r.niter, max_error)
     max_error < 1e-10 || error("u differs from x³ by $max_error")
     PETSc.finalize(petsclib)

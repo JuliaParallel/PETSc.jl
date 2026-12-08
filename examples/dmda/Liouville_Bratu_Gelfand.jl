@@ -1,19 +1,18 @@
 # INCLUDE IN MPI TEST
 #=
-  Liouville_Bratu_Gelfand.jl: −∇²ψ = λ e^ψ in 1, 2 or 3 dimensions with Newton's method
-  The Bratu problem, as in PETSc snes/tutorials/ex5.c (2-D) and ex14.c (3-D)
+  Liouville_Bratu_Gelfand.jl: the Bratu problem −∇²ψ = λ e^ψ on the unit
+  interval, square or cube, ψ = 0 on the boundary, solved with Newton.
+  PETSc's snes/tutorials/ex5.c (2-D) and ex14.c (3-D) solve the same problem.
 
-    −∇²ψ − λ e^ψ = 0 on the unit interval, square or cube,   ψ = 0 on the boundary
-  It has solutions for λ below a critical value (about 3.51 in 1-D and 6.81 in
-  2-D); Newton from ψ = 0 finds the lower one. Central finite differences on
-  N points per direction; SNES with the analytic Jacobian, assembled from COO
-  entries.
+  Solutions exist for λ below a critical value (about 3.51 in 1-D, 6.81 in 2-D),
+  and Newton from ψ = 0 finds the lower branch. Central differences on N points
+  per direction, analytic Jacobian assembled from COO entries.
 
-  Check: in 1-D the exact solution is
+  In 1-D the exact solution is
     ψ(x) = −2 ln[cosh((x − ½) θ/2) / cosh(θ/4)],   θ = √(2λ) cosh(θ/4)
-  (smallest root θ), and the max error falls as h². In 2-D and 3-D the maximum
-  of ψ on N, 2N − 1 and 4N − 3 points converges as h², from Richardson
-  extrapolation. The script runs the three grids and checks the order.
+  with θ the smallest root, and the max error must fall as h². In 2-D and 3-D
+  the script checks h² convergence of max ψ instead, by Richardson
+  extrapolation over N, 2N − 1 and 4N − 3 points.
 
   Usage (from the examples/ directory):
     julia --project dmda/Liouville_Bratu_Gelfand.jl -dim 1 -lambda 3.5
@@ -25,21 +24,26 @@ using LinearAlgebra: norm
 
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
 # ============================================================================
 #   Physics
 # ============================================================================
-# The 1-D exact solution, with θ from the fixed-point iteration θ ← √(2λ) cosh(θ/4),
-# which converges to the smallest root from θ = 0
-function bratu_1d_exact(λ)
+# Smallest root of θ = √(2λ) cosh(θ/4): the fixed-point iteration from θ = 0
+# converges to it
+function bratu_θ(λ)
     θ = 0.0
     for _ in 1:1000
         θ_new = sqrt(2λ) * cosh(θ / 4)
-        abs(θ_new - θ) < 1e-15 * θ_new && return x -> -2log(cosh((x - 0.5) * θ / 2) / cosh(θ / 4))
+        abs(θ_new - θ) < 1e-15 * θ_new && return θ_new
         θ = θ_new
     end
     throw(ArgumentError("no 1-D solution for λ = $λ: the critical value is about 3.51"))
 end
+
+bratu_1d_exact(x, θ) = -2log(cosh((x - 0.5) * θ / 2) / cosh(θ / 4))
 
 # ============================================================================
 #   Discretization on the DMDA
@@ -61,8 +65,9 @@ function bratu_row(ψ, I, N, h, λ)
     e = ntuple(d -> unit(d, length(h)), length(h))
     F = sum(d -> w[d] * (2ψ[I] - ψ[I - e[d]] - ψ[I + e[d]]), eachindex(h)) - source
     diagonal = (I, 2sum(w) - source)
-    neighbors = ntuple(k -> (I + (-1)^k * e[(k + 1) ÷ 2], -w[(k + 1) ÷ 2]), 2length(h))
-    return F, (diagonal, neighbors...)
+    lower = ntuple(d -> (I - e[d], -w[d]), length(h))
+    upper = ntuple(d -> (I + e[d], -w[d]), length(h))
+    return F, (diagonal, lower..., upper...)
 end
 
 # Call f(I, row) for each point I this rank owns, with ψ from the global Vec x
@@ -73,7 +78,9 @@ function foreach_row(f, dm, x, λ)
     PETSc.with_local_array!(x_local; write = false) do x_array
         ψ = grid_array(x_array, PETSc.ghost_corners(dm))
         own = PETSc.corners(dm)
-        foreach(I -> f(I, bratu_row(ψ, I, N, h, λ)), own.lower:own.upper)
+        for I in own.lower:own.upper
+            f(I, bratu_row(ψ, I, N, h, λ))
+        end
     end
     PETSc.destroy!(x_local)
 end
@@ -93,7 +100,9 @@ function jacobian!(J, dm, x, λ)
     rows, cols, vals = Int[], Int[], Float64[]
     foreach_row(dm, x, λ) do I, (_, entries)
         for (K, value) in entries
-            push!(rows, index[I]); push!(cols, index[K]); push!(vals, value)
+            push!(rows, index[I])
+            push!(cols, index[K])
+            push!(vals, value)
         end
     end
     # The pattern is set at every call: a multigrid level brings its own matrix
@@ -105,19 +114,12 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-const petsclib = PETSc.getlib(; PetscScalar = Float64)
-PETSc.initialize(petsclib; options = cli)
-
-"""
-    solve_bratu(N = 17; dim = 2, lambda = 3, opts...)
-
-Solve the Bratu problem on `N` points per direction in `dim` dimensions; `opts` are PETSc options for the DMDA and the SNES.
-Returns `(; N, niter, ψ_max, max_error)`, where `max_error` is the error against the exact solution in 1-D and `nothing` otherwise.
-"""
-function solve_bratu(N = 17; dim = 2, lambda = 3.0, opts...)
-    comm = MPI.COMM_WORLD
-    λ = lambda
+# Max ψ on N points per direction, and in 1-D the max error (nothing otherwise)
+function solve_bratu(N; dim = get(db, :dim, 2), lambda = get(db, :lambda, 3.0), opts...)
     1 <= dim <= 3 || throw(ArgumentError("-dim takes 1, 2 or 3, got $dim"))
+    λ = lambda
+    comm = MPI.COMM_WORLD
+
     da = PETSc.DMDA(
         petsclib, comm, ntuple(_ -> PETSc.DM_BOUNDARY_NONE, dim), ntuple(_ -> N, dim), 1;
         stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...,
@@ -126,22 +128,27 @@ function solve_bratu(N = 17; dim = 2, lambda = 3.0, opts...)
     PETSc.set_dm!(snes, da)
 
     F, J = PETSc.global_vec(da), PETSc.PetscMat(da)
-    PETSc.set_function!((F, snes, x) -> residual!(F, PETSc.dm(snes), x, λ), snes, F)
-    PETSc.set_snes_jacobian!((J, snes, x) -> jacobian!(J, PETSc.dm(snes), x, λ), snes, J)
+    PETSc.set_function!(snes, F) do F, snes, x
+        residual!(F, PETSc.dm(snes), x, λ)
+    end
+    PETSc.set_snes_jacobian!(snes, J) do J, snes, x
+        jacobian!(J, PETSc.dm(snes), x, λ)
+    end
 
     x = PETSc.global_vec(da)
     fill!(x, 0)
     PETSc.solve!(x, snes)
     niter = PETSc.iteration_number(snes)
-    ψ_max = norm(x, Inf)                    # ψ > 0 inside
+    # ψ is positive inside, so its max norm is max ψ
+    ψ_max = norm(x, Inf)
 
-    # 1-D: max |ψ − ψ_exact| over the points
     max_error = nothing
     if dim == 1
-        ψ_exact = bratu_1d_exact(λ)
+        θ = bratu_θ(λ)
         own = PETSc.corners(da)
+        xs = (own.lower[1]-1:own.upper[1]-1) ./ (N - 1)
         local_error = PETSc.with_local_array!(x; write = false) do x_array
-            maximum(abs.(x_array .- ψ_exact.(((own.lower[1]:own.upper[1]) .- 1) ./ (N - 1))))
+            maximum(abs.(x_array .- bratu_1d_exact.(xs, θ)))
         end
         max_error = MPI.Allreduce(local_error, max, comm)
     end
@@ -150,20 +157,18 @@ function solve_bratu(N = 17; dim = 2, lambda = 3.0, opts...)
         @printf("%d-D, N = %d, λ = %g: %d Newton iterations, max ψ = %.10f\n", dim, N, λ, niter, ψ_max)
     end
     foreach(PETSc.destroy!, (x, J, F, snes, da))
-    return (; N, niter, ψ_max, max_error)
+    return (; ψ_max, max_error)
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(cli)
-    db = PETSc.global_options(petsclib)
+if abspath(PROGRAM_FILE) == @__FILE__
     N = get(db, :N, 17)
-    params = (; dim = get(db, :dim, 2), lambda = get(db, :lambda, 3.0))
-    r = [solve_bratu(n; opts..., params...) for n in (N, 2N - 1, 4N - 3)]
-    # h halves from one grid to the next: errors e₁/e₂ = 2^p in 1-D, and in
-    # Richardson form (ψ₁ − ψ₂)/(ψ₂ − ψ₃) = 2^p for ψ_max in any dimension
-    order = isnothing(r[1].max_error) ?
-        log2((r[1].ψ_max - r[2].ψ_max) / (r[2].ψ_max - r[3].ψ_max)) :
-        log2(r[2].max_error / r[3].max_error)
+    r = [solve_bratu(n) for n in (N, 2N - 1, 4N - 3)]
+    # h halves from grid to grid, so e₂/e₃ = 2^p, and for max ψ (ψ₁ − ψ₂)/(ψ₂ − ψ₃) = 2^p
+    if isnothing(r[1].max_error)
+        order = log2((r[1].ψ_max - r[2].ψ_max) / (r[2].ψ_max - r[3].ψ_max))
+    else
+        order = log2(r[2].max_error / r[3].max_error)
+    end
     MPI.Comm_rank(MPI.COMM_WORLD) == 0 && @printf("Observed order %.3f, expected 2\n", order)
     1.8 < order < 2.2 || error("observed order $order, expected 2")
     PETSc.finalize(petsclib)

@@ -3,10 +3,9 @@
 # order, or an exact solution in the element space) and exits with an error
 # when the check fails.
 using PETSc
-using PETSc: LibPETSc
 using Test
 
-using .PETScTestUtils: run_script
+using .PETScTestUtils: has_mumps, run_script
 
 const DMPLEX = joinpath(pkgdir(PETSc), "examples", "dmplex")
 
@@ -15,9 +14,7 @@ const P1_DISC = `-pres_petscspace_poly_tensor 0 -pres_petscdualspace_lagrange_co
 
 # The 3D Stokes examples factor the velocity block with MUMPS, which a PETSc
 # built without it (scripts/build_petsc.sh) lacks: there they use PETSc's LU
-const VELOCITY_LU =
-    LibPETSc.PetscHasExternalPackage(PETSc.getlib(; PetscScalar = Float64), "mumps") ? `` :
-    `-fieldsplit_velocity_pc_factor_mat_solver_type petsc`
+const VELOCITY_LU = has_mumps() ? `` : `-fieldsplit_velocity_pc_factor_mat_solver_type petsc`
 
 @testset "dmplex examples with options" begin
     @testset "ex12.jl $args" for args in (

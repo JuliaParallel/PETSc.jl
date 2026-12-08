@@ -2,9 +2,9 @@ module PETScTestUtils
 
 using Libdl
 using MPI: mpiexec
-using PETSc: LibPETSc
+using PETSc: PETSc, LibPETSc
 
-export find_sources, run_script, without_petsc_traceback
+export find_sources, has_mumps, run_script, without_petsc_traceback
 
 function find_sources(path::String, sources = String[])
     if isdir(path)
@@ -36,6 +36,10 @@ function run_script(file, args = ``; nranks = nothing)
     unused && println(stderr, "run_script: $(basename(file)) left options unread")
     return ok && !unused
 end
+
+# Whether the PETSc in use has MUMPS: PETSc_jll does, the build of
+# scripts/build_petsc.sh doesn't
+has_mumps() = LibPETSc.PetscHasExternalPackage(PETSc.getlib(; PetscScalar = Float64), "mumps")
 
 # Runs `f()` with PETSc's return-only error handler, so an error raised on purpose
 # fails the call as usual without printing PETSc's traceback to stderr

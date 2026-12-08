@@ -1,8 +1,8 @@
 # EXCLUDE FROM TESTING
-# Pieces shared by the PetscFE Stokes examples ex62, ex69 and ex62b: the mass
-# equation, the velocity–pressure coupling, the wiring of the residual and the
-# Jacobian, the default solver and the L² error of one field. Field 0 is the
-# velocity, field 1 the pressure. Include it once `petsclib` and `PetscInt` exist.
+# What the PetscFE Stokes examples (ex62, ex69, ex62b) share: the mass equation,
+# the velocity–pressure coupling, the residual and Jacobian setup, the default
+# solver and the L² error of one field. Field 0 is the velocity, field 1 the
+# pressure. Include it after `petsclib` and `PetscInt` are defined.
 
 # f0 = −∇·u
 function f0_p(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f0)
@@ -68,14 +68,22 @@ const SCHUR_LU = (
     ksp_rtol                               = "1e-10",
 )
 
-# SCHUR_LU and `extra` under `opts`, unless `opts` choose a solver with -ksp_type or
-# -pc_type: a run that picks its own solver gets exactly that
-solver_options(opts, extra::NamedTuple = (;)) =
-    haskey(opts, :pc_type) || haskey(opts, :ksp_type) ? opts : merge(SCHUR_LU, extra, opts)
+# SCHUR_LU and `extra` under `opts`, unless `opts` or the command line pick a
+# solver with -ksp_type or -pc_type: then the run gets exactly that
+function solver_options(opts, extra = (;))
+    opts = NamedTuple(opts)
+    db = PETSc.global_options(petsclib)
+    chosen(key) = haskey(opts, key) || get(db, key, nothing) !== nothing
+    if chosen(:ksp_type) || chosen(:pc_type)
+        return opts
+    end
+    return merge(SCHUR_LU, extra, opts)
+end
 
-# L² error of field `field` of `u`, on the subDM of that field. The pressure is
-# first shifted by ∫offset dx / volume: the null space leaves its constant
-# undetermined. A nodal shift shifts a Lagrange function.
+# L² error of field `field` of `u`, on the subDM of that field. The null space
+# leaves the pressure free up to a constant, so it is first shifted by
+# ∫offset dx / volume. Lagrange basis functions sum to 1, so shifting the nodal
+# values shifts p by the same amount.
 function field_l2diff!(u, dm, field, exact; offset = pressure_density_ptr, volume = 1.0)
     is, sub = LibPETSc.DMCreateSubDM(petsclib, dm, 1, PetscInt[field])
     usub = LibPETSc.VecGetSubVector(petsclib, u, is)

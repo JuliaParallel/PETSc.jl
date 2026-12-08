@@ -384,7 +384,7 @@ Each run checks itself:
 | `bg` | pure shear on the walls, uniform material | τ_II = 2η ε_II (1 − r^k) in every cell after k steps, for any `n` and `G` |
 
 ```bash
-julia --project=examples examples/dmplex/ex62b.jl -dm_refine 2
+julia --project=examples examples/dmplex/ex62b.jl -refine 2
 julia --project=examples examples/dmplex/ex62b.jl -sol bg -n_bg 3 -G_bg 1 -dt 0.1 -nsteps 10
 mpiexec -n 4 julia --project=examples examples/dmplex/ex62b.jl -dim 3 -mesh_h 0.5 -sol bg
 julia --project=examples examples/dmplex/ex62b_sinking.jl -dt 0.01 -nsteps 20 -vtk_output sinking.vtu

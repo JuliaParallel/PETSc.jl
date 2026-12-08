@@ -1,23 +1,27 @@
 # EXCLUDE FROM TESTING
-# The model of ex62b.jl and ex62b_sinking.jl: Stokes flow with a power-law Maxwell
-# rheology on Ω = (−1, 1)^dim with an inclusion of radius R at the origin, meshed
-# by Gmsh. The equations are in ex62b.jl's header. Include it once `petsclib` and
-# `PetscInt` exist and stokes_fe.jl is included.
+# The model behind ex62b.jl and ex62b_sinking.jl: Stokes flow with a power-law
+# Maxwell rheology on Ω = (−1, 1)^dim around an inclusion of radius R at the
+# origin, meshed by Gmsh. ex62b.jl's header has the equations. Include it after
+# stokes_fe.jl.
 import ForwardDiff
 import Gmsh: gmsh
 
 # ============================================================================
 #   Rheology
 # ============================================================================
-# PETSc's residual is ∫ v·f0 + ∇v:f1 dx per field; for the momentum equation
-# f0 = −f and f1 = τ − pI. Gradients are component-major, u_x[c*dim + d + 1] =
-# ∂u_c/∂x_d (0-based c, d). The auxiliary field a holds the phase, then τ_old
-# (dim² components). The constants are η₀, ε₀, n, η_min, η_max, ρ, G of the
-# matrix, the same of the inclusion, g, Δt.
+# For the momentum equation f0 = −f and f1 = τ − pI. The auxiliary field a holds
+# the phase, then τ_old (dim² components). The constants c are the LAW of the
+# matrix, the LAW of the inclusion, g and Δt.
 const LAW = (:η₀, :ε₀, :n, :η_min, :η_max, :ρ, :G)
-material(c, phase, k) = c[length(LAW)*(phase-1)+k]
-gravity(c) = c[2length(LAW)+1]
+gravity(c)  = c[2length(LAW)+1]
 timestep(c) = c[2length(LAW)+2]
+constants(matrix, inclusion, g, Δt) = [collect(values(matrix)); collect(values(inclusion)); g; Δt]
+
+# The LAW of phase 1 (matrix) or 2 (inclusion)
+function law(c, phase)
+    offset = length(LAW) * (phase - 1)
+    return NamedTuple{LAW}(ntuple(k -> c[offset+k], length(LAW)))
+end
 
 phase_of(a, aOff) = round(Int, real(a[aOff[1]+1]))
 old_stress(a, aOff, dim) = [real(a[aOff[2]+k]) for k in 1:dim*dim]
@@ -26,7 +30,7 @@ strain_rate(u_x, dim) = [(u_x[i*dim+j+1] + u_x[j*dim+i+1]) / 2 for i in 0:dim-1 
 
 # η_ve and r of one backward Euler step of the Maxwell model, with the creep law at ε_II
 function maxwell_factors(ε, c, phase)
-    η₀, ε₀, n, η_min, η_max, _, G = ntuple(k -> material(c, phase, k), length(LAW))
+    (; η₀, ε₀, n, η_min, η_max, G) = law(c, phase)
     # ε_II = √(½ ε:ε), regularized so that ∂η/∂ε stays finite at ε = 0
     εII = sqrt(sum(abs2, ε) / 2 + (1e-30 * ε₀)^2)
     η = 1 / (1 / (η₀ * (εII / ε₀)^(1 / n - 1)) + 1 / η_max) + η_min
@@ -42,7 +46,8 @@ end
 
 # f1 = τ − pI
 function f1_u(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f1)
-    τ = deviatoric_stress(strain_rate(u_x, dim), old_stress(a, aOff, dim), c, phase_of(a, aOff))
+    τ_old, phase = old_stress(a, aOff, dim), phase_of(a, aOff)
+    τ = deviatoric_stress(strain_rate(u_x, dim), τ_old, c, phase)
     p = u[uOff[2]+1]
     for i in 0:dim-1, j in 0:dim-1
         f1[i*dim+j+1] = τ[i*dim+j+1] - (i == j ? p : 0)
@@ -53,7 +58,8 @@ end
 # ∂f1_ij/∂(∂u_k/∂x_l) = ∂τ_ij/∂(∂u_k/∂x_l), ε(u) and the creep law differentiated together
 function g3_uu(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g3)
     τ_old, phase = old_stress(a, aOff, dim), phase_of(a, aOff)
-    J = ForwardDiff.jacobian(g -> deviatoric_stress(strain_rate(g, dim), τ_old, c, phase), [u_x[k] for k in 1:dim*dim])
+    τ(∇u) = deviatoric_stress(strain_rate(∇u, dim), τ_old, c, phase)
+    J = ForwardDiff.jacobian(τ, [u_x[k] for k in 1:dim*dim])
     for i in 0:dim-1, j in 0:dim-1, k in 0:dim-1, l in 0:dim-1
         g3[((i*dim+k)*dim+j)*dim+l+1] = J[i*dim+j+1, k*dim+l+1]
     end
@@ -62,12 +68,17 @@ end
 
 # Weight 1/η_ve of the pressure mass matrix in the preconditioner
 function g0_pp(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g0)
-    g0[1] = 1 / maxwell_factors(strain_rate(u_x, dim), c, phase_of(a, aOff))[1]
+    η_ve, _ = maxwell_factors(strain_rate(u_x, dim), c, phase_of(a, aOff))
+    g0[1] = 1 / η_ve
     return
 end
 
 # The next auxiliary field: the phase, and τ = 2η_ve ε(u) + r τ_old of the step just solved
-keep_phase(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, out) = (out[1] = a[aOff[1]+1]; nothing)
+function keep_phase(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, out)
+    out[1] = a[aOff[1]+1]
+    return
+end
+
 function next_stress(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, τ)
     τ .= deviatoric_stress(strain_rate(u_x, dim), old_stress(a, aOff, dim), c, phase_of(a, aOff))
     return
@@ -119,7 +130,10 @@ end
 
 # Rank 0 writes the mesh; DMPlex reads it there and distributes it
 function load_inclusion_mesh(comm; dim, h, h_inclusion, R, opts...)
-    file = MPI.Comm_rank(comm) == 0 ? inclusion_mesh(tempname() * ".msh"; dim, h, h_inclusion, R) : ""
+    file = ""
+    if MPI.Comm_rank(comm) == 0
+        file = inclusion_mesh(tempname() * ".msh"; dim, h, h_inclusion, R)
+    end
     file = MPI.bcast(file, 0, comm)
     dm = PETSc.DMPlex(petsclib, comm; dm_plex_filename = file, opts...)
     MPI.Comm_rank(comm) == 0 && rm(file)
@@ -132,8 +146,9 @@ end
 # ============================================================================
 # Discontinuous Lagrange FE: P_degree on quadrilaterals and hexahedra, not Q_degree
 function discontinuous_fe(dim, ncomp, degree, prefix)
-    opts = PETSc.PetscOptions(petsclib; Symbol(prefix, "petscdualspace_lagrange_continuity") => 0,
-        Symbol(prefix, "petscspace_poly_tensor") => 0)
+    continuity = Symbol(prefix, "petscdualspace_lagrange_continuity")
+    tensor     = Symbol(prefix, "petscspace_poly_tensor")
+    opts = PETSc.PetscOptions(petsclib; continuity => 0, tensor => 0)
     fe = PETSc.with_options(opts) do
         PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, ncomp, false; degree, prefix)
     end
@@ -189,23 +204,31 @@ function stress_range(aux, dim, comm)
         [sqrt(sum(abs2, cell[2:end]) / 2) for cell in eachcol(reshape(a, 1 + dim^2, :))]
     end
     # init: a rank may own no cells
-    return MPI.Allreduce(minimum(τII; init = Inf), min, comm), MPI.Allreduce(maximum(τII; init = -Inf), max, comm)
+    τII_min = MPI.Allreduce(minimum(τII; init = Inf), min, comm)
+    τII_max = MPI.Allreduce(maximum(τII; init = -Inf), max, comm)
+    return τII_min, τII_max
 end
 
-"""
-    inclusion_problem(comm; dim, h, h_inclusion, R, constants, f0_u, u_b, vel_degree, pres_degree, opts...)
-
-The Gmsh mesh, the Stokes problem with momentum term `f0_u` and wall velocity `u_b`, the auxiliary field [phase, τ_old] and a SNES with `opts`.
-Returns `(; dm, dm_aux, aux, aux_next, fe_u, snes, u)`; the caller destroys them.
-"""
-function inclusion_problem(comm; dim, h, h_inclusion, R, constants, f0_u, u_b, vel_degree, pres_degree, opts...)
-    dm = load_inclusion_mesh(comm; dim, h, h_inclusion, R, opts...)
+# Everything a solve needs: the Gmsh mesh refined `refine` times, the Stokes
+# problem with momentum term f0_u and wall velocity u_b, the auxiliary field
+# [phase, τ_old] and the SNES with `opts`. The caller destroys the lot.
+function inclusion_problem(comm; dim, h, h_inclusion, R, refine, constants, f0_u, u_b,
+                           vel_degree, pres_degree, opts...)
+    dm = load_inclusion_mesh(comm; dim, h, h_inclusion, R, dm_refine = refine, opts...)
     fe_u = set_stokes!(dm, dim, constants, f0_u, u_b; vel_degree, pres_degree)
-    dm_aux = clone_with_fields(dm, fe_u, (discontinuous_fe(dim, 1, 0, "phase_"), discontinuous_fe(dim, dim^2, 0, "tau_")))
-    aux, aux_next = initial_aux!(PETSc.local_vec(dm_aux), dm_aux), PETSc.global_vec(dm_aux)
-    foreach(d -> PETSc.set_auxiliary_vec!(d, aux), (dm, dm_aux))
 
-    snes = PETSc.SNES(petsclib, comm; opts...)
+    fe_phase = discontinuous_fe(dim, 1, 0, "phase_")
+    fe_τ     = discontinuous_fe(dim, dim^2, 0, "tau_")
+    dm_aux = clone_with_fields(dm, fe_u, (fe_phase, fe_τ))
+    aux = initial_aux!(PETSc.local_vec(dm_aux), dm_aux)
+    aux_next = PETSc.global_vec(dm_aux)
+    PETSc.set_auxiliary_vec!(dm, aux)
+    PETSc.set_auxiliary_vec!(dm_aux, aux)
+
+    # In 3D the velocity block goes to MUMPS: its ordering factors a Q2 block much
+    # faster than PETSc's LU, which wins in 2D
+    mumps = dim == 3 ? (; fieldsplit_velocity_pc_factor_mat_solver_type = "mumps") : (;)
+    snes = PETSc.SNES(petsclib, comm; solver_options(opts, (; snes_rtol = 1e-10, mumps...))...)
     PETSc.set_dm!(snes, dm)
     PETSc.set_snes_local_fem!(dm)
     return (; dm, dm_aux, aux, aux_next, fe_u, snes, u = PETSc.global_vec(dm))
@@ -213,7 +236,8 @@ end
 
 # τ_old ← τ of the step just solved
 function update_stress!(p)
-    PETSc.project_field!(p.aux_next, p.dm_aux, 0.0, p.u, [keep_phase_ptr, next_stress_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
+    PETSc.project_field!(p.aux_next, p.dm_aux, 0.0, p.u, [keep_phase_ptr, next_stress_ptr];
+                         mode = LibPETSc.INSERT_ALL_VALUES)
     PETSc.global_to_local!(p.aux, p.dm_aux, p.aux_next)
     return p
 end
@@ -221,25 +245,20 @@ end
 # ============================================================================
 #   Options
 # ============================================================================
-# In 3D the velocity block goes to MUMPS, whose ordering factors a Q2 block in a
-# fraction of the time of PETSc's LU; in 2D PETSc's LU is the faster
-solver_options(opts, dim::Integer) = solver_options(opts,
-    (; snes_rtol = "1e-10", (dim == 3 ? (; fieldsplit_velocity_pc_factor_mat_solver_type = "mumps") : (;))...))
+# Option names of the constants in LAW order, and the matrix defaults. An
+# inclusion constant left out takes the matrix value.
+const MATRIX_OPTIONS    = (:mu, :eps0_bg, :n_bg, :eta_min_bg, :eta_max_bg, :rho_bg, :G_bg)
+const INCLUSION_OPTIONS = (:mu_inclusion, :eps0_inclusion, :n_inclusion, :eta_min_inclusion,
+                           :eta_max_inclusion, :rho_inclusion, :G_inclusion)
+const MATRIX_DEFAULTS   = (1.0, 1.0, 1.0, 0.0, Inf, 1.0, Inf)
 
-# Option names of the material constants, in the order of LAW, with the
-# default of the matrix. An inclusion constant left out takes the matrix value.
-const MATERIAL_OPTIONS = (
-    (:mu, :mu_inclusion, 1.0), (:eps0_bg, :eps0_inclusion, 1.0), (:n_bg, :n_inclusion, 1.0),
-    (:eta_min_bg, :eta_min_inclusion, 0.0), (:eta_max_bg, :eta_max_inclusion, Inf),
-    (:rho_bg, :rho_inclusion, 1.0), (:G_bg, :G_inclusion, Inf),
-)
-
-# Material constants of both phases, from the options database `db`, with
-# `defaults` (by option name) in place of those of MATERIAL_OPTIONS
+# The LAW of the matrix and of the inclusion from the options database, with
+# `defaults` (by option name) replacing the built-in ones
 function material_constants(db; defaults = (;))
-    matrix    = [get(db, name, get(defaults, name, d)) for (name, _, d) in MATERIAL_OPTIONS]
-    inclusion = [get(db, name, get(defaults, name, m)) for ((_, name, _), m) in zip(MATERIAL_OPTIONS, matrix)]
-    for (η₀, ε₀, n, η_min, η_max, ρ, G) in (matrix, inclusion)
+    option(key, default) = get(db, key, get(defaults, key, default))
+    matrix    = NamedTuple{LAW}(map(option, MATRIX_OPTIONS, MATRIX_DEFAULTS))
+    inclusion = NamedTuple{LAW}(map(option, INCLUSION_OPTIONS, values(matrix)))
+    for (; η₀, ε₀, n, η_min, η_max, ρ, G) in (matrix, inclusion)
         0 <  η₀    <  Inf || throw(ArgumentError("-mu must be positive and finite, got $η₀"))
         0 <  ε₀    <  Inf || throw(ArgumentError("-eps0 must be positive and finite, got $ε₀"))
         0 <  n     <  Inf || throw(ArgumentError("-n must be positive and finite, got $n"))

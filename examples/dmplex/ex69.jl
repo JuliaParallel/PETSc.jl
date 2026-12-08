@@ -1,24 +1,23 @@
 # INCLUDE IN MPI TEST
 #=
-  ex69.jl: variable-viscosity Stokes flow on the unit square with PetscFE
-  Port of PETSc snes/tutorials/ex69.c, the SolKx benchmark
+  ex69.jl: the SolKx variable-viscosity Stokes benchmark on the unit square with
+  PetscFE. Port of PETSc snes/tutorials/ex69.c.
 
     −∇·(2η ε(u)) + ∇p = f,   ∇·u = 0,   η = exp(2Bx),   f = (0, −ρ)
-  with density ρ = −sin(mπy) cos(nπx) and free slip on every wall: the normal
-  velocity is zero and the shear traction vanishes. The pressure is fixed up to
-  a constant, which is the Jacobian's null space. The exact solution (Zhong,
-  1996) is in ex69_exact.jl.
-  ex69.c sets the forcing to −sin(nπy) cos(mπx), which matches SolKx only for
-  m = n; here m is the wavenumber in y, as in SolKx.
 
-  Default discretization: Q2/Q1 Taylor–Hood on quadrilaterals. Newton, with GMRES
-  and a full Schur-complement fieldsplit: LU on the velocity block, and the
-  pressure mass matrix scaled by 1/η as Schur preconditioner.
+  with ρ = −sin(mπy) cos(nπx) and free slip on every wall (zero normal velocity
+  and shear traction). The pressure is defined up to a constant. The exact
+  solution (Zhong, 1996) is in ex69_exact.jl. ex69.c's forcing is
+  −sin(nπy) cos(mπx), which only matches SolKx for m = n; here m is the
+  wavenumber in y, as in SolKx.
 
-  Check: with velocity degree k and pressure degree k − 1, the L² errors
-  converge as O(h^(k+1)) for the velocity and O(h^k) for the pressure (ex69.c's
-  q2q1_conv and q1p0_conv tests list the same rates). The default run solves on
-  N and 2N cells per side (N from -cells, default 4) and checks both orders.
+  Q2/Q1 Taylor–Hood on quadrilaterals by default. Newton, then GMRES with a full
+  Schur fieldsplit: LU on the velocity block, and the pressure mass matrix
+  scaled by 1/η for the Schur complement.
+
+  With velocity degree k and pressure degree k − 1 the L² errors must fall as
+  h^(k+1) and h^k from N to 2N cells per side (N is -cells, default 4), the
+  rates ex69.c's q2q1_conv and q1p0_conv tests list.
 
   Usage (from the examples/ directory):
     julia --project dmplex/ex69.jl -m 1 -n 2 -B 3
@@ -32,21 +31,17 @@ include("ex69_exact.jl")
 
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
-
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 const PetscInt = PETSc.inttype(petsclib)
 PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
-# f0_p, the coupling, set_stokes_ds!, SCHUR_LU and field_l2diff!
 include("stokes_fe.jl")
 
 # ============================================================================
 #   Physics
 # ============================================================================
-# PETSc's residual is ∫ v·f0 + ∇v:f1 dx per field; for the momentum equation
-# f0 = −f and f1 = 2η ε(u) − pI, for the mass equation f0 = −∇·u. Field 0 is the
-# velocity, field 1 the pressure: u[uOff[2]+1] is p. Gradients are component-major,
-# u_x[c*dim + d + 1] = ∂u_c/∂x_d (0-based c, d). The constants are c = [m, n, B].
+# Momentum: f0 = −f and f1 = 2η ε(u) − pI. The constants are c = [m, n, B].
 η(x, B) = exp(2B * x[1])
 
 # f0 = −f = (0, ρ)
@@ -92,11 +87,15 @@ function exact_u(t, x, u, ctx)
     u[1], u[2] = vx, vy
     return
 end
-exact_p(t, x, p, ctx) = (p[1] = SolKxSolution(x, SOLKX[]...)[3]; nothing)
+function exact_p(t, x, p, ctx)
+    _, _, p[1] = SolKxSolution(x, SOLKX[]...)
+    return
+end
 
 # Integrand of ∫(p − p_e) dx on the pressure-only subDM, the pressure offset of field_l2diff!
 function pressure_offset(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, obj)
-    obj[1] = u[uOff[1]+1] - SolKxSolution(x, SOLKX[]...)[3]
+    _, _, p_e = SolKxSolution(x, SOLKX[]...)
+    obj[1] = u[uOff[1]+1] - p_e
     return
 end
 
@@ -151,20 +150,21 @@ end
 # ============================================================================
 #   Solve
 # ============================================================================
-"""
-    solve_ex69(; N = 4, simplex = false, m = 1, n = 1, B = 1, vel_degree = 2, pres_degree = 1, opts...)
-
-Solve SolKx with `N` cells per side; `opts` are PETSc options for the mesh and the solver.
-Returns `(; L2_u, L2_p, niter, h)`, the L² errors of velocity and pressure.
-"""
-function solve_ex69(; N = 4, simplex = false, m = 1, n = 1, B = 1, vel_degree = 2, pres_degree = 1, opts...)
+# L² errors of velocity and pressure with N cells per side
+function solve_ex69(; N           = get(db, :cells, 4),
+                      simplex     = get(db, :simplex, false),
+                      m           = get(db, :m, 1.0),
+                      n           = get(db, :n, 1),
+                      B           = get(db, :B, 1.0),
+                      vel_degree  = get(db, :vel_petscspace_degree, 2),
+                      pres_degree = get(db, :pres_petscspace_degree, 1),
+                      opts...)
     0 < N || throw(ArgumentError("-cells must be positive, got $N"))
     SOLKX[] = (; m, n, B)
     comm = MPI.COMM_WORLD
-    opts = solver_options(NamedTuple(opts))
 
     dm = PETSc.DMPlex(petsclib, comm; dm_plex_dim = 2, dm_plex_simplex = Int(simplex),
-        dm_plex_box_faces = "$N,$N", dm_plex_separate_marker = nothing, opts...)
+        dm_plex_box_faces = "$N,$N", dm_plex_separate_marker = true, opts...)
     create_split_boundary_labels!(dm)
     set_stokes!(dm, simplex, m, n, B; vel_degree, pres_degree)
 
@@ -177,7 +177,7 @@ function solve_ex69(; N = 4, simplex = false, m = 1, n = 1, B = 1, vel_degree = 
         cdm = PETSc.coarse_dm(cdm)
     end
 
-    snes = PETSc.SNES(petsclib, comm; opts...)
+    snes = PETSc.SNES(petsclib, comm; solver_options(opts)...)
     PETSc.set_dm!(snes, dm)
     PETSc.set_snes_local_fem!(dm)
     u = PETSc.global_vec(dm)
@@ -187,32 +187,23 @@ function solve_ex69(; N = 4, simplex = false, m = 1, n = 1, B = 1, vel_degree = 
     L2_p = field_l2diff!(u, dm, 1, exact_p_ptr; offset = pressure_offset_ptr)
 
     foreach(PETSc.destroy!, (u, snes, dm))
-    return (; L2_u, L2_p, niter, h = 1 / N)
+    return (; L2_u, L2_p, niter)
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    opts = PETSc.parse_options(cli)
-    db = PETSc.global_options(petsclib)
-    # Options left off the command line take the defaults of `solve_ex69`
-    params = (;
-        N           = get(db, :cells, 4),
-        simplex     = get(db, :simplex, false),
-        m           = get(db, :m, 1.0),
-        n           = get(db, :n, 1),
-        B           = get(db, :B, 1.0),
-        vel_degree  = get(db, :vel_petscspace_degree, 2),
-        pres_degree = get(db, :pres_petscspace_degree, 1),
-    )
+if abspath(PROGRAM_FILE) == @__FILE__
+    N = get(db, :cells, 4)
+    expected_u = get(db, :vel_petscspace_degree, 2) + 1
+    expected_p = get(db, :pres_petscspace_degree, 1) + 1
     rank0 = MPI.Comm_rank(MPI.COMM_WORLD) == 0
-    coarse = solve_ex69(; opts..., params...)
-    fine = solve_ex69(; opts..., params..., N = 2params.N)
-    order_u, order_p = log2(coarse.L2_u / fine.L2_u), log2(coarse.L2_p / fine.L2_p)
-    expected_u, expected_p = params.vel_degree + 1, params.pres_degree + 1
-    for r in (coarse, fine)
-        rank0 && @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n", round(Int, 1 / r.h), r.niter, r.L2_u, r.L2_p)
+    coarse, fine = solve_ex69(), solve_ex69(; N = 2N)
+    for (k, r) in ((N, coarse), (2N, fine))
+        rank0 && @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n", k, r.niter, r.L2_u, r.L2_p)
     end
-    rank0 && @printf("observed order u %.2f (expected %d), p %.2f (expected %d)\n", order_u, expected_u, order_p, expected_p)
-    order_u > expected_u - 0.3 || error("ex69: velocity L2 error converges with order $order_u, expected $expected_u")
-    order_p > expected_p - 0.3 || error("ex69: pressure L2 error converges with order $order_p, expected $expected_p")
+    order_u, order_p = log2(coarse.L2_u / fine.L2_u), log2(coarse.L2_p / fine.L2_p)
+    if rank0
+        @printf("observed order u %.2f (expected %d), p %.2f (expected %d)\n", order_u, expected_u, order_p, expected_p)
+    end
+    order_u > expected_u - 0.3 || error("velocity L2 error converges with order $order_u, expected $expected_u")
+    order_p > expected_p - 0.3 || error("pressure L2 error converges with order $order_p, expected $expected_p")
     PETSc.finalize(petsclib)
 end

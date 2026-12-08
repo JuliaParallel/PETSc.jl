@@ -34,7 +34,7 @@ The DMStag has one unknown on each face and one in each cell:
   vertex (i,j)  Vy(i,j)
 ```
 
-`Vx` sits on the left face of cell (i, j), `Vy` on its bottom face, `P` in its centre, and τxy on its lower-left vertex. DMStag names these locations `DMSTAG_LEFT`, `DMSTAG_DOWN` and `DMSTAG_ELEMENT`. With n cells per side, `Vx` runs to i = n + 1 and `Vy` to j = n + 1: the last rank along an axis owns those faces on the upper wall, and `corners(dm).nextra` counts them.
+`Vx` sits on the left face of cell (i, j), `Vy` on its bottom face, `P` in its center, and τxy on its lower-left vertex. DMStag names these locations `DMSTAG_LEFT`, `DMSTAG_DOWN` and `DMSTAG_ELEMENT`. With n cells per side, `Vx` runs to i = n + 1 and `Vy` to j = n + 1: the last rank along an axis owns those faces on the upper wall, so the face range along an axis is the vertex range of [`global_indices`](@ref PETSc.global_indices).
 
 ```julia
 ghosted = PETSc.DM_BOUNDARY_GHOSTED
@@ -51,7 +51,8 @@ Each equation is a Julia function that returns the residual of one row, with the
 
 ```julia
 τxx(g, vx, i, j) = 2η_cell(g, i, j) * (vx(i + 1, j) - vx(i, j)) / g.h
-τxy(g, vx, vy, i, j) = η_vertex(g, i, j) * ((vx(i, j) - vx(i, j - 1)) / g.h + (vy(i, j) - vy(i - 1, j)) / g.h)
+τxy(g, vx, vy, i, j) = η_vertex(g, i, j) * ((vx(i, j) - vx(i, j - 1)) / g.h +
+                                            (vy(i, j) - vy(i - 1, j)) / g.h)
 
 # x momentum at Vx(i, j): −∂τxx/∂x − ∂τxy/∂y + ∂P/∂x − fx = 0
 x_momentum(g, vx, vy, p, i, j) =
@@ -111,7 +112,8 @@ ksp = PETSc.KSP(A, P;
     ksp_type = "fgmres", ksp_rtol = 1e-8,
     pc_type = "fieldsplit", pc_fieldsplit_type = "schur",
     pc_fieldsplit_schur_fact_type = "upper",
-    pc_fieldsplit_schur_precondition = "a11",   # the Schur approximation is P's pressure block
+    # The Schur approximation is P's pressure block
+    pc_fieldsplit_schur_precondition = "a11",
     fieldsplit_u_ksp_type = "preonly",
     fieldsplit_p_ksp_type = "preonly", fieldsplit_p_pc_type = "jacobi")
 ```

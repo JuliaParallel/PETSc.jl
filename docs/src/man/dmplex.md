@@ -1,23 +1,19 @@
 # DMPlex (Unstructured Meshes + FEM)
 
-DMPlex manages unstructured meshes and provides a complete finite element
-workflow: mesh creation, field discretisation, residual/Jacobian assembly via
-pointwise callbacks, boundary conditions, VTK output, and Lagrangian mesh
-advection.  
+DMPlex manages unstructured meshes and provides a complete finite element workflow: mesh creation, field discretization, residual/Jacobian assembly via pointwise callbacks, boundary conditions, VTK output, and Lagrangian mesh advection.
 
 ## Overview
 
 The typical workflow is:
 
-1. **Create a mesh** — from a Gmsh file or a built-in box (or triangular) mesh.
-2. **Set up finite elements** — velocity, pressure, auxiliary fields.
-3. **Define the PetscDS** — attach pointwise residual/Jacobian callbacks.
-4. **Set boundary conditions** — Dirichlet via `add_boundary!`.
-5. **Configure SNES** — attach the FEM assembly and null spaces to solve nonlinear problems.
-6. **Time loop** — solve, update history fields, write VTK.
+1. **Create a mesh**: from a Gmsh file or a built-in box (or triangular) mesh.
+2. **Set up finite elements**: velocity, pressure, auxiliary fields.
+3. **Define the PetscDS**: attach pointwise residual/Jacobian callbacks.
+4. **Set boundary conditions**: Dirichlet via `add_boundary!`.
+5. **Configure SNES**: attach the FEM assembly and null spaces to solve nonlinear problems.
+6. **Time loop**: solve, update history fields, write VTK.
 
-A complete, worked example is in [`examples/dmplex/ex62b.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b.jl)
-(2D/3D Stokes with Maxwell viscoelasticity, power-law rheology, and a mesh that moves with the flow).
+A complete, worked example is in [`examples/dmplex/ex62b.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b.jl) (2D/3D Stokes with Maxwell viscoelasticity and power-law rheology); [`ex62b_sinking.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b_sinking.jl) lets its inclusion sink on a mesh that moves with the flow.
 
 ---
 
@@ -81,7 +77,7 @@ PETSc.copy_quadrature!(fe_pres, fe_vel)
 ```julia
 PETSc.set_field!(dm, 0, fe_vel)    # field 0 = velocity
 PETSc.set_field!(dm, 1, fe_pres)   # field 1 = pressure
-PETSc.create_ds!(dm)               # finalise the PetscDS
+PETSc.create_ds!(dm)               # finalize the PetscDS
 ```
 
 ### Naming objects
@@ -95,14 +91,9 @@ PETSc.set_name!(dm, "stokes")
 
 ## Pointwise Callbacks
 
-PETSc's FEM assembly calls user-supplied C function pointers at each
-quadrature point.  Four macros (`@simple_fn`, `@residual_fn`, `@jacobian_fn`,
-`@bd_fn`) generate the required `@cfunction` wrappers from plain Julia
-functions.  Their first argument is the library (or its type), which sets the
-C types; it is evaluated when the macro expands, so it must be a global
-defined before the macro call.
+PETSc's FEM assembly calls user-supplied C function pointers at each quadrature point.  Four macros (`@simple_fn`, `@residual_fn`, `@jacobian_fn`, `@bd_fn`) generate the required `@cfunction` wrappers from plain Julia functions.  Their first argument is the library (or its type), which sets the C types; it is evaluated when the macro expands, so it must be a global defined before the macro call.
 
-### `@simple_fn` — boundary / exact-solution functions
+### `@simple_fn`: boundary / exact-solution functions
 
 Signature: `f(t, x, u, ctx)` where `x` is the coordinate vector and `u` is
 the output vector.
@@ -115,7 +106,7 @@ end
 const bg_vel_ptr = PETSc.@simple_fn(petsclib, bg_vel)
 ```
 
-### `@residual_fn` — f0 / f1 residual and post-processing functions
+### `@residual_fn`: f0 / f1 residual and post-processing functions
 
 Signature: full PETSc pointwise signature with `dim_`, `Nf`, `NfAux`,
 `uOff`, `uOff_x`, `u`, `u_t`, `u_x`, `aOff`, `aOff_x`, `a`, `a_t`, `a_x`,
@@ -131,7 +122,7 @@ end
 const f0_p_ptr = PETSc.@residual_fn(petsclib, f0_p, 1)
 ```
 
-### `@jacobian_fn` — g0/g1/g2/g3 Jacobian functions
+### `@jacobian_fn`: g0/g1/g2/g3 Jacobian functions
 
 Same signature as `@residual_fn` but with an extra `utShift` argument
 before `x`.
@@ -195,7 +186,7 @@ PETSc.add_boundary!(dm,
     exact_vel_ptr)
 ```
 
-To give each wall of a box mesh its own boundary label, split the `"marker"` label with `DMCreateLabel`, `DMGetStratumIS` and `DMLabelInsertIS`, as `split_boundary_labels!` in examples/dmplex/ex69.jl does.
+To give each wall of a box mesh its own boundary label, split the `"marker"` label with `DMCreateLabel`, `DMGetStratumIS` and `DMLabelInsertIS`, as `create_split_boundary_labels!` in examples/dmplex/ex69.jl does.
 
 ---
 
@@ -228,7 +219,7 @@ PETSc.set_auxiliary_vec!(dm, aux_local)
 ## Projection and L² Norms
 
 ```julia
-# Project exact functions onto a DM vector (initialisation / BCs)
+# Project exact functions onto a DM vector (initialization / BCs)
 PETSc.project_function!(u, dm, 0.0, [vel_fn_ptr, pres_fn_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
 
 # Project residual-style callbacks onto a DM vector (post-processing)
@@ -277,7 +268,7 @@ vtk_merge_tensor(fname, "strainrate", "tau")
 ```
 
 `save_vtk` calls `PetscViewerVTKOpen` + `DMView` / `VecView` internally and works in parallel (each rank writes its own piece; PETSc merges the XML).
-`vtk_merge_tensor` post-processes the XML header to annotate multiple tensor fields so ParaView's tensor glyph filter recognises them. It lives in the examples, not in PETSc.jl.
+`vtk_merge_tensor` post-processes the XML header to annotate multiple tensor fields so ParaView's tensor glyph filter recognizes them. It lives in the examples, not in PETSc.jl.
 
 ### Writing a ParaView PVD animation file
 
@@ -327,7 +318,7 @@ LibPETSc.DMSetCoordinatesLocal(petsclib, dm, coords)
 ```
 
 !!! warning "Mesh distortion"
-    Pure Lagrangian advection distorts the mesh over time, degrading solver convergence.  For background-deformation (`bg`) setups the mesh does not need to move at all.  For large-displacement `grav` problems, periodic remeshing is needed for long runs.
+    Pure Lagrangian advection distorts the mesh over time, degrading solver convergence.  For background-deformation (`bg`) setups the mesh does not need to move at all.  A long run with large displacements, such as many steps of `ex62b_sinking.jl`, needs periodic remeshing.
 
 ---
 
@@ -340,7 +331,7 @@ The examples read their own parameters (`-N`, `-dim`, `-sol` and the like) from 
 | Example | Problem | Oracle of the default run |
 |---------|---------|---------------------------|
 | [`ex12.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex12.jl) | −∇·(κ∇u) = f, κ = 1 + y or 1 + u (ex12.c) | L² order 2 for P1, u = \|x\|² exact for degree ≥ 2 |
-| [`ex17.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex17.jl) | linear elasticity and the vector Laplacian (ex17.c), CG with GAMG and the rigid-body modes | L² order k + 1 for Q_k; quadratic and linear solutions exact |
+| [`ex17.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex17.jl) | linear elasticity (ex17.c), CG with GAMG and the rigid-body modes | L² order 2 for Q1 on `elas_quad`; `elas_quad` exact for k ≥ 2, `elas_axial_disp` exact for any k |
 | [`ex62.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62.jl) | isoviscous Stokes, Taylor–Hood (ex62.c) | L² orders 3 (velocity) and 2 (pressure); the quadratic solution exact |
 | [`ex69.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex69.jl) | variable-viscosity Stokes, the SolKx benchmark (ex69.c) | L² orders k + 1 (velocity) and k (pressure) against the exact SolKx solution |
 
@@ -348,7 +339,7 @@ The examples read their own parameters (`-N`, `-dim`, `-sol` and the like) from 
 julia --project=examples examples/dmplex/ex12.jl -coeff nonlinear -dim 3 -N 4
 julia --project=examples examples/dmplex/ex17.jl -sol_type elas_trig -displacement_petscspace_degree 2
 julia --project=examples examples/dmplex/ex62.jl -sol quadratic -dim 3 -N 2
-julia --project=examples examples/dmplex/ex69.jl -m 1 -n 2 -B 3
+julia --project=examples examples/dmplex/ex69.jl -m 1 -n 2 -B 3 -cells 8
 mpiexec -n 4 julia --project=examples examples/dmplex/ex69.jl -cells 8
 ```
 

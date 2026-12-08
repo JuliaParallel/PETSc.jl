@@ -3,6 +3,7 @@
 # order, or an exact solution in the element space) and exits with an error
 # when the check fails.
 using PETSc
+using PETSc: LibPETSc
 using Test
 
 using .PETScTestUtils: run_script
@@ -11,6 +12,12 @@ const DMPLEX = joinpath(pkgdir(PETSc), "examples", "dmplex")
 
 # Q2 velocity with discontinuous P1 pressure
 const P1_DISC = `-pres_petscspace_poly_tensor 0 -pres_petscdualspace_lagrange_continuity 0`
+
+# The 3D Stokes examples factor the velocity block with MUMPS, which a PETSc
+# built without it (scripts/build_petsc.sh) lacks: there they use PETSc's LU
+const VELOCITY_LU =
+    LibPETSc.PetscHasExternalPackage(PETSc.getlib(; PetscScalar = Float64), "mumps") ? `` :
+    `-fieldsplit_velocity_pc_factor_mat_solver_type petsc`
 
 @testset "dmplex examples with options" begin
     @testset "ex12.jl $args" for args in (
@@ -59,13 +66,13 @@ const P1_DISC = `-pres_petscspace_poly_tensor 0 -pres_petscdualspace_lagrange_co
     @testset "ex62b.jl $args" for args in (
             `-sol bg -n_bg 3 -G_bg 1 -dt 0.1 -nsteps 5`,
             `-sol bg -n_bg 3 -eps0_bg 0.5 -eta_min_bg 0.1 -eta_max_bg 3 -G_bg 2 -dt 0.05 -nsteps 3 -exx_bg 0.3 -eyy_bg -0.3`,
-            `-sol bg -dim 3 -mesh_h 1.0 -exx_bg 1 -eyy_bg 0.5 -G_bg 1 -nsteps 2`,
+            `-sol bg -dim 3 -mesh_h 1.0 -exx_bg 1 -eyy_bg 0.5 -G_bg 1 -nsteps 2 $VELOCITY_LU`,
         )
         @test run_script(joinpath(DMPLEX, "ex62b.jl"), args)
     end
 
     # The default run, a dense inclusion sinking for 2 steps, is in examples.jl
-    @testset "ex62b_sinking.jl $args" for args in (`-dim 3 -mesh_h 1.0 -nsteps 1`,)
+    @testset "ex62b_sinking.jl $args" for args in (`-dim 3 -mesh_h 1.0 -nsteps 1 $VELOCITY_LU`,)
         @test run_script(joinpath(DMPLEX, "ex62b_sinking.jl"), args)
     end
 

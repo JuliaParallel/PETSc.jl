@@ -154,7 +154,7 @@ end
 # shifts u by the same amount.
 function remove_offset!(u, dm)
     LibPETSc.PetscDSSetObjective(petsclib, PETSc.ds(dm).ptr, 0, offset_density_ptr)
-    c = LibPETSc.DMPlexComputeIntegralFEM(petsclib, dm, u, C_NULL)
+    c = only(LibPETSc.DMPlexComputeIntegralFEM(petsclib, dm, u, C_NULL))
     PETSc.with_local_array!(a -> a .-= c, u)
     return u
 end

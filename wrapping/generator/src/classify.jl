@@ -266,6 +266,8 @@ function classify(r::Rules, fn::Fn, a::Arg, input_vars, output_vars)
         # PETSc checks this argument for NULL only in a debug build; an optimized one crashes
         init = "$name.ptr == C_NULL && throw_null_handle($name, \"$(fn.name)\", \"$name\")"
     end
+    # a guard emitted before the ccall, for an argument value the C function would mishandle
+    haskey(ov, "check") && (init = isempty(init) ? String(ov["check"]) : String(ov["check"]) * "\n\t" * init)
     FArg(name, name_ccall, typename, ccall_str, isoutput, init, extract, isarray, stars, a.isfunction)
 end
 

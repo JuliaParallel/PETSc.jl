@@ -39,6 +39,87 @@ size = "nproc + 1"
 len = "nRow * nCol"
 
 # ---------------------------------------------------------------------------------------------
+# `T *x` arguments that PETSc reads or writes as arrays. The API snapshot marks them as scalar
+# pointers, so without a rule an output gets a one-element Ref that PETSc writes past, and an
+# input is taken for an output. Lengths are from each function's manual page or source.
+
+# PETSc writes one integral per field
+[DMPlexComputeIntegralFEM.integral]
+len = "DMGetNumFields(petsclib, dm)"
+# one degree per local row
+[MatColoringGetDegrees.degrees]
+len = "MatGetLocalSize(petsclib, G)[1]"
+# SuperLU_DIST writes the diagonal of the global U factor
+[MatSuperluDistGetDiagU.diagU]
+len = "MatGetSize(petsclib, F)[1]"
+# one value per dual-space functional: all of them, or the interior ones
+[PetscDualSpaceApplyAll.spValue]
+len = "PetscDualSpaceGetDimension(petsclib, sp)"
+[PetscDualSpaceApplyAllDefault.spValue]
+len = "PetscDualSpaceGetDimension(petsclib, sp)"
+[PetscDualSpaceApplyInterior.spValue]
+len = "PetscDualSpaceGetInteriorDimension(petsclib, sp)"
+[PetscDualSpaceApplyInteriorDefault.spValue]
+len = "PetscDualSpaceGetInteriorDimension(petsclib, sp)"
+# one number per listed object
+[PetscObjectsListGetGlobalNumbering.numbering]
+len = "len"
+# k-forms on an N-dimensional space have binomial(N, k) components
+[PetscDTAltVInterior.wIntv]
+len = "binomial(N, k - 1)"
+[PetscDTAltVInteriorMatrix.intvMat]
+len = "binomial(N, k - 1) * binomial(N, k)"
+[PetscDTAltVPullback.Lstarw]
+len = "binomial(N, abs(k))"
+[PetscDTAltVPullbackMatrix.Lstar]
+len = "binomial(N, abs(k)) * binomial(M, abs(k))"
+[PetscDTAltVStar.starw]
+len = "binomial(N, k)"
+[PetscDTAltVWedge.awedgeb]
+len = "binomial(N, j + k)"
+[PetscDTAltVWedgeMatrix.awedgeMat]
+len = "binomial(N, j + k) * binomial(N, k)"
+
+# input arrays
+[PetscFVIntegrateRHSFunction.neighborVol]
+direction = "in"
+[MatColoringSetWeights.weights]
+direction = "in"
+[MatColoringSetWeights.lperm]
+direction = "in"
+[TaoSetResidualWeights.rows]
+direction = "in"
+[TaoSetResidualWeights.cols]
+direction = "in"
+[TaoSetResidualWeights.vals]
+direction = "in"
+[PetscDrawSPAddPoint.x]
+direction = "in"
+[PetscDrawSPAddPoint.y]
+direction = "in"
+[PetscDrawSPAddPointColorized.x]
+direction = "in"
+[PetscDrawSPAddPointColorized.y]
+direction = "in"
+[PetscDrawSPAddPointColorized.z]
+direction = "in"
+[PetscDrawTensorContourPatch.x]
+direction = "in"
+[PetscDrawTensorContourPatch.y]
+direction = "in"
+[PetscDrawTensorContourPatch.v]
+direction = "in"
+# PETSc scatters into the caller's array in place
+[PCISScatterArrayNToVecB.array_N]
+direction = "in"
+
+# NORM_1_AND_2 writes two values; the wrappers return one, so they refuse it
+[VecNorm.type]
+check = 'type == NORM_1_AND_2 && throw(ArgumentError("VecNorm returns one norm: call it with NORM_1 and with NORM_2"))'
+[VecNormEnd.ntype]
+check = 'ntype == NORM_1_AND_2 && throw(ArgumentError("VecNormEnd returns one norm: start and end NORM_1 and NORM_2 separately"))'
+
+# ---------------------------------------------------------------------------------------------
 # Sizes of PETSc-owned output arrays, from the manual pages (added 2026-09-16). An array whose
 # length is not documented keeps returning the raw pointer.
 # ---------------------------------------------------------------------------------------------

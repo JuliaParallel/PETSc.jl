@@ -8983,7 +8983,7 @@ end
 end 
 
 """
-	array_N::PetscScalar = PCISScatterArrayNToVecB(petsclib::PetscLibType, pc::AbstractPC, v_B::AbstractPetscVec, imode::InsertMode, smode::ScatterMode) 
+	PCISScatterArrayNToVecB(petsclib::PetscLibType, pc::AbstractPC, array_N::Vector{PetscScalar}, v_B::AbstractPetscVec, imode::InsertMode, smode::ScatterMode) 
 Scatters interface node values from a big array (of all local nodes, interior or interface,
 including ghosts) into an interface vector, when in `SCATTER_FORWARD` mode, or vice-versa, when in `SCATTER_REVERSE`
 mode.
@@ -9004,24 +9004,22 @@ See also: `PCBDDC`, `PCNN`, `PCISSetUseStiffnessScaling()`, `PCISSetSubdomainDia
 # External Links
 $(_doc_external("PC/PCISScatterArrayNToVecB"))
 """
-function PCISScatterArrayNToVecB(petsclib::PetscLibType, pc::AbstractPC, v_B::AbstractPetscVec, imode::InsertMode, smode::ScatterMode)
-    throw(MethodError(PCISScatterArrayNToVecB, (petsclib, pc, v_B, imode, smode)))
+function PCISScatterArrayNToVecB(petsclib::PetscLibType, pc::AbstractPC, array_N::AbstractVector{<:Number}, v_B::AbstractPetscVec, imode::InsertMode, smode::ScatterMode)
+    throw(MethodError(PCISScatterArrayNToVecB, (petsclib, pc, array_N, v_B, imode, smode)))
 end
 
-@for_petsc function PCISScatterArrayNToVecB(petsclib::$UnionPetscLib, pc::AbstractPC, v_B::AbstractPetscVec, imode::InsertMode, smode::ScatterMode )
-	array_N_ = Ref{$PetscScalar}()
+@for_petsc function PCISScatterArrayNToVecB(petsclib::$UnionPetscLib, pc::AbstractPC, array_N::Vector{$PetscScalar}, v_B::AbstractPetscVec, imode::InsertMode, smode::ScatterMode )
 	v_B.ptr == C_NULL && throw_null_handle(v_B, "PCISScatterArrayNToVecB", "v_B")
 
     @chk ccall(
                (:PCISScatterArrayNToVecB, $petsc_library),
                PetscErrorCode,
                (CPC, Ptr{$PetscScalar}, CVec, InsertMode, ScatterMode),
-               pc, array_N_, v_B, imode, smode,
+               pc, array_N, v_B, imode, smode,
               )
 
-	array_N = array_N_[]
 
-	return array_N
+	return nothing
 end 
 
 """

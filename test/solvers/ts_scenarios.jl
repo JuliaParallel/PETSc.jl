@@ -9,7 +9,7 @@ using MPI
 # the way the low-level layer makes awkward.
 #
 # `examples/ts/ex16.jl` is loaded into its own module, so its `const`s do not
-# clash with `test/regression/ts_ex16.jl`, which includes it too.
+# clash with `test/examples/ts_ex16.jl`, which includes it too.
 module Ex16Reference
 include(joinpath(@__DIR__, "..", "..", "examples", "ts", "ex16.jl"))
 end

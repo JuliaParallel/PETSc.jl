@@ -326,6 +326,8 @@ const INTERNAL = Set{Symbol}([
     :preallocation_coo!,
     :stencil_local_0b,
     :c_vector,
+    # the COO values set_values_coo! passes; the GPU extensions add methods
+    :coo_values,
     :c_prefix,
     :PrefixView,
     # 1-based Julia indices to PETSc's 0-based ones, and the axes of the result

@@ -36,6 +36,19 @@ PETSc.synchronize_device(::HIPMemBackend) = AMDGPU.synchronize()
 device_array(arr) = unsafe_wrap(ROCArray, pointer(arr), length(arr); own = false)
 
 # ============================================================================
+#   set_values_coo!
+# ============================================================================
+
+# A hipSPARSE matrix reads the values in place, through a host-typed Vector over
+# the device memory that only PETSc touches. A host matrix gets a host copy.
+function PETSc.coo_values(A, ::Type{T}, vals::ROCArray{T}) where {T}
+    occursin("hipsparse", String(PETSc.type_name(A))) || return Array(vals)
+    # PETSc reads on its own stream, after what AMDGPU.jl's stream wrote
+    AMDGPU.synchronize()
+    return unsafe_wrap(Array, Ptr{T}(UInt(pointer(vals))), length(vals))
+end
+
+# ============================================================================
 #   with_local_array!
 # ============================================================================
 

@@ -1,14 +1,14 @@
 # EXCLUDE FROM TESTING
-# Included by ex17.jl and ex62b.jl, not run on its own.
+# Included by ex62b_sinking.jl and docs/src/man/dmplex.md, not run on its own.
 
 """
     vtk_merge_tensor(fname, names...)
 
-Post-process a VTK `.vtu` file written by PETSc's VTK viewer to merge 9 separate
-scalar `DataArray`s named `name.0`…`name.8` (produced when a field has more than 3
-components) into a single `NumberOfComponents="9"` DataArray, for each name given.
-Also sets `Tensors="name1 name2 …"` on the `<PointData>` tag so ParaView treats the
-arrays as 3×3 tensors. The file is rewritten in place.
+Merge the 9 scalar arrays `name.0` … `name.8` of a `.vtu` file from PETSc's VTK
+viewer into one 9-component array `name`, for each name given, and list them as
+`Tensors` on `<PointData>` so that ParaView shows them as 3×3 tensors.
+PETSc writes a field with more than 3 components as separate scalars.
+The file is rewritten in place.
 """
 function vtk_merge_tensor(fname::AbstractString, names::AbstractString...)
     for name in names
@@ -18,35 +18,30 @@ function vtk_merge_tensor(fname::AbstractString, names::AbstractString...)
 end
 
 function vtk_merge_one_tensor(fname::AbstractString, name::AbstractString)
-    isfile(fname) || return
+    isfile(fname) || throw(ArgumentError("no file $fname"))
     raw = read(fname)
 
-    needle = b"<AppendedData"
-    app_i  = let found = nothing
-        for i in 1:length(raw)-length(needle)
-            if @views raw[i:i+length(needle)-1] == needle
-                found = i; break
-            end
-        end
-        found
-    end
-    app_i === nothing && return
-    gt  = findnext(isequal(UInt8('>')), raw, app_i + length(needle))
-    gt  === nothing && return
-    sep = findnext(isequal(UInt8('_')), raw, gt + 1)
-    sep === nothing && return
+    # PETSc's VTK viewer writes the arrays as raw binary after <AppendedData ...>_
+    appended = findfirst(b"<AppendedData", raw)
+    appended === nothing &&
+        throw(ArgumentError("$fname has no <AppendedData>: write it with PETSc's .vtu viewer"))
+    gt  = findnext(isequal(UInt8('>')), raw, last(appended) + 1)
+    sep = gt === nothing ? nothing : findnext(isequal(UInt8('_')), raw, gt + 1)
+    sep === nothing &&
+        throw(ArgumentError("$fname: <AppendedData> has no '_' before its binary data"))
 
     xml = String(raw[1:sep-1])
     bin = raw[sep+1:end]
 
-    hdr_size = contains(xml, "header_type=\"UInt64\"") ? 8 : 4
-    read_hdr(off) = hdr_size == 8 ?
-        Int(read(IOBuffer(bin[off+1:off+8]), UInt64)) :
-        Int(read(IOBuffer(bin[off+1:off+4]), UInt32))
+    # Every block of binary data starts with its size in bytes
+    hdr_type = contains(xml, "header_type=\"UInt64\"") ? UInt64 : UInt32
+    hdr_size = sizeof(hdr_type)
+    read_hdr(off) = Int(read(IOBuffer(bin[off+1:off+hdr_size]), hdr_type))
 
     pat = Regex("""<DataArray\\b[^>]*\\bName=\"$(name)\\.(\\d+)\"[^>]*/?>""")
     ms  = collect(eachmatch(pat, xml))
-    length(ms) == 9 || return
+    length(ms) == 9 ||
+        throw(ArgumentError("$fname has $(length(ms)) arrays named $name.k, expected 9"))
 
     entries = [(comp    = parse(Int, m[1]),
                 xml_beg = m.offset,
@@ -73,17 +68,24 @@ function vtk_merge_one_tensor(fname::AbstractString, name::AbstractString)
     scalars = [read_scalar(off) for off in offsets]
     npoints = length(scalars[1])
 
+    # One XML span and one binary span are replaced, so the 9 arrays must be
+    # written one after the other, in component order, with nothing in between
+    block = hdr_size + npoints * val_size
+    xml_rest = replace(xml[xml_first:xml_last], pat => "")
+    [e.comp for e in entries] == 0:8 && all(isspace, xml_rest) ||
+        throw(ArgumentError("$fname: $name.0 … $name.8 are not listed one after the other"))
+    offsets == offsets[1] .+ block .* (0:8) ||
+        throw(ArgumentError("$fname: $name.0 … $name.8 are not stored one after the other"))
+
     merged = Vector{RT}(undef, npoints * 9)
     for i in 0:npoints-1, k in 0:8
         merged[i*9+k+1] = scalars[k+1][i+1]
     end
 
-    merged_nbytes = UInt64(npoints * 9 * val_size)
-    merged_block  = let buf = IOBuffer()
-        hdr_size == 8 ? write(buf, merged_nbytes) : write(buf, UInt32(merged_nbytes))
-        for v in merged; write(buf, v); end
-        take!(buf)
-    end
+    buf = IOBuffer()
+    write(buf, hdr_type(npoints * 9 * val_size))
+    write(buf, merged)
+    merged_block = take!(buf)
 
     last_off    = offsets[9]
     old_bin_end = last_off + hdr_size + npoints * val_size
@@ -95,25 +97,19 @@ function vtk_merge_one_tensor(fname::AbstractString, name::AbstractString)
     new_da   = "<DataArray Name=\"$name\" NumberOfComponents=\"9\"" *
                " type=\"$type_str\" format=\"appended\" offset=\"$(offsets[1])\"/>"
 
-    post = xml[xml_last+1:end]
-    post_fixed = replace(post, r"offset=\"(\d+)\"" => function(s)
-        m2  = match(r"\"(\d+)\"", s)
-        off = parse(Int, m2[1])
-        off > last_off ? "offset=\"$(off + Δ)\"" : s
-    end)
+    # The arrays written after the merged one move by Δ bytes
+    function shift_offset(s)
+        off = parse(Int, match(r"\"(\d+)\"", s)[1])
+        return off > last_off ? "offset=\"$(off + Δ)\"" : s
+    end
+    post_fixed = replace(xml[xml_last+1:end], r"offset=\"(\d+)\"" => shift_offset)
 
-    pre = xml[1:xml_first-1]
-    # Julia's replace passes SubString (not RegexMatch) to the function, so we
-    # must call match() explicitly to extract capture groups.
-    pre = replace(pre, r"<PointData\b([^>]*)>" =>
-        function(s)
-            if contains(s, "Tensors=")
-                m2 = match(r"Tensors=\"([^\"]*)\"", String(s))
-                replace(String(s), m2.match => "Tensors=\"$(m2[1]) $name\"")
-            else
-                replace(String(s), "<PointData" => "<PointData Tensors=\"$name\"")
-            end
-        end)
+    function add_tensor(s)
+        m = match(r"Tensors=\"([^\"]*)\"", s)
+        m === nothing && return replace(s, "<PointData" => "<PointData Tensors=\"$name\"")
+        return replace(s, m.match => "Tensors=\"$(m[1]) $name\"")
+    end
+    pre = replace(xml[1:xml_first-1], r"<PointData\b([^>]*)>" => add_tensor)
 
     open(fname, "w") do io
         write(io, pre)

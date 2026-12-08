@@ -32,7 +32,7 @@ Every view a block hands you is indexed the way the DM numbers its points, so a 
 
 Every `PETSc_jll` build calls BLAS through libblastrampoline, which means PETSc's dense kernels run in Julia's own BLAS pool. PETSc cannot size that pool, so `-mat_mumps_*` and any other dense work inherits whatever Julia set.
 
-When several MPI ranks share a node, [`initialize`](@ref) sets the pool to one thread per rank, unless `-blas_num_threads`, `OPENBLAS_NUM_THREADS` or `OMP_NUM_THREADS` says otherwise. Without that, each rank runs a pool of busy-waiting threads competing for the same cores: a 4-rank DMStag Stokes solve measured 25 times slower. A serial run, or one rank per node, keeps Julia's default.
+When several MPI ranks share a node, [`initialize`](@ref) sets the pool to one thread per rank, unless `-blas_num_threads`, `OPENBLAS_NUM_THREADS` or `OMP_NUM_THREADS` says otherwise. Without that, each rank runs a pool of busy-waiting threads competing for the same cores. The OpenMP pool of MUMPS, PETSc's parallel LU, gets one thread per rank under the same rule: its spinning threads made a 4-rank solve of `examples/dmplex/ex62b.jl` 12 times slower. A serial run, or one rank per node, keeps the defaults.
 
 To choose for yourself:
 

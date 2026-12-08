@@ -192,6 +192,9 @@ const INTERNAL = Set{Symbol}([
     :TSSetIJacobianFn,
     :TSMonitorSetFn,
     :apply_blas_num_threads,
+    :set_openmp_threads,
+    :check_not_bare_flag,
+    :ConstantNullspaceFn,
     :finalize_at_exit,
     :register_finalize_at_exit,
     # workaround for PETSc resetting signal handlers during GPU device setup
@@ -241,6 +244,9 @@ const INTERNAL = Set{Symbol}([
     :KSPSetPreSolveFn,
     :_taoterm_resettable,
     :_reset_stale_register_flags,
+    :register_ksp_types,
+    :KSP_MAT_TYPES,
+    :KSP_GUESS_TYPES,
     :_PETSC_ERR_LIB,
     # defined into `PETSc` at runtime, the first time `check_wrappers_version`
     # includes src/autowrapped/petsc_wrappers_version.jl
@@ -320,6 +326,8 @@ const INTERNAL = Set{Symbol}([
     :preallocation_coo!,
     :stencil_local_0b,
     :c_vector,
+    # the COO values set_values_coo! passes; the GPU extensions add methods
+    :coo_values,
     :c_prefix,
     :PrefixView,
     # 1-based Julia indices to PETSc's 0-based ones, and the axes of the result
@@ -373,6 +381,7 @@ const UNCHANGED_PUBLIC = Symbol[
     :AbstractPetscDS,
     :add_boundary!,
     :add_natural_boundary!,
+    :set_constant_nullspace!,       # new in v0.6.1
     :fe_create_default,
     :fe_create_lagrange,
     :set_constants!,

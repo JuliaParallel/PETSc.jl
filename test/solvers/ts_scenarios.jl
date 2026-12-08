@@ -4,14 +4,12 @@ using MPI
 
 # Two scenarios for the high-level TS interface.
 #
-# The first solves a problem the package already solves through the low-level
-# bindings, and checks the two agree to the last digit. The second is shaped
+# The first solves the problem of `examples/ts/ex16.jl` with callbacks written
+# out here, and checks the two agree to the last digit. The second is shaped
 # the way the low-level layer makes awkward.
 #
-# `examples/ts/ex16.jl` is loaded into its own module because `test/regression/ts_ex16.jl`
-# also includes it, and its `@cfunction` pointers are `const`: a second
-# include into the same namespace would be a redefinition error, and the order
-# the two test files run in should not matter.
+# `examples/ts/ex16.jl` is loaded into its own module, so its `const`s do not
+# clash with `test/regression/ts_ex16.jl`, which includes it too.
 module Ex16Reference
 include(joinpath(@__DIR__, "..", "..", "examples", "ts", "ex16.jl"))
 end
@@ -23,22 +21,17 @@ end
     PetscInt = petsclib.PetscInt
     comm = MPI.COMM_SELF
 
-    @testset "van der Pol: same answer as the low-level ex16" begin
-        # `examples/ts/ex16.jl` is PETSc's TS tutorial ex16 written against the
-        # low-level bindings: four `@cfunction` blocks, a mutable context
-        # struct, `pointer_from_objref`, and a `GC.@preserve` region wrapped
-        # around every registration. 
-        # Here we is the same problem, the same method and the same step size 
-        # through the high-level interface, and the assertion is that the two agree exactly.
+    @testset "van der Pol: same answer as ex16" begin
+        # `examples/ts/ex16.jl` solves this problem with the same method and
+        # step size, so the two must agree exactly.
         mu = 1000.0
-        imex = true
         final_time = 0.5
         dt = 0.01
 
         ts = PETSc.TS(
             petsclib,
             comm;
-            exact_final_time = PETSc.LibPETSc.TS_EXACTFINALTIME_STEPOVER,
+            exact_final_time = PETSc.LibPETSc.TS_EXACTFINALTIME_MATCHSTEP,
         )
         PETSc.set_type!(ts, :beuler)
         PETSc.set_problem_type!(ts, PETSc.LibPETSc.TS_NONLINEAR)
@@ -63,7 +56,7 @@ end
                 read = (true, false),
                 write = (false, true),
             ) do xa, Fa
-                Fa[1] = imex ? xa[2] : 0.0
+                Fa[1] = xa[2]
                 Fa[2] = 0.0
             end
             return 0
@@ -76,7 +69,7 @@ end
                 read = (true, true, false),
                 write = (false, false, true),
             ) do xa, xda, Fa
-                Fa[1] = xda[1] + (imex ? 0.0 : xa[2])
+                Fa[1] = xda[1]
                 Fa[2] =
                     xda[2] -
                     mu *
@@ -90,7 +83,7 @@ end
                 (xa[1], xa[2])
             end
             A[1, 1] = PetscScalar(shift)
-            A[1, 2] = PetscScalar(imex ? 0.0 : 1.0)
+            A[1, 2] = PetscScalar(0)
             A[2, 1] = PetscScalar(mu * (2.0 * x1 * x2 + 1.0))
             A[2, 2] = PetscScalar(shift - mu * (1.0 - x1 * x1))
             PETSc.assemble!(A)
@@ -106,20 +99,12 @@ end
         steps = PETSc.step_number(ts)
         solve_time = PETSc.solve_time(ts)
 
-        reference = Ex16Reference.solve_ex16(;
-            petsclib,
-            mu,
-            imex,
-            final_time,
-            dt,
-            options = String[],
-            verbose = false,
-        )
+        reference = Ex16Reference.solve_ex16(; mu, final_time, dt)
 
         # Same arithmetic in the same order, so this is exact, not merely close.
         @test steps == reference.steps
         @test solve_time == reference.final_time
-        @test solution == reference.solution
+        @test solution == reference.u
 
         # And the answer is the one ex16 is known to give.
         @test solve_time ≈ 0.5 atol = 100 * eps(Float64)

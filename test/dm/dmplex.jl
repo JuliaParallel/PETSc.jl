@@ -55,6 +55,13 @@ function _dm_f1(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
 end
 const _dm_f1_ptr = PETSc.@residual_fn(_dmplex_petsclib, _dm_f1, dim_)
 
+# Copies the first auxiliary field into the output
+function _dm_copy_aux(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
+                      aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, out)
+    out[1] = a[aOff[1]+1]
+end
+const _dm_copy_aux_ptr = PETSc.@residual_fn(_dmplex_petsclib, _dm_copy_aux, 1)
+
 # g3: identity stiffness tensor (Laplacian Jacobian)
 function _dm_g3(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
                 aOff, aOff_x, a, a_t, a_x, t, utS, x, nC, cst, g3)
@@ -806,6 +813,33 @@ for petsclib in PETSc.petsclibs
         PETSc.destroy!(dm)
     end
 
+    # Projecting the constants out of x = 1 zeroes the pressure and leaves the velocity
+    @testset "set_constant_nullspace!" begin
+        dm = PETSc.DMPlex(petsclib, _TC, 2, false, [3, 3])
+        for (field, degree) in ((0, 2), (1, 1))
+            fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, degree)
+            PETSc.set_field!(dm, field, fe)
+            PETSc.destroy!(fe)
+        end
+        PETSc.create_ds!(dm)
+        @test PETSc.set_constant_nullspace!(dm, 1) === dm
+
+        A = PETSc.PetscMat(dm)
+        nsp = LibPETSc.MatNullSpace{typeof(petsclib)}(C_NULL; own = false)
+        LibPETSc.MatGetNullSpace(petsclib, A, nsp)
+        @test nsp.ptr != C_NULL
+        x = PETSc.global_vec(dm)
+        fill!(x, 1)
+        LibPETSc.MatNullSpaceRemove(petsclib, nsp, x)
+        _, _, (is_u, is_p) = LibPETSc.DMCreateFieldIS(petsclib, dm)
+        for (is, expected) in ((is_u, 1), (is_p, 0))
+            sub = LibPETSc.VecGetSubVector(petsclib, x, is)
+            @test all(v -> isapprox(v, expected; atol = 1e-12), sub[:])
+            LibPETSc.VecRestoreSubVector(petsclib, x, is, sub)
+        end
+        foreach(PETSc.destroy!, (is_u, is_p, x, A, dm))
+    end
+
     # ── add_boundary! ────────────────────────────────────────────────────────
     @testset "add_boundary!" begin
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
@@ -890,6 +924,31 @@ for petsclib in PETSc.petsclibs
         PETSc.destroy!(u)
         PETSc.destroy!(dm)
     end
+
+    # ── set_auxiliary_vec! ───────────────────────────────────────────────────
+    @testset "set_auxiliary_vec!" begin
+        # The pointwise functions of dm see the attached field as `a`: projecting a
+        # copy of it gives back the u = x₁ + x₂ put in, exact in Q1
+        dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
+        fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
+        PETSc.set_field!(dm, 0, fe)
+        PETSc.create_ds!(dm)
+        dm_aux = PETSc.clone(dm)
+        PETSc.set_field!(dm_aux, 0, fe)
+        PETSc.create_ds!(dm_aux)
+        PETSc.destroy!(fe)
+
+        aux = PETSc.global_vec(dm_aux)
+        PETSc.project_function!(aux, dm_aux, 0.0, [_dm_exact_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
+        aux_local = PETSc.global_to_local!(PETSc.local_vec(dm_aux), dm_aux, aux)
+        @test PETSc.set_auxiliary_vec!(dm, aux_local) === dm
+
+        u, v = PETSc.global_vec(dm), PETSc.global_vec(dm)
+        PETSc.project_field!(v, dm, 0.0, u, [_dm_copy_aux_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
+        @test PETSc.l2diff(dm, 0.0, [_dm_exact_ptr], nothing, v) ≈ 0.0 atol = 1e-12
+
+        foreach(PETSc.destroy!, (u, v, aux_local, aux, dm_aux, dm))
+    end
     end # PetscScalar_t == Float64
 
     end # @testset "$(PetscScalar_t)/$(PetscInt_t)"
@@ -901,7 +960,7 @@ end # @testset "DMPlex"
 
 # ── vtk_merge_tensor ────────────────────────────────────────────────────────
 # These tests are pure Julia string/binary manipulation — no PETSc lib needed.
-# They test the copy in the examples, which ex17 and ex62b include.
+# They test the copy in the examples, which ex62b_sinking.jl includes.
 include(joinpath(pkgdir(PETSc), "examples", "dmplex", "vtk_tensor.jl"))
 @testset "vtk_merge_tensor" begin
 
@@ -958,6 +1017,38 @@ _"""
         @test contains(xml, "Name=\"stress_dev\" NumberOfComponents=\"9\"")
         @test !contains(xml, "strainrate.0")
         @test !contains(xml, "stress_dev.0")
+    end
+
+    @testset "a name without 9 arrays" begin
+        path = tempname() * ".vtu"
+        _make_vtu(path, ["strainrate"])
+        @test_throws "has 0 arrays named stress.k, expected 9" vtk_merge_tensor(path, "stress")
+        @test_throws "no file" vtk_merge_tensor(path * ".missing", "strainrate")
+        rm(path)
+    end
+
+    # The merge replaces one span of XML and one of binary data: arrays that are
+    # not consecutive would lose whatever sits between them
+    @testset "arrays not one after the other" begin
+        path = tempname() * ".vtu"
+        stride = 8 + 4 * 8
+        tag(k, off) = "Name=\"strainrate.$k\" NumberOfComponents=\"1\" " *
+                      "format=\"appended\" offset=\"$off\""
+
+        # Another array listed between components 4 and 5
+        _make_vtu(path, ["strainrate"])
+        other = "Name=\"other\" format=\"appended\" offset=\"0\" />\n<DataArray "
+        write(path, replace(read(path, String), tag(5, 5stride) => other * tag(5, 5stride)))
+        @test_throws "not listed one after the other" vtk_merge_tensor(path, "strainrate")
+
+        # The data of components 3 and 4 stored in swapped order
+        _make_vtu(path, ["strainrate"])
+        xml = read(path, String)
+        swapped = replace(xml, tag(3, 3stride) => tag(3, 4stride),
+                               tag(4, 4stride) => tag(4, 3stride))
+        write(path, swapped)
+        @test_throws "are not stored one after the other" vtk_merge_tensor(path, "strainrate")
+        rm(path)
     end
 
     @testset "second name not 'T' (regression for SubString[1] bug)" begin

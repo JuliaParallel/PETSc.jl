@@ -1,121 +1,141 @@
-# 1D staggered FD example
-#
-# Solves  u' = p,  p' = c  on [0, 1] with u(0) = a and u(1) = b, with u on the
-# vertices and p on the elements of a DMStag, and compares with the analytical
-# solution
-#
-#   p(x) = b - a - c/2 + c x,   u(x) = a + (b - a - c/2) x + c x²/2.
-#
-# The discretization is exact for this quadratic, so the error is roundoff.
-#
-# Run it on one rank. The matrix has a zero diagonal on the vertex rows, so the
-# default per-rank ILU fails with a zero pivot on more ranks; the assembly itself
-# is written with global element numbers and works on any number.
-using PETSc, MPI, LinearAlgebra
+# INCLUDE IN MPI TEST
+#=
+  dmstag_ex1.jl: u″ = c on [0, 1] in mixed form, p′ = c and p − u′ = 0, with
+  u(0) = a and u(1) = b, on a 1D staggered grid.
+  Port of PETSc dm/impls/stag/tutorials/ex1.c.
 
-MPI.Initialized() || MPI.Init()
+  u sits on the vertices and p on the elements. The p′ = c rows have a zero
+  diagonal, so we use GMRES with a Schur fieldsplit: the p block is the
+  identity, and eliminating it leaves a Laplacian on u for algebraic multigrid.
+  (ex1.c uses Jacobi, which stalls past 15 elements.) The point of the example
+  is the stencil API: stencil, set_values! and with_field_views!.
 
-const petsclib = PETSc.petsclibs[1]
-PETSc.initialize(petsclib)
-PetscScalar = PETSc.scalartype(petsclib)
+  The scheme is exact for u = a + (b − a − c/2) x + c x²/2, p = b − a − c/2 + c x,
+  so the script fails on anything above roundoff, on any number of ranks.
 
-comm = MPI.COMM_WORLD
+  Usage (from the examples/ directory):
+    julia --project dmstag/dmstag_ex1.jl -stag_grid_x 20 -a 1.33 -b 7.22 -c 347.2
+    mpiexec -n 4 julia --project dmstag/dmstag_ex1.jl -stag_grid_x 1000 -ksp_monitor
+=#
+using PETSc, MPI
+using LinearAlgebra: norm, axpy!
 
-nx   = 10
-x0   = 0.0
-xend = 1.0
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
-# One DOF per vertex (u) and one per element (p)
-bnd = (PETSc.DM_BOUNDARY_NONE,)
-dm  = PETSc.DMStag(petsclib, comm, bnd, (nx,), (1, 1);
-                   stencil_width = 1, stencil_type = :box)
-PETSc.set_uniform_coordinates!(dm, (x0,), (xend,))
+# ============================================================================
+#   Physics
+# ============================================================================
+u_exact(x, a, b, c) = a + (b - a - c / 2) * x + c / 2 * x^2
+p_exact(x, a, b, c) = b - a - c / 2 + c * x
 
-a = 1.0; b = 2.0; c = 1.0
-if bnd[1] == PETSc.DM_BOUNDARY_PERIODIC
-    b = a
-    c = 0.0
-end
-
-# In 1D the vertices are the faces of the elements
-vertex       = PETSc.face_location(dm, 1)           # the left vertex of an element
-right_vertex = PETSc.LibPETSc.DMSTAG_RIGHT
-element      = PETSc.element_location(dm)
-
-corners = PETSc.corners(dm)
-owned   = corners.lower[1]:corners.upper[1]
-# The last rank also owns the vertex at the right end, which belongs to a
-# partial element past the last one
-owned_vertices = corners.lower[1]:(corners.upper[1] + corners.nextra[1])
-
-# ── Reference solution ───────────────────────────────────────────────────────
-xa       = PETSc.global_vec(dm)
-xa_local = PETSc.local_vec(dm)
-PETSc.with_product_coordinates(dm) do X
-    PETSc.with_field_views!(dm, xa_local; fields = (vertex => 0, element => 0), read = false) do (u, p)
-        for i in owned_vertices
-            u[i] = a + (b - a - c / 2) * X[i, 1] + c / 2 * X[i, 1]^2
-        end
-        for i in owned
-            p[i] = b - a - c / 2 + c * X[i, 2]
+# ============================================================================
+#   Discretization
+# ============================================================================
+# Global vector with u(i, x) at vertex i and p(i, x) at element i, x its coordinate
+function fill_fields!(v, dm, u, p)
+    o = PETSc.global_indices(dm)
+    fields = (PETSc.vertex_location(dm) => 0, PETSc.element_location(dm) => 0)
+    vl = PETSc.local_vec(dm)
+    PETSc.with_product_coordinates(dm) do X
+        PETSc.with_field_views!(dm, vl; fields, read = false) do (U, P)
+            # X[i, 1] is the lower vertex of element i, X[i, 2] its center
+            U[o.vertex.x] .= u.(o.vertex.x, X[o.vertex.x, 1])
+            P[o.center.x] .= p.(o.center.x, X[o.center.x, 2])
         end
     end
+    PETSc.local_to_global!(v, dm, vl)
+    PETSc.destroy!(vl)
+    return v
 end
-PETSc.local_to_global!(xa, dm, xa_local)
 
-# Element width
-h = PetscScalar((xend - x0) / nx)
+# Identity on the two boundary vertices, (pᵢ − pᵢ₋₁)/h at the other vertices,
+# pᵢ − (uᵢ₊₁ − uᵢ)/h on the elements
+function assemble_operator(dm, h)
+    n = size(dm)[1]
+    A = PETSc.PetscMat(dm)
+    vertex(i)  = PETSc.stencil(dm, PETSc.vertex_location(dm), (i,))
+    element(i) = PETSc.stencil(dm, PETSc.element_location(dm), (i,))
 
-# ── Right-hand side ──────────────────────────────────────────────────────────
-rhs = PETSc.global_vec(dm)
-for i in owned
-    left  = PETSc.stencil(dm, vertex, (i,))
-    elem  = PETSc.stencil(dm, element, (i,))
-    # u(0) = a at the first vertex, p' = c at the others; p - u' = 0 in the element
-    PETSc.set_values!(rhs, dm, [left, elem], PetscScalar[i == 1 ? a : c, 0])
-end
-# u(1) = b at the right end, which the element nx owns
-nx in owned && PETSc.set_values!(rhs, dm, [PETSc.stencil(dm, right_vertex, (nx,))], PetscScalar[b])
-PETSc.assemble!(rhs)
-
-# ── Matrix ───────────────────────────────────────────────────────────────────
-A = PETSc.PetscMat(dm)
-for i in owned
-    left  = PETSc.stencil(dm, vertex, (i,))
-    elem  = PETSc.stencil(dm, element, (i,))
-    right = PETSc.stencil(dm, right_vertex, (i,))
-
-    if i == 1
-        # u(0) = a
-        PETSc.set_values!(A, dm, [left], [left], PetscScalar[1])
-    else
-        # (p_i - p_{i-1}) / h = c at the left vertex of element i
-        prev = PETSc.stencil(dm, element, (i - 1,))
-        PETSc.set_values!(A, dm, [left], [elem, prev, left], PetscScalar[1 / h, -1 / h, 0])
-    end
-    if i == nx
-        # u(1) = b
-        PETSc.set_values!(A, dm, [right], [right], PetscScalar[1])
+    for i in PETSc.global_indices(dm).vertex.x
+        if i in (1, n + 1)
+            PETSc.set_values!(A, dm, [vertex(i)], [vertex(i)], [1.0])
+        else
+            # (pᵢ − pᵢ₋₁)/h = c; the explicit zero diagonal lets a direct solver pivot
+            cols = [element(i), element(i - 1), vertex(i)]
+            PETSc.set_values!(A, dm, [vertex(i)], cols, [1 / h, -1 / h, 0.0])
+        end
     end
 
-    # p_i - (u_right - u_left) / h = 0 in the element
-    PETSc.set_values!(A, dm, [elem], [right, left, elem], PetscScalar[-1 / h, 1 / h, 1])
+    for i in PETSc.global_indices(dm).center.x
+        cols = [element(i), vertex(i + 1), vertex(i)]
+        PETSc.set_values!(A, dm, [element(i)], cols, [1.0, -1 / h, 1 / h])
+    end
+
+    PETSc.assemble!(A)
+    return A
 end
-PETSc.assemble!(A)
 
-# ── Solve and compare ────────────────────────────────────────────────────────
-x   = PETSc.global_vec(dm)
-ksp = PETSc.KSP(A)
-PETSc.solve!(x, ksp, rhs)
+# ============================================================================
+#   Solve
+# ============================================================================
+# Relative error ‖sol − sol_exact‖ / ‖sol_exact‖ over all unknowns, on nx elements
+# unless -stag_grid_x says otherwise
+function solve_ex1(; nx = get(db, :nx, 10),
+                     a  = get(db, :a, 1.0),
+                     b  = get(db, :b, 2.0),
+                     c  = get(db, :c, 1.0),
+                     opts...)
+    dm = PETSc.DMStag(petsclib, MPI.COMM_WORLD, (PETSc.DM_BOUNDARY_NONE,), (nx,), (1, 1);
+                      stencil_width = 1, stencil_type = :box, opts...)
+    PETSc.set_uniform_coordinates!(dm, (0.0,), (1.0,))
+    # -stag_grid_x overrides nx
+    n = size(dm)[1]
 
-err         = xa - x
-xa_norm     = norm(xa)
-error_norm  = norm(err)
-errRel      = error_norm / xa_norm
+    # Boundary values on the end vertices, p′ = c on the others, p − u′ = 0 on the elements
+    function rhs_u(i, _)
+        i == 1      && return a
+        i == n + 1  && return b
+        return c
+    end
+    rhs = fill_fields!(PETSc.global_vec(dm), dm, rhs_u, (_, _) -> 0.0)
+    A = assemble_operator(dm, 1 / n)
 
-print("Error (abs): ", error_norm, "\nError (rel): ", errRel, "\n")
+    x = PETSc.global_vec(dm)
+    # Split by the zero diagonal: Ŝ = A₁₁ − A₁₀ diag(A₀₀)⁻¹ A₀₁ is exact, since A₀₀ = I
+    ksp = PETSc.KSP(A; ksp_type = "gmres", ksp_rtol = 1e-12,
+                    pc_type = "fieldsplit", pc_fieldsplit_detect_saddle_point = true,
+                    pc_fieldsplit_type = "schur", pc_fieldsplit_schur_precondition = "selfp",
+                    fieldsplit_0_ksp_type = "preonly", fieldsplit_1_ksp_type = "preonly",
+                    fieldsplit_1_pc_type = "gamg", opts...)
+    PETSc.solve!(x, ksp, rhs)
+    niter = PETSc.iteration_number(ksp)
 
-foreach(PETSc.destroy!, (err, ksp, A, rhs, x, xa_local, xa, dm))
-PETSc.finalize(petsclib)
+    # ‖x − x_exact‖ / ‖x_exact‖
+    u(_, x) = u_exact(x, a, b, c)
+    p(_, x) = p_exact(x, a, b, c)
+    
+    x_exact = fill_fields!(PETSc.global_vec(dm), dm, u, p)
+    scale = norm(x_exact)
+    axpy!(-1, x_exact, x)
+    rel_error = norm(x) / scale
 
-nothing
+    foreach(PETSc.destroy!, (x_exact, ksp, x, A, rhs, dm))
+    return (; nx = n, rel_error, niter)
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    r = solve_ex1()
+
+    if MPI.Comm_rank(MPI.COMM_WORLD) == 0
+        println("$(r.nx) elements, $(r.niter) GMRES iterations, relative error $(r.rel_error)")
+    end
+
+    # Only the solver's 1e-12 residual is left, amplified by κ(A) ~ nx²
+    r.rel_error < 1e-12 * r.nx^2 || error("relative error $(r.rel_error) is above roundoff")
+
+    PETSc.finalize(petsclib)
+end

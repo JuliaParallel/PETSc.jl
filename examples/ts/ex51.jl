@@ -1,151 +1,108 @@
+#=
+  ex51.jl: order of accuracy of TS schemes on a small ODE with a known solution.
+  Port of PETSc ts/tutorials/ex51.c.
+
+    u₁′ = cos t,   u₂′ = sin u₂,   u(0) = (0, 1)
+    u₁  = sin t,   u₂  = 2 atan(eᵗ tan ½)
+
+  -form rhs (default) gives PETSc u′ = f(t, u) and uses the Rosenbrock scheme
+  ra34pw2, order 3. -form implicit gives F(t, u, u′) = u′ − f(t, u) = 0 with its
+  Jacobian, and uses s-stage Gauss (TSIRK, order 2s with -ts_irk_nstages s).
+  TSIRK wants an AIJ Jacobian, so -snes_mf works but -snes_mf_operator doesn't,
+  and from 3 stages on you need -snes_rtol 1e-14 -snes_atol 1e-14 to see 2s.
+
+  The script integrates to t = 1 with dt and dt/2 and fails if the error drops
+  by less than 2^p, p given by -order (3 by default).
+
+  Usage (from the examples/ directory):
+    julia --project ts/ex51.jl
+    julia --project ts/ex51.jl -ts_type rk -ts_rk_type 5dp -order 5
+    julia --project ts/ex51.jl -form implicit -ts_irk_nstages 2 -order 4
+=#
 using PETSc, MPI, Printf
+using PETSc: LibPETSc
 using LinearAlgebra: norm
 
-# Small ODE to test TS accuracy, see
-# https://petsc.org/main/src/ts/tutorials/ex51.c.html.
-#
-# The ODE
-#                 u1_t = cos(t),
-#                 u2_t = sin(u2)
-# with analytical solution
-#                 u1(t) = sin(t),
-#                 u2(t) = 2 * atan(exp(t) * tan(0.5))
-# is a test of the accuracy of TS schemes.
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
-"""
-    ex51_rhs!(F, ts, t, u)
+# ============================================================================
+#   Physics
+# ============================================================================
+f(t, u)  = (cos(t), sin(u[2]))
+exact(t) = [sin(t), 2atan(exp(t) * tan(0.5))]
 
-Right-hand side of the ODE, corresponding to `RHSFunction` in PETSc's `ex51.c`.
-It fills the vector `F`.
-"""
-function ex51_rhs!(F, ts, t, u)
-    PETSc.with_local_array!(
-        (u, F);
-        read = (true, false),
-        write = (false, true),
-    ) do u_array, f_array
-        f_array[1] = cos(t)
-        f_array[2] = sin(u_array[2])
-    end
-    return nothing
-end
+# Shifted Jacobian a ∂F/∂u′ + ∂F/∂u of F = u′ − f
+ijacobian(u, a) = [a 0; 0 a - cos(u[2])]
 
-function set_initial_condition!(u::PETSc.LibPETSc.PetscVec)
-    PETSc.with_local_array!(u; read = false, write = true) do u_array
-        u_array[1] = 0.0
-        u_array[2] = 1.0
-    end
-    return nothing
-end
-
-function exact_solution!(u::PETSc.LibPETSc.PetscVec, t::Real)
-    PETSc.with_local_array!(u; read = false, write = true) do u_array
-        u_array[1] = sin(t)
-        u_array[2] = 2 * atan(exp(t) * tan(0.5))
-    end
-    return nothing
-end
-
-"""
-    solve_ex51(; kwargs...)
-
-Solve the small ODE from PETSc TS tutorial `ex51.c` with PETSc.jl's TS interface.
-
-Keyword arguments:
-
-- `petsclib`: PETSc library instance. Defaults to `Float64`.
-- `final_time`: final integration time. Default `1.0`.
-- `dt`: initial time step. Default `0.25`.
-- `save_trajectory`: whether to call `TSSetSaveTrajectory`. Default `true`.
-- `finalize_petsc`: whether to finalize PETSc at the end when this function had
-  to initialize it. Default `false` so repeated calls in one Julia session work
-  reliably.
-- `options`: additional PETSc command-line options for this solve. By default
-  the script uses `ARGS`, so invocations like
-  `julia --project=. examples/ts/ex51.jl -ts_type rk -ts_rk_type 5dp` work, and
-  programmatic calls can use values such as
-  `options = ["-ts_type", "rk", "-ts_rk_type", "3bs"]`.
-- `verbose`: print a short run summary.
-
-Returns a named tuple with the final time, error norm, and numerical solution.
-"""
-function solve_ex51(;
-    petsclib = PETSc.getlib(PetscScalar = Float64),
-    final_time::Real = 1.0,
-    dt::Real = 0.25,
-    save_trajectory::Bool = true,
-    finalize_petsc::Bool = false,
-    options = nothing,
-    verbose::Bool = true,
-)
-    options === nothing && (options = copy(String.(ARGS)))
-    parsed_options = PETSc.parse_options(options)
-
-    comm = MPI.COMM_WORLD
-    PetscScalar = petsclib.PetscScalar
-
-    # `did_initialize`: whether we initialized the library in this call
-    did_initialize = !PETSc.isinitialized(petsclib)
-    if did_initialize
-        PETSc.initialize(petsclib)
-    end
-
-    MPI.Comm_size(comm) == 1 || error("This example only supports sequential runs.")
-
-    try
-        return PETSc.with_destroy() do list
-            # The options are applied at the solve, after what is set below, so
-            # `-ts_type` and the like on the command line win.
-            ts = PETSc.track!(list, PETSc.TS(petsclib, comm;
-                exact_final_time = PETSc.LibPETSc.TS_EXACTFINALTIME_STEPOVER,
-                parsed_options...))
-            PETSc.set_type!(ts, :rosw)
-            PETSc.set_problem_type!(ts, PETSc.LibPETSc.TS_NONLINEAR)
-
-            u = PETSc.track!(list, PETSc.PetscVec(petsclib, 2))
-            set_initial_condition!(u)
-            PETSc.set_solution!(ts, u)
-            PETSc.set_rhs_function!(ex51_rhs!, ts)
-
-            # As in the C example, adaptivity is forced to take constant time steps.
-            save_trajectory && PETSc.LibPETSc.TSSetSaveTrajectory(petsclib, ts)
-            PETSc.set_max_time!(ts, final_time)
-            PETSc.set_timestep!(ts, dt)
-            PETSc.set_adapt_type!(ts, :none)
-
-            PETSc.solve!(u, ts)
-
-            # Error against the analytical solution at the achieved final time
-            current_time = PETSc.current_time(ts)
-            u_exact = PETSc.track!(list, similar(u))
-            exact_solution!(u_exact, current_time)
-            err = PETSc.track!(list, u - u_exact)
-            error_norm = norm(err)
-            solution = copy(u[:])
-
-            if verbose
-                if abs(current_time - final_time) > 100 * eps(petsclib.PetscReal)
-                    @printf(
-                        "Note: prescribed final time %.16g differs from actual final time %.16g\n",
-                        final_time,
-                        current_time,
-                    )
-                end
-
-                @printf("TS type: %s\n", PETSc.type_name(ts))
-                @printf("Final time: %.16g\n", current_time)
-                @printf("Error at final time: %.2E\n", error_norm)
-            end
-
-            return (final_time = current_time, error = error_norm, solution = solution)
-        end
-    finally
-        if did_initialize && finalize_petsc
-            PETSc.finalize(petsclib)
+# ============================================================================
+#   Solve
+# ============================================================================
+function set_rhs_form!(ts)
+    PETSc.set_type!(ts, :rosw)
+    PETSc.set_rhs_function!(ts) do F, _, t, u
+        PETSc.with_local_array!((u, F); write = (false, true)) do u, F
+            F .= f(t, u)
         end
     end
 end
 
-if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    solve_ex51(finalize_petsc = true)
+function set_implicit_form!(ts, J)
+    PETSc.set_type!(ts, :irk)
+    PETSc.set_ifunction!(ts) do F, _, t, u, u̇
+        PETSc.with_local_array!((u, u̇, F); write = (false, false, true)) do u, u̇, F
+            F .= u̇ .- f(t, u)
+        end
+    end
+    PETSc.set_ijacobian!(ts, J) do A, _, _, _, u, _, a
+        Ju = PETSc.with_local_array!(u -> ijacobian(u, a), u; write = false)
+        A[1:2, 1:2] = Ju
+        PETSc.assemble!(A)
+    end
+end
+
+# Integrate to t = 1 with constant steps dt; `opts` are PETSc TS options.
+# Returns the error norm at t = 1, the TS type and dt.
+function solve_ex51(; form = get(db, :form, "rhs"), dt = get(db, :dt, 0.25), opts...)
+    form in ("rhs", "implicit") || throw(ArgumentError("-form takes rhs or implicit, got $form"))
+
+    # TSIRK's stage matrix (KAIJ) has no ILU, the default preconditioner
+    pc  = form == "implicit" ? (; pc_type = "none") : (;)
+
+    # MATCHSTEP cuts the last step to land on t = 1
+    ts  = PETSc.TS(petsclib, MPI.COMM_SELF;
+                   exact_final_time = LibPETSc.TS_EXACTFINALTIME_MATCHSTEP, pc..., opts...)
+    u   = PETSc.PetscVec(petsclib, [0.0, 1.0])
+    J   = PETSc.PetscMat(petsclib, 2, 2, petsclib.PetscInt(2))
+
+    form == "rhs" ? set_rhs_form!(ts) : set_implicit_form!(ts, J)
+
+    PETSc.set_adapt_type!(ts, :none)
+    PETSc.set_max_time!(ts, 1.0)
+    PETSc.set_timestep!(ts, dt)
+    PETSc.solve!(u, ts)
+
+    err  = norm(u[:] - exact(1.0))
+    type = PETSc.type_name(ts)
+
+    foreach(PETSc.destroy!, (J, u, ts))
+    return (; error = err, type, dt)
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    p   = get(db, :order, 3.0)
+    e₁  = solve_ex51()
+    e₂  = solve_ex51(; dt = e₁.dt / 2)
+    observed = log2(e₁.error / e₂.error)
+
+    @printf("TS %s: error %.3e at dt = %g, %.3e at dt/2, order %.2f (expected %g)\n",
+            e₁.type, e₁.error, e₁.dt, e₂.error, observed, p)
+
+    # At coarse dt the higher-order terms can push the observed order above p
+    observed > p - 0.2 || error("observed order $observed, expected at least $p")
+
+    PETSc.finalize(petsclib)
 end

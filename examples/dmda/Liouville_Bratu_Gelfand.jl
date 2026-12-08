@@ -1,244 +1,185 @@
 # INCLUDE IN MPI TEST
 #=
-In this example we solve the [Liouville–Bratu–Gelfand
-equation](https://en.wikipedia.org/wiki/Liouville%E2%80%93Bratu%E2%80%93Gelfand_equation):
-```math
-∇² ψ + λ exp(ψ)
-```
-with zero Dirichlet boundary conditions.
+  Liouville_Bratu_Gelfand.jl: the Bratu problem −∇²ψ = λ e^ψ on the unit
+  interval, square or cube, ψ = 0 on the boundary, solved with Newton.
+  PETSc's snes/tutorials/ex5.c (2-D) and ex14.c (3-D) solve the same problem.
 
-To solve the problem we use the standard central, finite difference
-approximation of the Laplacian in `d`-dimensions
+  Solutions exist for λ below a critical value (about 3.51 in 1-D, 6.81 in 2-D),
+  and Newton from ψ = 0 finds the lower branch. Central differences on N points
+  per direction, analytic Jacobian assembled from COO entries.
 
-This example is motivated by the following PETSc examples:
-- [`snes/ex5`](https://petsc.org/release/src/snes/tutorials/ex5.c.html)
-- [`snes/ex14`](https://petsc.org/release/src/snes/tutorials/ex14.c.html)
+  In 1-D the exact solution is
+    ψ(x) = −2 ln[cosh((x − ½) θ/2) / cosh(θ/4)],   θ = √(2λ) cosh(θ/4)
+  with θ the smallest root, and the max error must fall as h². In 2-D and 3-D
+  the script checks h² convergence of max ψ instead, by Richardson
+  extrapolation over N, 2N − 1 and 4N − 3 points.
+
+  Usage (from the examples/ directory):
+    julia --project dmda/Liouville_Bratu_Gelfand.jl -dim 1 -lambda 3.5
+    mpiexec -n 4 julia --project dmda/Liouville_Bratu_Gelfand.jl -dim 3 -N 17 \
+        -snes_monitor -ksp_type cg -pc_type gamg
 =#
-
-using MPI
-using PETSc
-using OffsetArrays: OffsetArray
+using PETSc, MPI, Printf, OffsetArrays
 using LinearAlgebra: norm
 
-opts = if !isinteractive()
-    PETSc.parse_options(ARGS)
-else
-    (ksp_monitor = true, ksp_view = true)
-end
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
-# Set our MPI communicator
-comm = MPI.COMM_WORLD
-
-# Set our PETSc Scalar Type
-PetscScalar = Float64
-
-# get the PETSc lib with our chosen `PetscScalar` type
-const petsclib = PETSc.getlib(; PetscScalar = PetscScalar)
-
-# Initialize PETSc
-PETSc.initialize(petsclib)
-
-# dimensionality of the problem
-dim = haskey(opts, :dim) ? opts.dim : 3
-
-# Set the total number of grid points in each direction
-Nq = ntuple(_ -> 10, dim)
-
-# Set the boundary conditions on each side
-bcs = ntuple(_ -> PETSc.DM_BOUNDARY_NONE, dim)
-
-# Set parameter
-λ = PetscScalar(6)
-
-# `corners`, `info` and `reshape_local_array` are dimension-correct:
-# on a `dim`-dimensional DMDA they answer with
-# `dim`-tuples and `CartesianIndex{dim}`, and the reshaped local array has
-# `1 + dim` axes. These three helpers are what the example needs as a result.
-
-# The single-dof slice of a reshaped local array.
-dof_slice(A) = view(A, 1, ntuple(_ -> Colon(), dim)...)
-
-# The unit offset along each axis, for the finite-difference stencil.
-const units = ntuple(
-    j -> CartesianIndex(ntuple(k -> k == j ? 1 : 0, dim)),
-    dim,
-)
-
-# Create the PETSC dmda object
-da = PETSc.DMDA(
-    petsclib,
-    comm,
-    bcs,                     # boundary conditions
-    Nq,                      # Global grid size
-    1;                       # Number of DOF per node
-    stencil_width = 1,
-    stencil_type = PETSc.DMDA_STENCIL_STAR,
-    opts...,
-)
-
-# Create the PETSC snes object
-snes = PETSc.SNES(petsclib, comm; opts...)
-
-# add the da to the snes
-PETSc.set_dm!(snes, da)
-
-# Set up the initial guess
-x = PETSc.global_vec(da)
-xl = PETSc.local_vec(da)
-PETSc.with_local_array!(xl; read = false) do l_x
-    corners = PETSc.corners(da)
-
-    # Get the global grid dimensions
-    Nq = PETSc.info(da).global_size
-
-    # Allows us to adress the local array with global indexing
-    ox = dof_slice(PETSc.reshape_local_array(l_x, da))
-
-    # Set up the global coordinates in each direction
-    # -1 to 1 when Nq > 1 and 0 otherwise
-    coords = map(
-        Nq ->
-            Nq == 1 ? range(PetscScalar(0), stop = 0, length = Nq) :
-            range(-PetscScalar(1), stop = 1, length = Nq),
-        Nq,
-    )
-
-    scaling = λ / (λ + 1)
-
-    # Loop over all the points on the processor and set the initial condition to
-    # be a hat function
-    for i in ((corners.lower):(corners.upper))
-        ox[i] =
-            scaling *
-            sqrt(minimum(ntuple(j -> 1 - abs(coords[j][i[j]]), dim)))
+# ============================================================================
+#   Physics
+# ============================================================================
+# Smallest root of θ = √(2λ) cosh(θ/4): the fixed-point iteration from θ = 0
+# converges to it
+function bratu_θ(λ)
+    0 <= λ || throw(ArgumentError("the 1-D exact solution needs λ ≥ 0, got λ = $λ"))
+    θ = 0.0
+    for _ in 1:1000
+        θ_new = sqrt(2λ) * cosh(θ / 4)
+        # <=, so that λ = 0 returns θ = 0 at once
+        abs(θ_new - θ) <= 1e-15 * θ_new && return θ_new
+        θ = θ_new
     end
+    throw(ArgumentError("no 1-D solution for λ = $λ: the critical value is about 3.51"))
 end
-PETSc.local_to_global!(x, da, xl; mode = PETSc.INSERT_VALUES)
 
-# Set up the nonlinear function
-r = similar(x)
-PETSc.set_function!(snes, r) do g_fx, snes, g_x
-    # Get the DMDA associated with the snes
-    da = PETSc.dm(snes)
+bratu_1d_exact(x, θ) = -2log(cosh((x - 0.5) * θ / 2) / cosh(θ / 4))
 
-    # Get a local vector and transfer the data from the global vector into it
-    l_x = PETSc.local_vec(da)
-    PETSc.global_to_local!(l_x, da, g_x; mode = PETSc.INSERT_VALUES)
+# ============================================================================
+#   Discretization on the DMDA
+# ============================================================================
+unit(d, dim) = CartesianIndex(ntuple(k -> Int(k == d), dim))
+on_boundary(I, N) = any(Tuple(I) .== 1) || any(Tuple(I) .== N)
 
-    ghostcorners = PETSc.ghost_corners(da)
-    corners = PETSc.corners(da)
+# The values of a local array on the points of `box`, indexed by grid index
+grid_array(a, box) = OffsetArray(reshape(a, Tuple(box.size)), Tuple(box.lower) .- 1)
 
-    # Global grid size
-    Nq = PETSc.info(da).global_size
+# Row I of F(ψ), times the cell volume V = ∏h, and its entries ∂Fᵢ/∂ψⱼ as
+# (J, value) pairs. Boundary rows are ψ = 0. Interior rows are
+#   Σ_d V/h_d² (2ψ_I − ψ_{I−e_d} − ψ_{I+e_d}) − V λ e^{ψ_I}
+function bratu_row(ψ, I, N, h, λ)
+    on_boundary(I, N) && return ψ[I], ((I, 1.0),)
+    V = prod(h)
+    source = V * λ * exp(ψ[I])
+    w = V ./ h .^ 2
+    e = ntuple(d -> unit(d, length(h)), length(h))
+    F = sum(d -> w[d] * (2ψ[I] - ψ[I - e[d]] - ψ[I + e[d]]), eachindex(h)) - source
+    diagonal = (I, 2sum(w) - source)
+    lower = ntuple(d -> (I - e[d], -w[d]), length(h))
+    upper = ntuple(d -> (I + e[d], -w[d]), length(h))
+    return F, (diagonal, lower..., upper...)
+end
 
-    # grid spacing in each dimension
-    Δ = PetscScalar(1) ./ Nq
-
-    # Get local arrays
-    PETSc.with_local_array!(
-        (g_fx, l_x);
-        read = (false, true),
-        write = (true, false),
-    ) do fx, x
-
-        # reshape the array and allow for global indexing
-        x = dof_slice(PETSc.reshape_local_array(x, da))
-        fx = dof_slice(PETSc.reshape_local_array(fx, da))
-
-        # Weights for each direction
-        weights = ntuple(j -> prod(Δ) / Δ[j]^2, dim)
-
-        # loop over indices and set the function value
-        for ind in ((corners.lower):(corners.upper))
-            # If on the boundary just set equal to the incoming data
-            # otherwise apply the finite difference operator
-            if any(ntuple(j -> ind[j] == 1 || ind[j] == Nq[j], dim))
-                fx[ind] = x[ind]
-            else
-                # Apply the source
-                u = -prod(Δ) * λ * exp(x[ind])
-
-                # Apply the finite diffference stencil
-                for (e, w) in zip(units, weights)
-                    u += w * (-x[ind - e] + 2 * x[ind] - x[ind + e])
-                end
-                fx[ind] = u
-            end
+# Call f(I, row) for each point I this rank owns, with ψ from the global Vec x
+function foreach_row(f, dm, x, λ)
+    N = PETSc.info(dm).global_size
+    h = 1 ./ (N .- 1)
+    x_local = PETSc.global_to_local!(PETSc.local_vec(dm), dm, x)
+    PETSc.with_local_array!(x_local; write = false) do x_array
+        ψ = grid_array(x_array, PETSc.ghost_corners(dm))
+        own = PETSc.corners(dm)
+        for I in own.lower:own.upper
+            f(I, bratu_row(ψ, I, N, h, λ))
         end
     end
-
-    # Clean up the local vector
-    PETSc.destroy!(l_x)
-    return 0
+    PETSc.destroy!(x_local)
 end
 
-J = LibPETSc.DMCreateMatrix(petsclib, da)
-PETSc.set_snes_jacobian!(snes, J) do J, snes, g_x
-    # Get the DMDA associated with the snes
-    da = PETSc.dm(snes)
+# F(ψ) on the points this rank owns
+function residual!(F, dm, x, λ)
+    PETSc.with_local_array!(F; read = false) do F_array
+        F_grid = grid_array(F_array, PETSc.corners(dm))
+        foreach_row((I, row) -> F_grid[I] = row[1], dm, x, λ)
+    end
+    return F
+end
 
-    # Get the corners of the points we own
-    corners = PETSc.corners(da)
-
-    # Global grid size
-    Nq = PETSc.info(da).global_size
-
-    # grid spacing in each dimension
-    Δ = PetscScalar(1) ./ Nq
-
-    # Weights for each direction
-    weights = ntuple(j -> prod(Δ) / Δ[j]^2, dim)
-
-    # Get a local array of the solution vector
-    PETSc.with_local_array!(g_x; write = false) do l_x
-        # reshape so we can use multi-D indexing
-        x = dof_slice(PETSc.reshape_local_array(l_x, da))
-
-        # loop over indices and set the function value
-        for ind in ((corners.lower):(corners.upper))
-            # If on the boundary just set equal to the incoming data
-            # otherwise apply the finite difference operator
-            if any(ntuple(j -> ind[j] == 1 || ind[j] == Nq[j], dim))
-                J[ind, ind] = 1
-            else
-                # We accumulate the diagonal and add it at the end
-                Jii = -prod(Δ) * λ * exp(x[ind]) # Apply the source
-
-                # Apply the finite diffference stencil
-                for (e, w) in zip(units, weights)
-                    Jii += w * 2
-                    J[ind, ind - e] = -w
-                    J[ind, ind + e] = -w
-                end
-                J[ind, ind] = Jii
-            end
+# The Jacobian from COO entries in local numbering, index[J] for grid point J
+function jacobian!(J, dm, x, λ)
+    ghost = PETSc.ghost_corners(dm)
+    # 0-based local index of each point of the ghosted box
+    index = grid_array(0:prod(ghost.size) - 1, ghost)
+    rows, cols, vals = Int[], Int[], Float64[]
+    foreach_row(dm, x, λ) do I, (_, entries)
+        for (K, value) in entries
+            push!(rows, index[I])
+            push!(cols, index[K])
+            push!(vals, value)
         end
     end
-
-    # Assemble the Jacobian matrix
-    PETSc.assemble!(J)
-    return 0
+    # The pattern is set at every call: a multigrid level brings its own matrix
+    PETSc.set_preallocation_coo_local!(J, rows, cols)
+    PETSc.set_values_coo!(J, vals)
+    return J
 end
 
-if MPI.Comm_rank(comm) == 0
-    println(@elapsed(PETSc.solve!(x, snes)))
-else
+# ============================================================================
+#   Solve
+# ============================================================================
+# Max ψ on N points per direction, and in 1-D the max error (nothing otherwise)
+function solve_bratu(N; dim = get(db, :dim, 2), lambda = get(db, :lambda, 3.0), opts...)
+    1 <= dim <= 3 || throw(ArgumentError("-dim takes 1, 2 or 3, got $dim"))
+    λ = lambda
+    comm = MPI.COMM_WORLD
+
+    boundaries = ntuple(_ -> PETSc.DM_BOUNDARY_NONE, dim)
+    da = PETSc.DMDA(petsclib, comm, boundaries, ntuple(_ -> N, dim), 1;
+                    stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...)
+    snes = PETSc.SNES(petsclib, comm; opts...)
+    PETSc.set_dm!(snes, da)
+
+    F = PETSc.global_vec(da)
+    J = PETSc.PetscMat(da)
+    PETSc.set_function!(snes, F) do F, snes, x
+        residual!(F, PETSc.dm(snes), x, λ)
+    end
+
+    PETSc.set_snes_jacobian!(snes, J) do J, snes, x
+        jacobian!(J, PETSc.dm(snes), x, λ)
+    end
+
+    x = PETSc.global_vec(da)
+    fill!(x, 0)
     PETSc.solve!(x, snes)
+    niter = PETSc.iteration_number(snes)
+    # ψ is positive inside, so its max norm is max ψ
+    ψ_max = norm(x, Inf)
+
+    max_error = nothing
+    if dim == 1
+        θ = bratu_θ(λ)
+        own = PETSc.corners(da)
+        xs = ((own.lower[1]:own.upper[1]) .- 1) ./ (N - 1)
+        local_error = PETSc.with_local_array!(x; write = false) do x_array
+            maximum(abs, x_array .- bratu_1d_exact.(xs, θ))
+        end
+        max_error = MPI.Allreduce(local_error, max, comm)
+    end
+
+    if MPI.Comm_rank(comm) == 0
+        @printf("%d-D, N = %d, λ = %g: %d Newton iterations, max ψ = %.10f\n",
+                dim, N, λ, niter, ψ_max)
+    end
+
+    foreach(PETSc.destroy!, (x, J, F, snes, da))
+    return (; ψ_max, max_error)
 end
-g = similar(x)
-snes.f!(g, snes, x)
-nm = norm(g)
-if MPI.Comm_rank(comm) == 0
-    @show nm
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    N = get(db, :N, 17)
+    r = [solve_bratu(n) for n in (N, 2N - 1, 4N - 3)]
+    # h halves from grid to grid, so e₂/e₃ = 2^p, and for max ψ (ψ₁ − ψ₂)/(ψ₂ − ψ₃) = 2^p
+    if isnothing(r[1].max_error)
+        order = log2((r[1].ψ_max - r[2].ψ_max) / (r[2].ψ_max - r[3].ψ_max))
+    else
+        order = log2(r[2].max_error / r[3].max_error)
+    end
+
+    MPI.Comm_rank(MPI.COMM_WORLD) == 0 && @printf("Observed order %.3f, expected 2\n", order)
+
+    1.8 < order < 2.2 || error("observed order $order, expected 2")
+
+    PETSc.finalize(petsclib)
 end
-
-# Do some clean up
-PETSc.destroy!(J)
-PETSc.destroy!(x)
-PETSc.destroy!(g)
-PETSc.destroy!(r)
-PETSc.destroy!(da)
-PETSc.destroy!(snes)
-
-PETSc.finalize(petsclib)
-

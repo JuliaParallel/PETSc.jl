@@ -221,7 +221,7 @@ A DMDA takes `da_refine_x`, `da_refine_y` and `da_refine_z`.
 dm = DMStag(
     petsclib,
     MPI.COMM_WORLD,
-    (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE),
+    (PETSc.DM_BOUNDARY_GHOSTED, PETSc.DM_BOUNDARY_GHOSTED),
     (64, 64),      # 64x64 grid
     (0, 1, 1);     # 0 DOF at vertices, 1 at edges (velocity), 1 in elements (pressure)
     stencil_width = 1,

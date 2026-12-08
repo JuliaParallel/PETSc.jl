@@ -129,8 +129,7 @@ if selected("lowlevel")
 end
 
 if selected("regression")
-    include("regression/ts_ex51.jl")           # repeated ex51 solves
-    include("regression/ts_ex51_implicit.jl")  # repeated implicit Gauss solves
+    include("regression/ts_ex51.jl")           # ex51 orders, explicit and Gauss
     include("regression/ts_ex16.jl")           # the van der Pol IMEX example
 end
 
@@ -145,6 +144,8 @@ if selected("examples")
     include("examples/manual_viewer.jl")  # the PetscViewer examples in the manual
 
     include("examples/examples.jl")       # every script in examples/
+    include("examples/dmplex.jl")         # the DMPlex examples with their physics and solver options
+    include("examples/dmstag.jl")         # dmstag_stokes: convergence order, direct solve, iteration counts
     include("examples/mpi_examples.jl")   # the examples marked `# INCLUDE IN MPI TEST`
 end
 

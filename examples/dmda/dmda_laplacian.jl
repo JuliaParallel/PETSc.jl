@@ -1,247 +1,120 @@
+# INCLUDE IN MPI TEST
+#=
+  dmda_laplacian.jl: −∇²u = 8π² sin 2πx sin 2πy on the unit square, u = 0 on the
+  boundary, with a DMDA and the KSP callbacks set_compute_operators! and
+  set_compute_rhs!.
 
-# # Finite Difference Laplacian
-#
-# This example solves a simple 2-D Laplacian with zero Dirichlet boundary 
-# conditions using the PETSc DMDA interface.
-#
-# The approach taken is that the 5-point Laplacian is applied in the interior
-# and boundary points are included in the solve, but the forcing for the
-# boundary data is the Dirichlet boundary condition and the matrix entry for
-# these points is set to the identity.
-#
-# The exact solution is u(x,y) = sin(2πx)sin(2πy) on [0,1]².
-#
-# ## Command Line Options:
-#
-# Grid configuration:
-#   --N <value>          Grid size (default: 65, creates N×N grid)
-#
-# PETSc options (use single dash):
-#   -ksp_type <type>     KSP solver type (preonly, gmres, cg, etc.)
-#   -pc_type <type>      Preconditioner type (lu, mg, sor, ilu, etc.)
-#   -ksp_rtol <value>    Relative convergence tolerance
-#   -ksp_monitor         Monitor convergence
-#
-# ## Usage Examples:
-#
-# 1. Run with default settings (65×65 grid, LU solver):
-#
-#     julia --project=.. dmda_laplacian.jl
-#
-# 2. Solve on a 129×129 grid with direct LU solver:
-#
-#     julia --project=.. dmda_laplacian.jl --N 129 -ksp_type preonly -pc_type lu
-#
-# 3. Large grid with iterative SOR solver:
-#
-#     julia --project=.. dmda_laplacian.jl --N 257 -pc_type sor -ksp_rtol 1e-10 -ksp_monitor
-#
-# 4. Small grid with ILU preconditioner:
-#
-#     julia --project=.. dmda_laplacian.jl --N 33 -pc_type ilu -ksp_rtol 1e-10 -ksp_monitor
-#
-# 5. Geometric multigrid solver on 513×513 grid:
-#
-#     julia --project=.. dmda_laplacian.jl --N 513 -pc_type mg -ksp_rtol 1e-12 -mg_coarse_pc_type lu
-#
-# 6. Run in parallel with MPI (4 processes):
-#
-#     julia> using MPI
-#     julia> mpiexec(cmd -> run(`$cmd -n 4 julia --project dmda_laplacian.jl --N 129 -pc_type mg`))
-#
-# For convergence analysis across multiple grid resolutions, see dmda_laplacian_convergence.jl
+  The 5-point stencil is set entry by entry, A[I, J] = v on grid indices. On the
+  boundary the row is d·u = 0, d = 2/h_x² + 2/h_y² the interior diagonal, so all
+  rows have the same scale (multigrid cares). Interior rows skip the boundary
+  columns, which multiply zeros anyway; that keeps A symmetric positive definite
+  for CG. The script solves on N and 2N − 1 points and checks that the max error
+  against sin 2πx sin 2πy falls as h².
 
-using MPI
-using PETSc
-using UnicodePlots: heatmap
-using ForwardDiff: derivative
-using Printf
+  Usage (from the examples/ directory):
+    julia --project dmda/dmda_laplacian.jl -N 129 -ksp_type preonly -pc_type lu
+    mpiexec -n 4 julia --project dmda/dmda_laplacian.jl -N 257 -ksp_type cg -pc_type mg -pc_mg_levels 5 -pc_mg_galerkin
+=#
+using PETSc, MPI, Printf
+using PETSc: LibPETSc
 
-# boundary data and forcing  
-exact(x, y) = sin(2π * x) * sin(2π * y)
-# The discrete operator is -∇², so forcing = -∇²(exact)
-# For exact(x,y) = sin(2πx)sin(2πy), we have ∇²u = -2(2π)²sin(2πx)sin(2πy)
-# So forcing = -∇²u = 8π²sin(2πx)sin(2πy)
-forcing(x, y) = 8 * π^2 * sin(2π * x) * sin(2π * y)
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
-# Parse options
-opts = if !isinteractive()
-    PETSc.parse_options(ARGS)
-else
-    (ksp_monitor = false, ksp_type = "preonly", pc_type = "lu", ksp_rtol = 1e-12)
-end
+exact(x, y)   = sin(2π * x) * sin(2π * y)
+forcing(x, y) = 8π^2 * exact(x, y)
 
-# Parse grid size from command line (default: 65)
-N = parse(Int, get(opts, Symbol("-N"), "65"))
+coordinates(I, N) = (Tuple(I) .- 1) ./ (N .- 1)
+on_boundary(I, N) = any(Tuple(I) .== 1) || any(Tuple(I) .== N)
+diagonal(h)       = 2 / h[1]^2 + 2 / h[2]^2
 
-# Set our MPI communicator
-comm = MPI.COMM_WORLD
-
-# Set our PETSc Scalar Type
-PetscScalar = Float64
-
-# get the PETSc lib with our chosen `PetscScalar` type
-const petsclib = PETSc.getlib(; PetscScalar = PetscScalar)
-
-# Initialize PETSc
-PETSc.initialize(petsclib)
-
-# Grid size (set via --N option, default: 65)
-Nq = (N, N)
-
-# Create the DMDA
-da = PETSc.DMDA(
-    petsclib,
-    comm,
-    (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE),
-    Nq,
-    1;
-    stencil_width = 1,
-    stencil_type = PETSc.DMDA_STENCIL_STAR,
-    opts...,
-)
-
-# Setup the Krylov solver
-ksp = PETSc.KSP(da; opts...)
-
-# Define the operator assembly function
+# The rows this rank owns: d·u = 0 on the boundary, inside
+# −∇²u ≈ (2u_I − u_{I±x})/h_x² + (2u_I − u_{I±y})/h_y²
 function assemble_operator!(A, _, ksp)
     da = PETSc.dm(ksp)
-    corners = PETSc.corners(da)
-    Nq = PETSc.info(da).global_size
-    
-    Δx = PetscScalar(1 / (Nq[1] - 1))
-    Δy = PetscScalar(1 / (Nq[2] - 1))
-    
-    interior = (CartesianIndex(2, 2)):(CartesianIndex(Nq[1] - 1, Nq[2] - 1))
-    
-    sten = (
-        CartesianIndex(-1, 0),
-        CartesianIndex(1, 0),
-        CartesianIndex(0, -1),
-        CartesianIndex(0, 1),
-        CartesianIndex(0, 0),
-    )
-    vals = (-1 / Δx^2, -1 / Δx^2, -1 / Δy^2, -1 / Δy^2, 2 / Δx^2 + 2 / Δy^2)
-    
-    for i in ((corners.lower):(corners.upper))
-        if i ∈ interior
-            for (s, v) in zip(sten, vals)
-                A[i, i + s] = v
-            end
+    N = PETSc.info(da).global_size
+    h = 1 ./ (N .- 1)
+    stencil = CartesianIndex.(((-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)))
+    weights = (-1 / h[1]^2, -1 / h[1]^2, -1 / h[2]^2, -1 / h[2]^2, diagonal(h))
+
+    own = PETSc.corners(da)
+    for I in own.lower:own.upper
+        if on_boundary(I, N)
+            A[I, I] = diagonal(h)
         else
-            A[i, i] = 1
+            for (s, w) in zip(stencil, weights)
+                if !on_boundary(I + s, N)
+                    A[I, I + s] = w
+                end
+            end
         end
     end
-    
+
     PETSc.assemble!(A)
-    return 0
+    return A
 end
 
-PETSc.set_compute_operators!(assemble_operator!, ksp)
-
-# Set the right-hand side
-PETSc.set_compute_rhs!(ksp) do petsc_b, ksp
+# f on the interior points, 0 on the boundary
+function assemble_rhs!(b, ksp)
     da = PETSc.dm(ksp)
-    corners = PETSc.corners(da)
-    Nq = PETSc.info(da).global_size
-    
-    g_x = range(PetscScalar(0), length = Nq[1], stop = 1)
-    g_y = range(PetscScalar(0), length = Nq[2], stop = 1)
-    
-    l_x = g_x[(corners.lower[1]):(corners.upper[1])]
-    l_y = g_y[(corners.lower[2]):(corners.upper[2])]
-    
-    PETSc.with_local_array!(petsc_b; read = false) do b
-        b = reshape(b, Int64(corners.size[1]), Int64(corners.size[2]))
-        b .= forcing.(l_x, l_y')
-        
-        if corners.lower[1] == 1
-            b[1, :] .= exact.(l_x[1], l_y)
-        end
-        if corners.lower[2] == 1
-            b[:, 1] .= exact.(l_x, l_y[1])
-        end
-        if corners.upper[1] == Nq[1]
-            b[end, :] .= exact.(l_x[end], l_y)
-        end
-        if corners.upper[2] == Nq[2]
-            b[:, end] .= exact.(l_x, l_y[end])
+    N = PETSc.info(da).global_size
+    own = PETSc.corners(da)
+    # The owned block is stored x fastest, the order CartesianIndices iterate in
+    PETSc.with_local_array!(b; read = false) do b_array
+        for (k, I) in enumerate(own.lower:own.upper)
+            b_array[k] = on_boundary(I, N) ? 0.0 : forcing(coordinates(I, N)...)
         end
     end
-    
-    return 0
+    return b
 end
 
-# Solve the problem; a diverged solve throws a ConvergenceError
-PETSc.solve!(ksp)
+# Max error on N × N points, and the grid -da_grid_x/-da_grid_y may have changed
+function solve_dmda_laplacian(N; opts...)
+    comm = MPI.COMM_WORLD
+    da = PETSc.DMDA(petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (N, N), 1;
+                    stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...)
 
-# Get the solution and compute error
-sol = PETSc.solution(ksp)
-corners = PETSc.corners(da)
-Nq = PETSc.info(da).global_size
+    # A loose solve would show up in the observed order
+    ksp = PETSc.KSP(da; ksp_rtol = 1e-10, opts...)
+    PETSc.set_compute_operators!(assemble_operator!, ksp)
+    PETSc.set_compute_rhs!(assemble_rhs!, ksp)
+    PETSc.solve!(ksp)
 
-g_x = range(PetscScalar(0), length = Nq[1], stop = 1)
-g_y = range(PetscScalar(0), length = Nq[2], stop = 1)
+    # CG and the Galerkin multigrid of the usage lines need a symmetric A
+    A, _ = LibPETSc.KSPGetOperators(petsclib, ksp)
+    LibPETSc.MatIsSymmetric(petsclib, A, 0.0) || error("A is not symmetric")
 
-l_x = g_x[(corners.lower[1]):(corners.upper[1])]
-l_y = g_y[(corners.lower[2]):(corners.upper[2])]
-
-Δx = PetscScalar(l_x.step)
-
-x = sol[:]
-u = reshape(x, corners.size[1], corners.size[2])
-
-# Compute error only in interior (excluding boundaries)
-loc_err2_sum = 0.0
-loc_max_err = 0.0
-loc_npts = 0
-
-for i in 1:length(l_x), j in 1:length(l_y)
-    global loc_err2_sum, loc_max_err, loc_npts
-    gi = corners.lower[1] + i - 1
-    gj = corners.lower[2] + j - 1
-    
-    if gi > 1 && gi < Nq[1] && gj > 1 && gj < Nq[2]
-        err = abs(u[i,j] - exact(l_x[i], l_y[j]))
-        loc_err2_sum += err^2
-        loc_max_err = max(loc_max_err, err)
-        loc_npts += 1
+    # max |u − u_exact|, on the grid -da_grid_x/-da_grid_y may have changed
+    grid = PETSc.info(da).global_size
+    own = PETSc.corners(da)
+    u_exact = [exact(coordinates(I, grid)...) for I in own.lower:own.upper]
+    local_error = PETSc.with_local_array!(PETSc.solution(ksp); write = false) do u
+        maximum(abs, vec(u) .- vec(u_exact))
     end
+    max_error = MPI.Allreduce(local_error, max, comm)
+
+    if MPI.Comm_rank(comm) == 0
+        @printf("%d × %d points: %d iterations, max error %.4e\n", grid..., PETSc.iteration_number(ksp), max_error)
+    end
+
+    foreach(PETSc.destroy!, (ksp, da))
+    return (; grid, max_error)
 end
 
-root = 0
-err2_sum = MPI.Reduce(loc_err2_sum, +, root, comm)
-npts_total = MPI.Reduce(loc_npts, +, root, comm)
-max_err = MPI.Reduce(loc_max_err, max, root, comm)
+if abspath(PROGRAM_FILE) == @__FILE__
+    N = get(db, :N, 65)
+    coarse = solve_dmda_laplacian(N)
+    coarse.grid == (N, N) || error("-da_grid_x/-da_grid_y fix both grids; use -N")
+    fine   = solve_dmda_laplacian(2N - 1)
+    # h halves from N to 2N − 1 points
+    order  = log2(coarse.max_error / fine.max_error)
 
-# Report results on root processor
-if root == MPI.Comm_rank(comm)
-    L2_error = sqrt(err2_sum / npts_total)
-    
-    # Report convergence status (a diverged solve has already thrown)
-    println("KSP converged with reason: $(PETSc.LibPETSc.KSPGetConvergedReason(petsclib, ksp))")
-    
-    println("L2-error (interior): $(Printf.@sprintf("%.6e", L2_error))")
-    println("Max-error (interior): $(Printf.@sprintf("%.6e", max_err))")
-    println("Mesh spacing h: $(Printf.@sprintf("%.6e", Δx))")
-    
-    # Compute error field for plotting
-    u_exact = exact.(l_x, l_y')
-    error_field = abs.(u .- u_exact)
-    
-    # Plot solution
-    println("\nSolution heatmap:")
-    println(heatmap(u'))
-    
-    # Plot error
-    println("\nError heatmap:")
-    println(heatmap(error_field'))
+    MPI.Comm_rank(MPI.COMM_WORLD) == 0 && @printf("Observed order %.3f, expected 2\n", order)
+
+    1.9 < order < 2.1 || error("observed order $order, expected 2")
+
+    PETSc.finalize(petsclib)
 end
-
-# Clean up
-PETSc.destroy!(ksp)
-PETSc.destroy!(da)
-
-PETSc.finalize(petsclib)
-

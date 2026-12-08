@@ -1,65 +1,42 @@
-# Finite Difference Laplacian
-#
-# In this example a simple finite difference, 1-D laplacian with Dirichlet
-# boundary conditions is solved first constructing the operator as Julia sparse
-# matrix then solving using PETsc
+#=
+  laplacian.jl: solve −u″ = 4π² sin 2πx on (0, 1), u(0) = u(1) = 0, with KSP.
 
-using PETSc, MPI
+  The matrix is the usual tridiag(−1, 2, −1)/h², built as a Julia
+  SparseMatrixCSC; PETSc.KSP copies it into a sequential AIJ matrix, so this
+  one runs on a single rank. The exact solution is sin 2πx, and the script
+  stops with an error unless the max error drops by 4 when h is halved.
+
+  Usage (from the examples/ directory):
+    julia --project basics/laplacian.jl -N 401 -ksp_monitor -pc_type icc
+=#
+using PETSc, MPI, Printf
 using SparseArrays: spdiagm
-using UnicodePlots: lineplot, lineplot!
 
-# Set our PETSc Scalar Type
-PetscScalar = Float64
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = cli)
 
-# Get the PETSc lib with our chosen `PetscScalar` type
-const petsclib = PETSc.getlib(; PetscScalar = PetscScalar)
+exact(x)   = sin(2π * x)
+forcing(x) = 4π^2 * sin(2π * x)
 
-# Initialize PETSc 
-PETSc.initialize(petsclib)
+# Max error on N points, boundaries included
+function solve_laplacian(N)
+    3 <= N || throw(ArgumentError("N must be at least 3, got $N"))
+    x = range(0, 1; length = N)[2:end-1]
+    h, n = step(x), length(x)
+    A = spdiagm(-1 => -ones(n - 1), 0 => fill(2.0, n), 1 => -ones(n - 1)) / h^2
+    ksp = PETSc.KSP(petsclib, MPI.COMM_SELF, A)
+    u = ksp \ forcing.(x)
+    PETSc.destroy!(ksp)
+    return maximum(abs.(u .- exact.(x)))
+end
 
-# Initialize PETSc with logging active and printed to REPL. This is useful to detect memory leaks
-#PETSc.initialize(petsclib; log_view = true)    
-
-# Initialize PETSc with logging active and written to "logfile.txt"
-#PETSc.initialize(petsclib; log_view = true,  options=[":logfile.txt"])    # write log to a file
-
-
-# Set the total number of grid points
-Nq = 200
-
-# number of interior points
-n = Nq - 2
-
-# create the interior grid and get the grid spacing
-x = range(PetscScalar(0), length = Nq, stop = 1)[2:(end - 1)]
-Δx = PetscScalar(x.step)
-
-# Create the finite difference operator with zero Dirichlet boundary conditions
-A =
-    spdiagm(
-        -1 => -ones(PetscScalar, n - 1),
-        0 => 2ones(PetscScalar, n),
-        1 => -ones(PetscScalar, n - 1),
-    ) / Δx^2
-
-# Setup the exact solution and the forcing function
-κ = 2PetscScalar(π)
-u(x) = sin(κ * x)
-fl(x) = κ^2 * sin(κ * x)
-
-# Set up the PETSc solver
-ksp = PETSc.KSP(petsclib, MPI.COMM_SELF, A; ksp_monitor = true);
-
-# Solve the problem
-v = ksp \ fl.(x);
-
-# Compute the L2-error
-ϵ = sqrt(sum((v - u.(x)) .^ 2 * Δx))
-println("L2-error is $ϵ")
-
-# Plot the solution and error
-display(lineplot(x, v, xlabel = "x", ylabel = "solution"))
-display(lineplot(x, v - u.(x), xlabel = "x", ylabel = "error"))
-
-PETSc.destroy!(ksp)
-PETSc.finalize(petsclib)
+if abspath(PROGRAM_FILE) == @__FILE__
+    N = get(PETSc.global_options(petsclib), :N, 201)
+    e₁, e₂ = solve_laplacian(N), solve_laplacian(2N - 1)
+    order = log2(e₁ / e₂)
+    @printf("N = %d: max error %.3e; N = %d: %.3e; order %.3f\n", N, e₁, 2N - 1, e₂, order)
+    1.9 < order < 2.1 || error("observed order $order, expected 2")
+    PETSc.finalize(petsclib)
+end

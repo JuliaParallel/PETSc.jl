@@ -36,6 +36,19 @@ device_array(arr) = CUDA.unsafe_wrap(CuArray,
     reinterpret(CuPtr{eltype(arr)}, UInt(pointer(arr))), length(arr); own = false)
 
 # ============================================================================
+#   set_values_coo!
+# ============================================================================
+
+# A cuSPARSE matrix reads the values in place, through a host-typed Vector over
+# the device memory that only PETSc touches. A host matrix gets a host copy.
+function PETSc.coo_values(A, ::Type{T}, vals::CuArray{T}) where {T}
+    occursin("cusparse", String(PETSc.type_name(A))) || return Array(vals)
+    # PETSc reads on its own stream, after what CUDA.jl's stream wrote
+    CUDA.synchronize()
+    return unsafe_wrap(Array, Ptr{T}(UInt(pointer(vals))), length(vals))
+end
+
+# ============================================================================
 #   with_local_array!
 # ============================================================================
 

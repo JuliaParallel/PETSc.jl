@@ -1,24 +1,19 @@
 # DMPlex (Unstructured Meshes + FEM)
 
-DMPlex manages unstructured meshes and provides a complete finite element
-workflow: mesh creation, field discretisation, residual/Jacobian assembly via
-pointwise callbacks, boundary conditions, VTK output, and Lagrangian mesh
-advection.  
+DMPlex manages unstructured meshes and provides a complete finite element workflow: mesh creation, field discretization, residual/Jacobian assembly via pointwise callbacks, boundary conditions, VTK output, and Lagrangian mesh advection.
 
 ## Overview
 
 The typical workflow is:
 
-1. **Create a mesh** — from a Gmsh file or a built-in box (or triangular) mesh.
-2. **Set up finite elements** — velocity, pressure, auxiliary fields.
-3. **Define the PetscDS** — attach pointwise residual/Jacobian callbacks.
-4. **Set boundary conditions** — Dirichlet via `add_boundary!`.
-5. **Configure SNES** — attach the FEM assembly and null spaces to solve nonlinear problems.
-6. **Time loop** — solve, update history fields, write VTK.
+1. **Create a mesh**: from a Gmsh file or a built-in box (or triangular) mesh.
+2. **Set up finite elements**: velocity, pressure, auxiliary fields.
+3. **Define the PetscDS**: attach pointwise residual/Jacobian callbacks.
+4. **Set boundary conditions**: Dirichlet via `add_boundary!`.
+5. **Configure SNES**: attach the FEM assembly and null spaces to solve nonlinear problems.
+6. **Time loop**: solve, update history fields, write VTK.
 
-A complete, worked example is in [`examples/dmplex/ex62b.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b.jl)
-(2D/3D Stokes with Maxwell viscoelasticity, power-law rheology, and Lagrangian
-advection).
+A complete, worked example is in [`examples/dmplex/ex62b.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b.jl) (2D/3D Stokes with Maxwell viscoelasticity and power-law rheology); [`ex62b_sinking.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b_sinking.jl) lets its inclusion sink on a mesh that moves with the flow.
 
 ---
 
@@ -82,7 +77,7 @@ PETSc.copy_quadrature!(fe_pres, fe_vel)
 ```julia
 PETSc.set_field!(dm, 0, fe_vel)    # field 0 = velocity
 PETSc.set_field!(dm, 1, fe_pres)   # field 1 = pressure
-PETSc.create_ds!(dm)               # finalise the PetscDS
+PETSc.create_ds!(dm)               # finalize the PetscDS
 ```
 
 ### Naming objects
@@ -96,14 +91,9 @@ PETSc.set_name!(dm, "stokes")
 
 ## Pointwise Callbacks
 
-PETSc's FEM assembly calls user-supplied C function pointers at each
-quadrature point.  Four macros (`@simple_fn`, `@residual_fn`, `@jacobian_fn`,
-`@bd_fn`) generate the required `@cfunction` wrappers from plain Julia
-functions.  Their first argument is the library (or its type), which sets the
-C types; it is evaluated when the macro expands, so it must be a global
-defined before the macro call.
+PETSc's FEM assembly calls user-supplied C function pointers at each quadrature point.  Four macros (`@simple_fn`, `@residual_fn`, `@jacobian_fn`, `@bd_fn`) generate the required `@cfunction` wrappers from plain Julia functions.  Their first argument is the library (or its type), which sets the C types; it is evaluated when the macro expands, so it must be a global defined before the macro call.
 
-### `@simple_fn` — boundary / exact-solution functions
+### `@simple_fn`: boundary / exact-solution functions
 
 Signature: `f(t, x, u, ctx)` where `x` is the coordinate vector and `u` is
 the output vector.
@@ -116,7 +106,7 @@ end
 const bg_vel_ptr = PETSc.@simple_fn(petsclib, bg_vel)
 ```
 
-### `@residual_fn` — f0 / f1 residual and post-processing functions
+### `@residual_fn`: f0 / f1 residual and post-processing functions
 
 Signature: full PETSc pointwise signature with `dim_`, `Nf`, `NfAux`,
 `uOff`, `uOff_x`, `u`, `u_t`, `u_x`, `aOff`, `aOff_x`, `a`, `a_t`, `a_x`,
@@ -132,7 +122,7 @@ end
 const f0_p_ptr = PETSc.@residual_fn(petsclib, f0_p, 1)
 ```
 
-### `@jacobian_fn` — g0/g1/g2/g3 Jacobian functions
+### `@jacobian_fn`: g0/g1/g2/g3 Jacobian functions
 
 Same signature as `@residual_fn` but with an extra `utShift` argument
 before `x`.
@@ -148,9 +138,7 @@ const g1_pu_ptr = PETSc.@jacobian_fn(petsclib, g1_pu, dim_*dim_)
 !!! note "Automatic differentiation"
     Jacobian callbacks can be computed automatically using ForwardDiff:
     ```julia
-    function g3_uu(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, ...)
-        deviatoric_stress_tangent!(g3, dim_, u_x, ...)  # uses ForwardDiff internally
-    end
+    J = ForwardDiff.jacobian(g -> deviatoric_stress(strain_rate(g, dim), τ_old, c, phase), collect(u_x))
     ```
     See `examples/dmplex/ex62b.jl` for a complete example.
 
@@ -198,7 +186,7 @@ PETSc.add_boundary!(dm,
     exact_vel_ptr)
 ```
 
-To give each wall of a box mesh its own boundary label, split the `"marker"` label with `DMCreateLabel`, `DMGetStratumIS` and `DMLabelInsertIS`, as `split_boundary_labels!` in examples/dmplex/ex69.jl does.
+To give each wall of a box mesh its own boundary label, split the `"marker"` label with `DMCreateLabel`, `DMGetStratumIS` and `DMLabelInsertIS`, as `create_split_boundary_labels!` in examples/dmplex/ex69.jl does.
 
 ---
 
@@ -218,10 +206,12 @@ PETSc.set_field!(dm_aux, 0, fe_phase)
 PETSc.set_field!(dm_aux, 1, fe_tau)
 PETSc.create_ds!(dm_aux)
 
-aux_vec = PETSc.global_vec(dm_aux)
+aux = PETSc.global_vec(dm_aux)
+# ... fill aux, e.g. with PETSc.project_function! ...
 
-# Attach aux_vec so callbacks see it via `a`
-PETSc.set_auxiliary_vec!(dm, aux_vec)
+# Attach a local vector, with its ghost values, so that callbacks see it as `a`
+aux_local = PETSc.global_to_local!(PETSc.local_vec(dm_aux), dm_aux, aux)
+PETSc.set_auxiliary_vec!(dm, aux_local)
 ```
 
 ---
@@ -229,7 +219,7 @@ PETSc.set_auxiliary_vec!(dm, aux_vec)
 ## Projection and L² Norms
 
 ```julia
-# Project exact functions onto a DM vector (initialisation / BCs)
+# Project exact functions onto a DM vector (initialization / BCs)
 PETSc.project_function!(u, dm, 0.0, [vel_fn_ptr, pres_fn_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
 
 # Project residual-style callbacks onto a DM vector (post-processing)
@@ -247,26 +237,21 @@ err = PETSc.l2diff(dm, t, [exact_vel_ptr, exact_pres_ptr], nothing, u)
 # Wire FEM residual/Jacobian assembly into the SNES
 PETSc.set_snes_local_fem!(dm)
 
-# Constant-pressure null space (for incompressible flow)
-null_vec = PETSc.global_vec(dm)
-PETSc.project_function!(null_vec, dm, 0.0, [zero_vel_ptr, one_pres_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
-LibPETSc.VecNormalize(petsclib, null_vec)
-nullspace = GC.@preserve null_vec PETSc.mat_nullspace_create(petsclib, comm, (null_vec,))
-PETSc.set_jacobian_nullspace!(snes, nullspace)
+# The constant pressure (field 1) is the null space of the Jacobian and of the
+# pressure block of a fieldsplit
+PETSc.set_constant_nullspace!(dm, 1)
 
 # Attach constant null space directly to the pressure FE
 PETSc.compose_constant_nullspace!(fe_pres)
 
-# Propagate discretisation to coarser MG levels
-let cdm = dm
+# Propagate the discretization and the null space to coarser MG levels
+let cdm = PETSc.coarse_dm(dm)
     while convert(Ptr{Cvoid}, cdm) != C_NULL
         PETSc.copy_disc!(cdm, dm)
+        PETSc.set_constant_nullspace!(cdm, 1)
         cdm = PETSc.coarse_dm(cdm)
     end
 end
-
-# Cleanup
-PETSc.destroy!(nullspace)
 ```
 
 ---
@@ -283,7 +268,7 @@ vtk_merge_tensor(fname, "strainrate", "tau")
 ```
 
 `save_vtk` calls `PetscViewerVTKOpen` + `DMView` / `VecView` internally and works in parallel (each rank writes its own piece; PETSc merges the XML).
-`vtk_merge_tensor` post-processes the XML header to annotate multiple tensor fields so ParaView's tensor glyph filter recognises them. It lives in the examples, not in PETSc.jl.
+`vtk_merge_tensor` post-processes the XML header to annotate multiple tensor fields so ParaView's tensor glyph filter recognizes them. It lives in the examples, not in PETSc.jl.
 
 ### Writing a ParaView PVD animation file
 
@@ -313,317 +298,102 @@ end
 
 ## Lagrangian Mesh Advection
 
-For moving-mesh simulations, update the coordinate vector directly:
+For moving-mesh simulations, move the vertices by Δt times the velocity there and hand the coordinates back to the DM:
 
 ```julia
-# Project P2 velocity onto P1 (vertex-based) to get nodal velocities
+# The velocity at the vertices: its P1 (Q1) interpolant
 dm_p1 = PETSc.clone(dm)
 PETSc.set_field!(dm_p1, 0, PETSc.fe_create_lagrange(petsclib, MPI.COMM_SELF, dim, dim, simplex, 1))
 PETSc.create_ds!(dm_p1)
-vel_p1 = PETSc.global_vec(dm_p1)
+vel_p1, vel_p1_local = PETSc.global_vec(dm_p1), PETSc.local_vec(dm_p1)
 PETSc.project_field!(vel_p1, dm_p1, 0.0, u, [copy_vel_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
+PETSc.global_to_local!(vel_p1_local, dm_p1, vel_p1)
 
-# Move each mesh node by dt * v (the coordinate vector is owned by the DM)
-coords = LibPETSc.DMGetCoordinates(petsclib, dm)
-axpy!(dt, vel_p1, coords)
+# x ← x + Δt v. The local coordinates and the local P1 vector both hold dim values per
+# vertex in point order. DMSetCoordinatesLocal drops the DM's stale global coordinates;
+# clones of dm keep their own reference and need the call too.
+coords = LibPETSc.DMGetCoordinatesLocal(petsclib, dm)
+LibPETSc.VecAXPY(petsclib, coords, dt, vel_p1_local)
+LibPETSc.DMSetCoordinatesLocal(petsclib, dm, coords)
 ```
 
 !!! warning "Mesh distortion"
-    Pure Lagrangian advection distorts the mesh over time, degrading solver convergence.  For background-deformation (`bg`) setups the mesh does not need to move at all.  For large-displacement `grav` problems, periodic remeshing is needed for long runs.
+    Pure Lagrangian advection distorts the mesh over time, degrading solver convergence.  For background-deformation (`bg`) setups the mesh does not need to move at all.  A long run with large displacements, such as many steps of `ex62b_sinking.jl`, needs periodic remeshing.
 
 ---
 
 ## Examples
 
-### ex17.jl — Linear Elasticity
+Each example checks its own result and exits with an error when the check fails.
+The header of each file lists the equations, the options and the oracle.
+The examples read their own parameters (`-N`, `-dim`, `-sol` and the like) from PETSc's options database with `get(PETSc.global_options(petsclib), key, default)`, so PETSc's list of unused options at the end of a run shows only options nothing read, such as a misspelled one.
 
-[`examples/dmplex/ex17.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex17.jl)
-is a Julia port of PETSc's `snes/tutorials/ex17.c`.  It solves linear isotropic elasticity −∇·σ(u) = f on (0,1)^dim with manufactured exact solutions, demonstrating:
-
-- 2D/3D box meshes (simplex triangles/tetrahedra or quad/hex elements)
-- Multiple solution types including uniform strain, axial displacement, and geological shear
-- Direct, GAMG, and geometric multigrid solvers
-- Near-null space (rigid-body modes) for AMG
-
-```bash
-# 2D Q1 quad mesh, quadratic MMS, direct solver
-julia --project examples/dmplex/ex17.jl \
-  -dm_plex_simplex 0 -dm_plex_box_faces 4,4 \
-  -sol_type elas_quad -displacement_petscspace_degree 1 -pc_type lu
-
-# GAMG with rigid-body near-null space (recommended for large problems)
-julia --project examples/dmplex/ex17.jl \
-  -dm_plex_simplex 0 -dm_plex_box_faces 8,8 \
-  -sol_type elas_quad -pc_type gamg -ksp_type cg
-
-# Geometric multigrid — 3 refinement levels, 3D
-julia --project examples/dmplex/ex17.jl \
-  -dm_plex_dim 3 -dm_plex_simplex 0 -dm_plex_box_faces 2,2,2 \
-  -dm_refine_hierarchy 3 -sol_type elas_quad \
-  -pc_type mg -pc_mg_type full \
-  -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi -ksp_type cg
-
-# MPI — 4 ranks
-mpiexec -n 4 julia --project examples/dmplex/ex17.jl \
-  -dm_plex_simplex 0 -dm_plex_box_faces 8,8 \
-  -sol_type elas_quad -pc_type gamg -ksp_type cg
-```
-
----
-
-### ex62.jl — Isoviscous Stokes (MMS verification)
-
-[`examples/dmplex/ex62.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62.jl)
-is a Julia port of PETSc's `snes/tutorials/ex62.c`.  It solves constant-viscosity Stokes on the unit square/cube with polynomial or trigonometric manufactured exact solutions, used for convergence verification of the P2/P1 and Q2/Q1 element pairs.
+| Example | Problem | Oracle of the default run |
+|---------|---------|---------------------------|
+| [`ex12.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex12.jl) | −∇·(κ∇u) = f, κ = 1 + y or 1 + u (ex12.c) | L² order 2 for P1, u = \|x\|² exact for degree ≥ 2 |
+| [`ex17.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex17.jl) | linear elasticity (ex17.c), CG with GAMG and the rigid-body modes | L² order 2 for Q1 on `elas_quad`; `elas_quad` exact for k ≥ 2, `elas_axial_disp` exact for any k |
+| [`ex62.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62.jl) | isoviscous Stokes, Taylor–Hood (ex62.c) | L² orders 3 (velocity) and 2 (pressure); the quadratic solution exact |
+| [`ex69.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex69.jl) | variable-viscosity Stokes, the SolKx benchmark (ex69.c) | L² orders k + 1 (velocity) and k (pressure) against the exact SolKx solution |
 
 ```bash
-# 2D P2/P1 simplex, quadratic MMS — L² ≈ machine precision (exact for P2)
-julia --project examples/dmplex/ex62.jl -sol quadratic \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
-
-# 2D Q2/Q1 quad, trig MMS, refinement convergence study
-julia --project examples/dmplex/ex62.jl -sol trig \
-  -dm_plex_simplex 0 -dm_refine 2 \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
-
-# 3D Q2/Q1 hex, quadratic MMS
-julia --project examples/dmplex/ex62.jl -sol quadratic \
-  -dm_plex_dim 3 -dm_plex_simplex 0 -dm_plex_box_faces 3,3,3 \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
+julia --project=examples examples/dmplex/ex12.jl -coeff nonlinear -dim 3 -N 4
+julia --project=examples examples/dmplex/ex17.jl -sol_type elas_trig -displacement_petscspace_degree 2
+julia --project=examples examples/dmplex/ex62.jl -sol quadratic -dim 3 -N 2
+julia --project=examples examples/dmplex/ex69.jl -m 1 -n 2 -B 3 -cells 8
+mpiexec -n 4 julia --project=examples examples/dmplex/ex69.jl -cells 8
 ```
 
-!!! note "Boundary marker"
-    `ex62.jl` uses a single boundary label (id=1) covering the entire box
-    boundary — do **not** pass `-dm_plex_separate_marker`.
-
----
-
-### ex69.jl — Variable-Viscosity Stokes
-
-[`examples/dmplex/ex69.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex69.jl)
-is a Julia port of PETSc's `snes/tutorials/ex69.c`.  It solves variable-viscosity Stokes on (0,1)² with free-slip walls, using analytical benchmark solutions (`solkx` with exponential viscosity variation, `solcx` with a piecewise-constant jump), for convergence rate verification.
+The mesh size of `ex69.jl` is `-cells`: PETSc option names ignore case, so `-N` would also read SolKx's wavenumber `-n`.
+The Stokes examples default to GMRES with a full Schur-complement fieldsplit and LU on the velocity block; any `-ksp_type` or `-pc_type` on the command line replaces it.
+`ex62.jl` shows geometric multigrid with Galerkin coarse operators on the velocity block:
 
 ```bash
-# Q2/Q1 quad, SolKx (exponential viscosity)
-julia --project examples/dmplex/ex69.jl \
-  -dm_plex_simplex 0 -dm_plex_separate_marker \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
-
-# SolCx with viscosity jump etaB=1000
-julia --project examples/dmplex/ex69.jl \
-  -dm_plex_simplex 0 -dm_plex_separate_marker \
-  -sol_type solcx -etaB 1e3 \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
-
-# Refinement study — 2 uniform refinements, Q2/Q1
-julia --project examples/dmplex/ex69.jl \
-  -dm_plex_simplex 0 -dm_plex_separate_marker -dm_refine 2 \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
-
-# MPI — 4 ranks, SolCx, viscosity jump 1000
-mpiexec -n 4 julia --project examples/dmplex/ex69.jl \
-  -dm_plex_simplex 0 -dm_plex_separate_marker -dm_refine 1 \
-  -sol_type solcx -etaB 1e3 \
-  -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu -ksp_rtol 1e-9
+julia --project=examples examples/dmplex/ex62.jl -dm_refine_hierarchy 2 -ksp_type fgmres -pc_use_amat \
+    -pc_type fieldsplit -pc_fieldsplit_type schur -pc_fieldsplit_schur_fact_type full \
+    -fieldsplit_velocity_pc_type mg -fieldsplit_velocity_pc_mg_galerkin \
+    -fieldsplit_pressure_ksp_rtol 1e-10 -fieldsplit_pressure_pc_type jacobi
 ```
 
-Expected convergence rates (L² velocity+pressure combined):
-- **Q2/Q1 quad**: ~4× per refinement (O(h²), pressure-dominated)
-- **Q1/P0 quad**: ~2× per refinement (O(h), velocity-dominated)
+With `-gpu cuda` or `-gpu hip`, `ex12.jl` and `ex17.jl` keep the Vecs, the Mat and the linear solve on the device; the assembly runs on the CPU, since the pointwise functions are Julia callbacks.
 
 ---
 
 ## Examples: Stokes Flow (ex62b.jl)
 
-[`examples/dmplex/ex62b.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b.jl) solves the incompressible Stokes equations on a square/cube domain containing a circular/spherical inclusion meshed with Gmsh.  It supports four solution types (`-sol quadratic|trig|bg|grav`), power-law and Maxwell viscoelastic rheology, time stepping, and VTK/PVD output.
+[`examples/dmplex/ex62b.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b.jl) solves the incompressible Stokes equations on (−1, 1)² or (−1, 1)³ with a circular or spherical inclusion that Gmsh meshes into quadrilaterals or hexahedra.
+The matrix and the inclusion each have a power-law creep law with cutoffs, a density and a shear modulus; the stress is the Maxwell stress after one backward Euler step, τ = 2η_ve ε(u) + r τ_old.
+The phase and τ_old are cell values of an auxiliary field.
+The model (rheology, mesh, auxiliary field) is in `examples/dmplex/inclusion_stokes.jl`, which [`ex62b_sinking.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b_sinking.jl) shares: there a dense inclusion sinks under gravity, with no slip on the walls, and the mesh moves with the flow.
+The discretization is Q2 velocity with discontinuous P1 pressure.
+The header of the file lists the equations, the options and the oracles.
 
-### Solver options
+Each run checks itself:
 
-Three solver families are available, trading exactness for scalability:
+| `-sol` | Problem | Oracle |
+|--------|---------|--------|
+| `trig` (default) | manufactured solution of ex62, uniform viscosity | L² orders 3 (velocity) and 2 (pressure) on the Gmsh mesh refined once and twice |
+| `bg` | pure shear on the walls, uniform material | τ_II = 2η ε_II (1 − r^k) in every cell after k steps, for any `n` and `G` |
 
-| Label | Velocity block | Pressure block | Best for |
-|-------|---------------|----------------|----------|
-| **(A) Direct** | LU (`lu`) | LU | Small 2D problems, exact reference |
-| **(B) GAMG** | CG + GAMG | Jacobi | Large 2D, 3D, moderate viscosity contrast |
-| **(C) GMG** | FGMRES + geometric MG | Jacobi | 3D with coarse base mesh + refinement hierarchy |
-
-All three use a Schur-complement fieldsplit preconditioner:
+```bash
+julia --project=examples examples/dmplex/ex62b.jl -refine 2
+julia --project=examples examples/dmplex/ex62b.jl -sol bg -n_bg 3 -G_bg 1 -dt 0.1 -nsteps 10
+mpiexec -n 4 julia --project=examples examples/dmplex/ex62b.jl -dim 3 -mesh_h 0.5 -sol bg
+julia --project=examples examples/dmplex/ex62b_sinking.jl -dt 0.01 -nsteps 20 -vtk_output sinking.vtu
 ```
+
+In ex62b_sinking.jl, which checks that the inclusion's center moves down at every step, `-vtk_output` writes velocity, pressure and τ (a 3 × 3 tensor) at the vertices, and τ_II and the phase per cell, one `.vtu` file per step and a `.pvd` collection for ParaView.
+The default solver is GMRES with a full Schur-complement fieldsplit and LU on both blocks; any `-ksp_type` or `-pc_type` on the command line replaces it.
+For larger problems, algebraic multigrid on the velocity block:
+
+```bash
 -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur
--pc_fieldsplit_schur_factorization_type full
--pc_fieldsplit_schur_precondition a11
+-pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11
+-fieldsplit_velocity_ksp_type cg -fieldsplit_velocity_pc_type gamg
+-fieldsplit_pressure_ksp_type preonly -fieldsplit_pressure_pc_type jacobi
+-ksp_type fgmres -ksp_rtol 1e-6 -snes_rtol 1e-6
 ```
 
-### 2D examples
-
-**Pure shear, direct solver** (quick test, serial):
-```bash
-julia --project=examples examples/dmplex/ex62b.jl \
-  -sol bg -exx_bg 1.0 -eyy_bg -1.0 -mu_inclusion 0.1 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu \
-  -ksp_rtol 1e-9 -snes_rtol 1e-9 -vtk_output out.vtu
-```
-
-**Gravity-driven sinking cylinder, viscous, direct solver** (20 time steps):
-```bash
-julia --project=examples examples/dmplex/ex62b.jl \
-  -sol grav -mesh_h 0.05 -mesh_h_inclusion 0.02 \
-  -rho_bg 1.0 -rho_inclusion 2.0 -gravity 1.0 -mu_inclusion 0.1 \
-  -dt 0.02 -nsteps 20 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu \
-  -ksp_rtol 1e-9 -snes_rtol 1e-9 -vtk_output grav_viscous.vtu
-```
-
-**Gravity-driven sinking cylinder, Maxwell viscoelastic** (τ_rel = η/G = 0.2):
-```bash
-julia --project=examples examples/dmplex/ex62b.jl \
-  -sol grav -mesh_h 0.05 -mesh_h_inclusion 0.02 \
-  -rho_bg 1.0 -rho_inclusion 2.0 -gravity 1.0 -mu_inclusion 0.1 \
-  -G_bg 5.0 -G_inclusion 0.5 -dt 0.01 -nsteps 50 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu \
-  -ksp_rtol 1e-9 -snes_rtol 1e-9 -vtk_output grav_viscoelastic.vtu
-```
-
-**Pure shear, power-law inclusion (n=3), viscoelastic matrix** (100 steps, GAMG):
-```bash
-julia --project=examples examples/dmplex/ex62b.jl \
-  -sol bg -exx_bg 1.0 -eyy_bg -1.0 \
-  -mesh_h 0.04 -mesh_h_inclusion 0.015 \
-  -mu_inclusion 0.1 -n_inclusion 3.0 -eps0_inclusion 0.5 \
-  -G_bg 10.0 -G_inclusion 1.0 -dt 0.005 -nsteps 100 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_ksp_type cg -fieldsplit_velocity_pc_type gamg \
-  -fieldsplit_pressure_ksp_type preonly -fieldsplit_pressure_pc_type jacobi \
-  -ksp_type fgmres -ksp_rtol 1e-6 -snes_rtol 1e-6 -snes_max_it 20 \
-  -vtk_output shear_powerlaw.vtu
-```
-
-**Analytical viscoelastic verification** — Maxwell stress build-up, τ_rel = η/G = 1:
-```bash
-julia --project=examples examples/dmplex/ex62b.jl \
-  -sol bg -exx_bg 0.1 -eyy_bg -0.1 \
-  -mesh_h 0.5 -mu_inclusion 1.0 -G_bg 1.0 -G_inclusion 1.0 \
-  -dt 0.1 -nsteps 30 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_pc_type lu \
-  -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu \
-  -ksp_rtol 1e-9 -snes_rtol 1e-9
-```
-The code prints the numerical τ_II alongside the continuous and discrete-BE analytical solutions at each step so convergence can be verified.
-
-### 3D examples
-
-Add `-dm_plex_dim 3` to switch to a sphere-in-cube geometry.  The z strain
-rate (`ezz`) is set automatically to `-(exx+eyy)` to enforce incompressibility.
-
-**3D pure shear, algebraic multigrid (GAMG)**:
-```bash
-julia --project=examples examples/dmplex/ex62b.jl \
-  -dm_plex_dim 3 -sol bg -exx_bg 1.0 -eyy_bg -0.5 -mu_inclusion 0.01 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_ksp_type cg -fieldsplit_velocity_pc_type gamg \
-  -fieldsplit_pressure_ksp_type preonly -fieldsplit_pressure_pc_type jacobi \
-  -ksp_type fgmres -ksp_rtol 1e-6 -snes_rtol 1e-6 -vtk_output out3d.vtu
-```
-
-**3D pure shear, geometric multigrid** (coarse mesh h=0.4, 2 uniform refinements → 3 MG levels):
-```bash
-julia --project=examples examples/dmplex/ex62b.jl \
-  -dm_plex_dim 3 -sol bg -exx_bg 1.0 -eyy_bg -0.5 -mu_inclusion 0.01 \
-  -mesh_h 0.4 -dm_refine 2 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_ksp_type fgmres -fieldsplit_velocity_pc_type mg \
-  -fieldsplit_velocity_mg_levels_ksp_type chebyshev \
-  -fieldsplit_velocity_mg_levels_pc_type sor \
-  -fieldsplit_velocity_mg_coarse_pc_type lu \
-  -fieldsplit_pressure_ksp_type preonly -fieldsplit_pressure_pc_type jacobi \
-  -ksp_type fgmres -ksp_rtol 1e-6 -snes_rtol 1e-6 -vtk_output out3d_mg.vtu
-```
-
-!!! note "Geometric vs algebraic multigrid"
-    With `-dm_refine N`, PETSc builds a refinement hierarchy *inside the preconditioner* only.  The SNES still assembles on the coarse Gmsh mesh (`-mesh_h`), so solution accuracy is at `mesh_h` resolution.  Use a
-    smaller `mesh_h` for finer physics; `-dm_refine` only controls the number of MG levels.  GAMG (algebraic MG) requires no mesh hierarchy and is generally preferred for moderate viscosity contrasts.
-
-**3D gravity-driven sinking sphere, viscoelastic, GAMG** (30 time steps):
-```bash
-julia --project=examples examples/dmplex/ex62b.jl \
-  -dm_plex_dim 3 -sol grav \
-  -mesh_h 0.3 -mesh_h_inclusion 0.12 \
-  -rho_bg 1.0 -rho_inclusion 2.0 -gravity 1.0 -mu_inclusion 0.1 \
-  -G_bg 5.0 -G_inclusion 0.5 -dt 0.02 -nsteps 30 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_ksp_type cg -fieldsplit_velocity_pc_type gamg \
-  -fieldsplit_pressure_ksp_type preonly -fieldsplit_pressure_pc_type jacobi \
-  -ksp_type fgmres -ksp_rtol 1e-6 -snes_rtol 1e-6 -vtk_output sphere_sinking.vtu
-```
-
-### Running in parallel with MPI
-
-Every example above runs in parallel without code changes — just prepend
-`mpiexec -n N`:
-
-```bash
-mpiexec -n 4 julia --project=examples examples/dmplex/ex62b.jl \
-  -dm_plex_dim 3 -sol grav \
-  -mesh_h 0.2 -mesh_h_inclusion 0.08 \
-  -rho_bg 1.0 -rho_inclusion 2.0 -gravity 1.0 -mu_inclusion 0.1 \
-  -G_bg 5.0 -G_inclusion 0.5 -dt 0.02 -nsteps 30 \
-  -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-  -pc_fieldsplit_schur_factorization_type full -pc_fieldsplit_schur_precondition a11 \
-  -fieldsplit_velocity_ksp_type cg -fieldsplit_velocity_pc_type gamg \
-  -fieldsplit_pressure_ksp_type preonly -fieldsplit_pressure_pc_type jacobi \
-  -ksp_type fgmres -ksp_rtol 1e-6 -snes_rtol 1e-6 -vtk_output sphere_sinking.vtu
-```
-
-The mesh is partitioned automatically by PETSc's DMPlex.  The direct solver
-(`-fieldsplit_velocity_pc_type lu`) works in serial only; use GAMG or GMG for
-parallel runs.  VTK output is written per-rank and merged into a single XML
-collection automatically by `save_vtk`.
-
-For large HPC runs, see [Running on HPC Systems](@ref) for MPI launch syntax
-on different cluster schedulers.
+For large HPC runs, see [Running on HPC Systems](@ref) for MPI launch syntax on different cluster schedulers.
 
 ---
 

@@ -1,525 +1,223 @@
-# EXCLUDE FROM TESTING
+# INCLUDE IN MPI TEST
 #=
-  ex69.jl — Variable-viscosity Stokes Problem (2D) with finite elements.
-  Julia port of PETSc snes/tutorials/ex69.c.
+  ex69.jl: the SolKx variable-viscosity Stokes benchmark on the unit square with
+  PetscFE. Port of PETSc snes/tutorials/ex69.c.
 
-  Solves  −∇·(2μ ε(u)) + ∇p = f   (momentum)
-           ∇·u                  = 0   (incompressibility)
-  on Ω = (0,1)², with free-slip BCs on all walls and zero-mean pressure.
-  The saddle-point system is solved with a Schur-complement fieldsplit
-  preconditioner; the constant-pressure null space is handled automatically
-  via DMSetNullSpaceConstructor.
+    −∇·(2η ε(u)) + ∇p = f,   ∇·u = 0,   η = exp(2Bx),   f = (0, −ρ)
 
-  Solution types (-sol_type):
-    solkx   — exponentially varying viscosity μ = exp(2Bx)   (default)
-    solcx   — piecewise-constant μ, jump at x = xc
+  with ρ = −sin(mπy) cos(nπx) and free slip on every wall (zero normal velocity
+  and shear traction). The pressure is defined up to a constant. The exact
+  solution (Zhong, 1996) is in ex69_exact.jl. ex69.c's forcing is
+  −sin(nπy) cos(mπx), which only matches SolKx for m = n; here m is the
+  wavenumber in y, as in SolKx.
 
-  Parameters:
-    -n N      x-wavenumber for forcing/exact solution   (default 1)
-    -m N      z-wavenumber (may be non-integer)         (default 1.0)
-    -B val    viscosity exponent for SolKx              (default 1.0)
-    -etaA v   low-side viscosity for SolCx              (default 1.0)
-    -etaB v   high-side viscosity for SolCx             (default 1.0)
-    -xc  v    viscosity jump location for SolCx         (default 0.5)
+  Q2/Q1 Taylor–Hood on quadrilaterals by default. Newton, then GMRES with a full
+  Schur fieldsplit: LU on the velocity block, and the pressure mass matrix
+  scaled by 1/η for the Schur complement.
 
-  Convergence rates (L² combined velocity+pressure, SolKx default params):
-    Q2/Q1 quad:  ~4× per refinement  (O(h²) dominated by pressure)
-    Q1/P0 quad:  ~2× per refinement  (O(h)  dominated by velocity)
+  With velocity degree k and pressure degree k − 1 the L² errors must fall as
+  h^(k+1) and h^k from N to 2N cells per side (N is -cells, default 4), the
+  rates ex69.c's q2q1_conv and q1p0_conv tests list.
 
-  ── Run examples ─────────────────────────────────────────────────────────────
-  Without options the example runs the first case below (see DEFAULT_SOLVER).
-
-  Common solver options (Schur-complement fieldsplit, quad mesh):
-    SOLVER="-pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-            -pc_fieldsplit_schur_factorization_type full \
-            -pc_fieldsplit_schur_precondition a11 \
-            -fieldsplit_velocity_pc_type lu \
-            -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu \
-            -ksp_rtol 1e-9"
-
-  Q2/Q1 quad, SolKx (L² ≈ 0.014 on default 2×2 mesh):
-    julia --project examples/dmplex/ex69.jl \
-          -dm_plex_simplex 0 -dm_plex_separate_marker \
-          -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-          $SOLVER
-
-  Q1/P0 quad, SolKx (L² ≈ 0.062 on default 2×2 mesh):
-    julia --project examples/dmplex/ex69.jl \
-          -dm_plex_simplex 0 -dm_plex_separate_marker \
-          -vel_petscspace_degree 1 -pres_petscspace_degree 0 \
-          $SOLVER
-
-  SolCx with viscosity jump etaB=1000 (L² ≈ 0.039 on 2×2 mesh):
-    julia --project examples/dmplex/ex69.jl \
-          -dm_plex_simplex 0 -dm_plex_separate_marker \
-          -sol_type solcx -etaB 1e3 \
-          -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-          $SOLVER
-
-  Refinement convergence study — Q2/Q1, -dm_refine N gives 2^N × 2^N cells:
-    julia --project examples/dmplex/ex69.jl \
-          -dm_plex_simplex 0 -dm_plex_separate_marker -dm_refine 2 \
-          -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-          $SOLVER
-
-  MPI (2 ranks, Q2/Q1, L² ≈ 0.0029 after 1 uniform refinement):
-    mpiexec -n 2 julia --project examples/dmplex/ex69.jl \
-            -dm_plex_simplex 0 -dm_plex_separate_marker -dm_refine 1 \
-            -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-            $SOLVER
-
-  MPI (4 ranks, Q2/Q1, SolCx etaB=1000):
-    mpiexec -n 4 julia --project examples/dmplex/ex69.jl \
-            -dm_plex_simplex 0 -dm_plex_separate_marker -dm_refine 1 \
-            -sol_type solcx -etaB 1e3 \
-            -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-            $SOLVER
-
-  P2/P1 simplex, direct fieldsplit (requires triangle mesher in PETSc_jll):
-    julia --project examples/dmplex/ex69.jl -dm_plex_separate_marker \
-          -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-          -pc_use_amat -pc_type fieldsplit -pc_fieldsplit_type schur \
-          -pc_fieldsplit_schur_factorization_type full \
-          -pc_fieldsplit_schur_precondition a11 \
-          -fieldsplit_velocity_pc_type lu \
-          -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu \
-          -ksp_rtol 1e-9
-
-  ── C-code test equivalents (from PETSc src/snes/tutorials/ex69.c) ──────────
-
-  q2q1_conv  (L² convergence study, 2 uniform refinements, Q2/Q1 quad):
-    julia --project examples/dmplex/ex69.jl \
-          -dm_plex_simplex 0 -dm_plex_separate_marker \
-          -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-          -snes_convergence_estimate -convest_num_refine 2 \
-          -ksp_rtol 1e-9 -pc_use_amat \
-          -pc_type fieldsplit -pc_fieldsplit_type schur \
-          -pc_fieldsplit_schur_factorization_type full \
-          -pc_fieldsplit_schur_precondition a11 \
-          -fieldsplit_velocity_pc_type lu \
-          -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu
-
-  q1p0_conv  (L² convergence study, 2 uniform refinements, Q1/P0 quad):
-    julia --project examples/dmplex/ex69.jl \
-          -dm_plex_simplex 0 -dm_plex_separate_marker \
-          -vel_petscspace_degree 1 -pres_petscspace_degree 0 \
-          -snes_convergence_estimate -convest_num_refine 2 \
-          -ksp_rtol 1e-9 -pc_use_amat \
-          -pc_type fieldsplit -pc_fieldsplit_type schur \
-          -pc_fieldsplit_schur_factorization_type full \
-          -pc_fieldsplit_schur_precondition a11 \
-          -fieldsplit_velocity_pc_type lu \
-          -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu
-
-  q2p1_conv  (Q2 velocity, discontinuous P1 pressure, 2 uniform refinements):
-    julia --project examples/dmplex/ex69.jl \
-          -dm_plex_simplex 0 -dm_plex_separate_marker \
-          -vel_petscspace_degree 2 -pres_petscspace_degree 1 \
-          -pres_petscspace_poly_tensor 0 \
-          -pres_petscdualspace_lagrange_continuity 0 \
-          -snes_convergence_estimate -convest_num_refine 2 \
-          -ksp_rtol 1e-9 -pc_use_amat \
-          -pc_type fieldsplit -pc_fieldsplit_type schur \
-          -pc_fieldsplit_schur_factorization_type full \
-          -pc_fieldsplit_schur_precondition a11 \
-          -fieldsplit_velocity_pc_type lu \
-          -fieldsplit_pressure_ksp_rtol 1e-9 -fieldsplit_pressure_pc_type lu
-
-  References:
-    - PETSc 3.23  src/snes/tutorials/ex69.c
-    - Velic et al. (2006), "A Fast and Robust Algorithm for Solving the
-      Stokes Equations with Strong Discontinuous Viscosity"
+  Usage (from the examples/ directory):
+    julia --project dmplex/ex69.jl -m 1 -n 2 -B 3 -cells 8
+    julia --project dmplex/ex69.jl -vel_petscspace_degree 1 -pres_petscspace_degree 0
+    mpiexec -n 4 julia --project dmplex/ex69.jl -cells 8
 =#
+using PETSc, MPI, Printf
+using PETSc: LibPETSc
 
 include("ex69_exact.jl")
 
-using MPI
-using PETSc
-using PETSc: LibPETSc
-
-# ── PETSc / MPI init ─────────────────────────────────────────────────────────
-_args    = isinteractive() ? String[] : collect(String, ARGS)
-# With no options this runs the Q2/Q1 quad case with SolKx. Options on the command line override
-# the discretization one by one. The solver defaults, a Schur-complement
-# fieldsplit (the saddle point defeats the default ILU), apply only when the
-# command line sets neither `-pc_type` nor `-ksp_type`, so a run that picks its
-# own solver gets exactly that: a flag such as `-pc_use_amat` cannot be switched
-# off. Monitors and other output options keep the defaults.
-const DEFAULT_DISCRETIZATION = (
-    dm_plex_simplex = "0", 
-    dm_plex_separate_marker = nothing,
-    vel_petscspace_degree   = "2", 
-    pres_petscspace_degree  = "1",
-)
-const DEFAULT_SOLVER = (
-    pc_use_amat = nothing, 
-    pc_type = "fieldsplit", 
-    pc_fieldsplit_type = "schur",
-    pc_fieldsplit_schur_factorization_type = "full", 
-    pc_fieldsplit_schur_precondition = "a11",
-    fieldsplit_velocity_pc_type  = "lu", 
-    fieldsplit_pressure_ksp_rtol = "1e-9",
-    fieldsplit_pressure_pc_type  = "lu", 
-    ksp_rtol = "1e-9",
-)
-cli_opts = PETSc.parse_options(_args)
-own_solver = haskey(cli_opts, :pc_type) || haskey(cli_opts, :ksp_type)
-opts     = merge(DEFAULT_DISCRETIZATION, own_solver ? (;) : DEFAULT_SOLVER, cli_opts)
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
-MPI.Initialized() || MPI.Init()
-# The command line goes into the options database too: objects built without
-# options keywords, such as the PetscFEs, read their options from there.
-PETSc.initialize(petsclib; options = _args)
+const PetscInt = PETSc.inttype(petsclib)
+PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
 
-const PetscInt    = petsclib.PetscInt
+include("stokes_fe.jl")
 
-comm = MPI.COMM_WORLD
+# ============================================================================
+#   Physics
+# ============================================================================
+# Momentum: f0 = −f and f1 = 2η ε(u) − pI. The constants are c = [m, n, B].
+η(x, B) = exp(2B * x[1])
 
-# ── Option parsing ────────────────────────────────────────────────────────────
-_o       = NamedTuple(pairs(opts))
-sol_type = string(get(_o, :sol_type, "solkx"))
-n_val    = parse(Int,     string(get(_o, :n,    "1")))
-m_val    = parse(Float64, string(get(_o, :m,    "1.0")))
-B_val    = parse(Float64, string(get(_o, :B,    "1.0")))
-etaA_val = parse(Float64, string(get(_o, :etaA, "1.0")))
-etaB_val = parse(Float64, string(get(_o, :etaB, "1.0")))
-xc_val   = parse(Float64, string(get(_o, :xc,   "0.5")))
-_simp       = get(_o, Symbol("dm_plex_simplex"), nothing)
-simplex     = _simp === nothing ? true : (parse(Int, string(_simp)) != 0)
-vel_degree  = parse(Int, string(get(_o, Symbol("vel_petscspace_degree"),  "1")))
-pres_degree = parse(Int, string(get(_o, Symbol("pres_petscspace_degree"), "1")))
-
-@assert sol_type in ("solkx", "solcx") "-sol_type must be solkx or solcx"
-
-# ── Pointwise functions: residuals ────────────────────────────────────────────
-#
-# Field layout in u[]:  u[1..dim] = velocity (field 0), u[dim+1] = pressure (field 1).
-# u_x layout: u_x[c*dim+d+1] = ∂u_c/∂x_d  (all fields concatenated)
-#
-# f0_u: body force (rhs of momentum).  cst[1]=m, cst[2]=n.
-function f0_stokes_u(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                     aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, f0)
-    f0[1] = 0.0
-    f0[2] = -sin(real(cst[2]) * pi * x[2]) * cos(real(cst[1]) * pi * x[1])
+# f0 = −f = (0, ρ)
+function f0_u(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f0)
+    m, n = c[1], c[2]
+    f0[1] = 0
+    f0[2] = -sin(m * π * x[2]) * cos(n * π * x[1])
+    return
 end
-const f0_stokes_u_ptr = PETSc.@residual_fn(petsclib, f0_stokes_u, dim_)
 
-# Momentum flux σ = 2μ ε(u) − pI  for SolKx (μ = exp(2Bx), cst[3]=B)
-function stokes_momentum_kx(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                             aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, f1)
-    mu = exp(2.0 * real(cst[3]) * x[1])
-    for c in 0:dim_-1
-        for d in 0:dim_-1
-            f1[c*dim_+d+1] = mu * (u_x[c*dim_+d+1] + u_x[d*dim_+c+1])
-        end
-        f1[c*dim_+c+1] -= u[dim_+1]      # subtract pressure
+# f1 = 2η ε(u) − pI
+function f1_u(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, f1)
+    ηx, p = η(x, c[3]), u[uOff[2]+1]
+    for i in 0:dim-1, j in 0:dim-1
+        f1[i*dim+j+1] = ηx * (u_x[i*dim+j+1] + u_x[j*dim+i+1]) - (i == j ? p : 0)
     end
+    return
 end
-const stokes_momentum_kx_ptr = PETSc.@residual_fn(petsclib, stokes_momentum_kx, dim_*dim_)
 
-# Momentum flux for SolCx (μ = etaA or etaB, cst[3]=etaA, cst[4]=etaB, cst[5]=xc)
-function stokes_momentum_cx(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                             aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, f1)
-    mu = x[1] < real(cst[5]) ? real(cst[3]) : real(cst[4])
-    for c in 0:dim_-1
-        for d in 0:dim_-1
-            f1[c*dim_+d+1] = mu * (u_x[c*dim_+d+1] + u_x[d*dim_+c+1])
-        end
-        f1[c*dim_+c+1] -= u[dim_+1]
+# ∂f1/∂∇u: η(δ_ik δ_jl + δ_il δ_jk)
+function g3_uu(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g3)
+    ηx = η(x, c[3])
+    fill!(g3, 0)
+    for i in 0:dim-1, j in 0:dim-1
+        g3[((i*dim+i)*dim+j)*dim+j+1] += ηx
+        g3[((i*dim+j)*dim+j)*dim+i+1] += ηx
     end
+    return
 end
-const stokes_momentum_cx_ptr = PETSc.@residual_fn(petsclib, stokes_momentum_cx, dim_*dim_)
 
-# Continuity: f0 = −∇·u
-function stokes_mass(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                     aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, f0)
-    f0[1] = 0.0
-    for d in 0:dim_-1
-        f0[1] -= u_x[d*dim_+d+1]
-    end
+# Weight 1/η of the pressure mass matrix in the preconditioner
+function g0_pp(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, s, x, nc, c, g0)
+    g0[1] = 1 / η(x, c[3])
+    return
 end
-const stokes_mass_ptr = PETSc.@residual_fn(petsclib, stokes_mass, 1)
 
-# Zero f1 for pressure field
-function f1_zero_p(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                   aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, f1)
-    for d in 1:dim_; f1[d] = 0.0; end
+# (m, n, B) of the current solve, for the exact solution: unlike the residual
+# and Jacobian, PETSc's point functions get no constants
+const SOLKX = Ref((m = 1.0, n = 1, B = 1.0))
+
+function exact_u(t, x, u, ctx)
+    vx, vy, _ = SolKxSolution(x, SOLKX[]...)
+    u[1], u[2] = vx, vy
+    return
 end
-const f1_zero_p_ptr = PETSc.@residual_fn(petsclib, f1_zero_p, dim_)
-
-# ── Pointwise functions: Jacobians ────────────────────────────────────────────
-
-# J_uu (g3): 2μ (∇v : ∇u + ∇v : ∇uᵀ)
-function stokes_vel_J_kx(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                          aOff, aOff_x, a, a_t, a_x, t, utShift, x, nC, cst, g3)
-    mu = exp(2.0 * real(cst[3]) * x[1])
-    for cI in 0:dim_-1, d in 0:dim_-1
-        g3[((cI*dim_+cI)*dim_+d)*dim_+d+1] += mu
-        g3[((cI*dim_+d)*dim_+d)*dim_+cI+1] += mu
-    end
+function exact_p(t, x, p, ctx)
+    _, _, p[1] = SolKxSolution(x, SOLKX[]...)
+    return
 end
-const stokes_vel_J_kx_ptr = PETSc.@jacobian_fn(petsclib, stokes_vel_J_kx, dim_*dim_*dim_*dim_)
 
-function stokes_vel_J_cx(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                          aOff, aOff_x, a, a_t, a_x, t, utShift, x, nC, cst, g3)
-    mu = x[1] < real(cst[5]) ? real(cst[3]) : real(cst[4])
-    for cI in 0:dim_-1, d in 0:dim_-1
-        g3[((cI*dim_+cI)*dim_+d)*dim_+d+1] += mu
-        g3[((cI*dim_+d)*dim_+d)*dim_+cI+1] += mu
-    end
+# Integrand of ∫(p − p_e) dx on the pressure-only subDM, the pressure offset of field_l2diff!
+function pressure_offset(dim, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nc, c, obj)
+    _, _, p_e = SolKxSolution(x, SOLKX[]...)
+    obj[1] = u[uOff[1]+1] - p_e
+    return
 end
-const stokes_vel_J_cx_ptr = PETSc.@jacobian_fn(petsclib, stokes_vel_J_cx, dim_*dim_*dim_*dim_)
 
-# J_up (g2): −⟨∇·v, p⟩  →  g2[d*dim+d] = -1
-function stokes_pres_J(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                        aOff, aOff_x, a, a_t, a_x, t, utShift, x, nC, cst, g2)
-    for d in 0:dim_-1; g2[d*dim_+d+1] = -1.0; end
-end
-const stokes_pres_J_ptr = PETSc.@jacobian_fn(petsclib, stokes_pres_J, dim_*dim_)
+const exact_u_ptr         = PETSc.@simple_fn(petsclib, exact_u)
+const exact_p_ptr         = PETSc.@simple_fn(petsclib, exact_p)
+const f0_u_ptr            = PETSc.@residual_fn(petsclib, f0_u, dim_)
+const f1_u_ptr            = PETSc.@residual_fn(petsclib, f1_u, dim_ * dim_)
+const g3_uu_ptr           = PETSc.@jacobian_fn(petsclib, g3_uu, dim_^4)
+const g0_pp_ptr           = PETSc.@jacobian_fn(petsclib, g0_pp, 1)
+const pressure_offset_ptr = PETSc.@residual_fn(petsclib, pressure_offset, 1)
 
-# J_pu (g1): ⟨q, ∇·u⟩  →  g1[d*dim+d] = -1
-function stokes_mass_J(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                        aOff, aOff_x, a, a_t, a_x, t, utShift, x, nC, cst, g1)
-    for d in 0:dim_-1; g1[d*dim_+d+1] = -1.0; end
-end
-const stokes_mass_J_ptr = PETSc.@jacobian_fn(petsclib, stokes_mass_J, dim_*dim_)
-
-# J_pp preconditioner (g0): (1/μ)⟨q, p⟩
-function stokes_id_J_kx(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                          aOff, aOff_x, a, a_t, a_x, t, utShift, x, nC, cst, g0)
-    g0[1] = 1.0 / exp(2.0 * real(cst[3]) * x[1])
-end
-const stokes_id_J_kx_ptr = PETSc.@jacobian_fn(petsclib, stokes_id_J_kx, 1)
-
-function stokes_id_J_cx(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
-                          aOff, aOff_x, a, a_t, a_x, t, utShift, x, nC, cst, g0)
-    mu = x[1] < real(cst[5]) ? real(cst[3]) : real(cst[4])
-    g0[1] = 1.0 / mu
-end
-const stokes_id_J_cx_ptr = PETSc.@jacobian_fn(petsclib, stokes_id_J_cx, 1)
-
-# ── Exact solution / BC callbacks ─────────────────────────────────────────────
-# PetscSimplePointFn: f(t, x, u, ctx) → nothing
-
-function zero_vel(t, x, u, ctx)
-    for c in 1:length(u); u[c] = 0.0; end
-end
-const zero_vel_ptr = PETSc.@simple_fn(petsclib, zero_vel)
-
-function one_pres(t, x, u, ctx)
-    u[1] = 1.0
-end
-const one_pres_ptr = PETSc.@simple_fn(petsclib, one_pres)
-
-# SolKx exact solution (captures parameters via module-level globals)
-function exact_vel_kx(t, x, u, ctx)
-    vx, vz, _ = SolKxSolution(x, m_val, n_val, B_val)
-    u[1] = vx; u[2] = vz
-end
-const exact_vel_kx_ptr = PETSc.@simple_fn(petsclib, exact_vel_kx)
-
-function exact_pres_kx(t, x, u, ctx)
-    _, _, p = SolKxSolution(x, m_val, n_val, B_val)
-    u[1] = p
-end
-const exact_pres_kx_ptr = PETSc.@simple_fn(petsclib, exact_pres_kx)
-
-# SolCx exact solution
-function exact_vel_cx(t, x, u, ctx)
-    vx, vz, _ = SolCxSolution(x, m_val, n_val, xc_val, etaA_val, etaB_val)
-    u[1] = vx; u[2] = vz
-end
-const exact_vel_cx_ptr = PETSc.@simple_fn(petsclib, exact_vel_cx)
-
-function exact_pres_cx(t, x, u, ctx)
-    _, _, p = SolCxSolution(x, m_val, n_val, xc_val, etaA_val, etaB_val)
-    u[1] = p
-end
-const exact_pres_cx_ptr = PETSc.@simple_fn(petsclib, exact_pres_cx)
-
-exact_vel_ptr  = sol_type == "solkx" ? exact_vel_kx_ptr  : exact_vel_cx_ptr
-exact_pres_ptr = sol_type == "solkx" ? exact_pres_kx_ptr : exact_pres_cx_ptr
-
-# ── Pressure null space constructor ───────────────────────────────────────────
-# Registered via DMSetNullSpaceConstructor so PETSc automatically attaches the
-# constant-pressure null space to the pressure block during matrix setup.
-# Signature: (DM, orig_field, field, MatNullSpace*) → PetscErrorCode
-function pressure_nsp_constructor(
-    dm_ptr::Ptr{Cvoid}, ::PetscInt, field::PetscInt,
-    nsp_pp::Ptr{LibPETSc.CMatNullSpace},
-)::PetscInt
-    PL   = typeof(petsclib)
-    dm_w = LibPETSc.PetscDM{PL}(dm_ptr)
-    # Project constant pressure = 1 onto the DM's global vector
-    nvec = PETSc.global_vec(dm_w)
-    # `field` is the pressure's index in `dm_w`: 0 on the pressure-only subDM
-    # that a fieldsplit builds, 1 on the full DM
-    funcs = [zero_vel_ptr, zero_vel_ptr]
-    funcs[field + 1] = one_pres_ptr
-    PETSc.project_function!(nvec, dm_w, 0.0, funcs; mode = LibPETSc.INSERT_ALL_VALUES)
-    LibPETSc.VecNormalize(petsclib, nvec)
-    # Build MatNullSpace from the normalized vector
-    GC.@preserve nvec begin
-        nsp = PETSc.mat_nullspace_create(petsclib, MPI.COMM_WORLD, (nvec,))
-        nsp.own = false   # PETSc owns the null space it is handed
-        unsafe_store!(nsp_pp, nsp.ptr)
-    end
-    PETSc.destroy!(nvec)
-    return PetscInt(0)
-end
-const pressure_nsp_ptr = Base.@cfunction(pressure_nsp_constructor, PetscInt,
-    (Ptr{Cvoid}, PetscInt, PetscInt, Ptr{LibPETSc.CMatNullSpace}))
-
-# ── Mesh ──────────────────────────────────────────────────────────────────────
-dm = PETSc.DMPlex(petsclib, comm; opts...)
-
-# Split the "marker" label of the box mesh into one label per wall
-# (markerBottom, markerRight, markerTop, markerLeft for marker IDs 1 to 4), so a
-# corner DOF can belong to two walls
-function split_boundary_labels!(dm)
-    for (id, name) in enumerate(("markerBottom", "markerRight", "markerTop", "markerLeft"))
+# ============================================================================
+#   Discretization
+# ============================================================================
+# With -dm_plex_separate_marker the box mesh marks its walls 1 to 4 (bottom,
+# right, top, left) in the label "marker", one value per point. A corner node
+# belongs to two walls, so each wall gets its own label.
+const WALLS = ("markerBottom", "markerRight", "markerTop", "markerLeft")
+function create_split_boundary_labels!(dm)
+    for (id, name) in enumerate(WALLS)
         LibPETSc.DMCreateLabel(petsclib, dm, name)
         is = LibPETSc.DMGetStratumIS(petsclib, dm, "marker", PetscInt(id))
         is.ptr == C_NULL && continue
-        label = LibPETSc.DMGetLabel(petsclib, dm, name)
-        LibPETSc.DMLabelInsertIS(petsclib, label, is, PetscInt(1))
+        LibPETSc.DMLabelInsertIS(petsclib, PETSc.label(dm, name), is, PetscInt(1))
         LibPETSc.ISDestroy(petsclib, is)
     end
     return dm
 end
 
-# Split "marker" into per-wall labels on the main DM and all coarser DMs
-let cdm = dm
-    while convert(Ptr{Cvoid}, cdm) != C_NULL
-        split_boundary_labels!(cdm)
-        cdm = PETSc.coarse_dm(cdm)
-    end
-end
-
-# ── Discretisation ────────────────────────────────────────────────────────────
-dim = LibPETSc.DMGetDimension(petsclib, dm)
-@assert dim == 2 "ex69.jl only supports 2D"
-
-fe_vel  = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, dim, simplex;
+# Velocity and pressure fields, residuals, Jacobians and free slip on `dm`
+function set_stokes!(dm, simplex, m, n, B; vel_degree, pres_degree)
+    fe_u = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, 2, 2, simplex;
                                    degree = vel_degree, prefix = "vel_")
-LibPETSc.PetscObjectSetName(petsclib, convert(Ptr{Cvoid}, fe_vel), "velocity")
-
-fe_pres = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, dim, 1, simplex;
+    fe_p = PETSc.fe_create_default(petsclib, MPI.COMM_SELF, 2, 1, simplex;
                                    degree = pres_degree, prefix = "pres_")
-LibPETSc.PetscObjectSetName(petsclib, convert(Ptr{Cvoid}, fe_pres), "pressure")
+    set_stokes_fields!(dm, fe_u, fe_p)
+    foreach(PETSc.destroy!, (fe_u, fe_p))
 
-# Copy quadrature from velocity to pressure for consistent integration
-PETSc.copy_quadrature!(fe_pres, fe_vel)
+    ds = PETSc.ds(dm)
+    PETSc.set_constants!(ds, [m, n, B])
+    set_stokes_ds!(ds, f0_u_ptr, f1_u_ptr, g3_uu_ptr, g0_pp_ptr)
+    PETSc.set_exact_solution!(ds, 0, exact_u_ptr)
+    PETSc.set_exact_solution!(ds, 1, exact_p_ptr)
 
-PETSc.set_field!(dm, 0, fe_vel)
-PETSc.set_field!(dm, 1, fe_pres)
-PETSc.create_ds!(dm)
-
-# ── PetscDS setup ─────────────────────────────────────────────────────────────
-ds = PETSc.ds(dm)
-
-if sol_type == "solkx"
-    PETSc.set_constants!(ds, [m_val, Float64(n_val), B_val])
-    PETSc.set_residual!(ds, 0, f0_stokes_u_ptr,   stokes_momentum_kx_ptr)
-    PETSc.set_residual!(ds, 1, stokes_mass_ptr,    f1_zero_p_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, stokes_vel_J_kx_ptr)
-    PETSc.set_jacobian!(ds, 0, 1, C_NULL, C_NULL, stokes_pres_J_ptr, C_NULL)
-    PETSc.set_jacobian!(ds, 1, 0, C_NULL, stokes_mass_J_ptr, C_NULL, C_NULL)
-    PETSc.set_jacobian_preconditioner!(ds, 0, 0, C_NULL, C_NULL, C_NULL, stokes_vel_J_kx_ptr)
-    PETSc.set_jacobian_preconditioner!(ds, 1, 1, stokes_id_J_kx_ptr, C_NULL, C_NULL, C_NULL)
-    PETSc.set_exact_solution!(ds, 0, exact_vel_kx_ptr)
-    PETSc.set_exact_solution!(ds, 1, exact_pres_kx_ptr)
-else
-    PETSc.set_constants!(ds, [m_val, Float64(n_val), etaA_val, etaB_val, xc_val])
-    PETSc.set_residual!(ds, 0, f0_stokes_u_ptr,   stokes_momentum_cx_ptr)
-    PETSc.set_residual!(ds, 1, stokes_mass_ptr,    f1_zero_p_ptr)
-    PETSc.set_jacobian!(ds, 0, 0, C_NULL, C_NULL, C_NULL, stokes_vel_J_cx_ptr)
-    PETSc.set_jacobian!(ds, 0, 1, C_NULL, C_NULL, stokes_pres_J_ptr, C_NULL)
-    PETSc.set_jacobian!(ds, 1, 0, C_NULL, stokes_mass_J_ptr, C_NULL, C_NULL)
-    PETSc.set_jacobian_preconditioner!(ds, 0, 0, C_NULL, C_NULL, C_NULL, stokes_vel_J_cx_ptr)
-    PETSc.set_jacobian_preconditioner!(ds, 1, 1, stokes_id_J_cx_ptr, C_NULL, C_NULL, C_NULL)
-    PETSc.set_exact_solution!(ds, 0, exact_vel_cx_ptr)
-    PETSc.set_exact_solution!(ds, 1, exact_pres_cx_ptr)
+    # Free slip: the normal velocity component (0-based) is set to the exact one,
+    # which is zero on the walls; the shear traction is the natural condition
+    for (wall, component) in zip(WALLS, (1, 0, 1, 0))
+        PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, wall, PETSc.label(dm, wall), [1], 0,
+                            [component], exact_u_ptr)
+    end
+    PETSc.set_constant_nullspace!(dm, 1)
+    return dm
 end
 
-# ── Boundary conditions (free-slip) ───────────────────────────────────────────
-# Free-slip = zero normal velocity on each wall.  The exact solution has exactly
-# zero normal velocity at every wall, so the exact solution function is used as BC.
-# Component index (0-based): 0 = v_x,  1 = v_z.
-for (wall, comp) in (("markerBottom", 1), ("markerRight", 0),
-                     ("markerTop",    1), ("markerLeft",  0))
-    label = PETSc.label(dm, wall)
-    PETSc.add_boundary!(dm, LibPETSc.DM_BC_ESSENTIAL, wall, label, PetscInt[1], 0, PetscInt[comp], exact_vel_ptr)
-end
+# ============================================================================
+#   Solve
+# ============================================================================
+# L² errors of velocity and pressure with N cells per side
+function solve_ex69(; N           = get(db, :cells, 4),
+                      simplex     = get(db, :simplex, false),
+                      m           = get(db, :m, 1.0),
+                      n           = get(db, :n, 1),
+                      B           = get(db, :B, 1.0),
+                      vel_degree  = get(db, :vel_petscspace_degree, 2),
+                      pres_degree = get(db, :pres_petscspace_degree, 1),
+                      opts...)
+    0 < N  || throw(ArgumentError("-cells must be positive, got $N"))
+    B != 0 || throw(ArgumentError("-B must be nonzero: the SolKx solution is singular at B = 0"))
 
-# Propagate discretisation and pressure null space constructor to coarser levels
-let cdm = dm
-    while convert(Ptr{Cvoid}, cdm) != C_NULL
+    SOLKX[] = (; m, n, B)
+    comm    = MPI.COMM_WORLD
+
+    dm = PETSc.DMPlex(petsclib, comm; dm_plex_dim = 2, dm_plex_simplex = Int(simplex),
+                      dm_plex_box_faces = "$N,$N", dm_plex_separate_marker = true, opts...)
+    create_split_boundary_labels!(dm)
+    set_stokes!(dm, simplex, m, n, B; vel_degree, pres_degree)
+
+    # The coarse levels of -dm_refine_hierarchy (geometric multigrid) need the same problem
+    cdm = PETSc.coarse_dm(dm)
+    while cdm.ptr != C_NULL
+        create_split_boundary_labels!(cdm)
         PETSc.copy_disc!(cdm, dm)
-        LibPETSc.DMSetNullSpaceConstructor(petsclib, cdm, PetscInt(1), pressure_nsp_ptr)
+        PETSc.set_constant_nullspace!(cdm, 1)
         cdm = PETSc.coarse_dm(cdm)
     end
+
+    snes = PETSc.SNES(petsclib, comm; solver_options(opts)...)
+    PETSc.set_dm!(snes, dm)
+    PETSc.set_snes_local_fem!(dm)
+    u = PETSc.global_vec(dm)
+
+    PETSc.solve!(u, snes)
+    niter = PETSc.iteration_number(snes)
+    L2_u  = field_l2diff!(u, dm, 0, exact_u_ptr)
+    L2_p  = field_l2diff!(u, dm, 1, exact_p_ptr; offset = pressure_offset_ptr)
+
+    foreach(PETSc.destroy!, (u, snes, dm))
+    return (; L2_u, L2_p, niter)
 end
 
-# Attach a constant (trivial) null space to the pressure FE object.
-# This informs the fieldsplit preconditioner that the pressure block has a
-# constant null space, enabling proper Schur complement approximations.
-PETSc.compose_constant_nullspace!(fe_pres)
+if abspath(PROGRAM_FILE) == @__FILE__
+    N          = get(db, :cells, 4)
+    expected_u = get(db, :vel_petscspace_degree, 2) + 1
+    expected_p = get(db, :pres_petscspace_degree, 1) + 1
+    rank0      = MPI.Comm_rank(MPI.COMM_WORLD) == 0
 
-# ── Pressure null space (normalized constant-pressure mode) ──────────────────
-null_vec = PETSc.global_vec(dm)
-PETSc.project_function!(null_vec, dm, 0.0, [zero_vel_ptr, one_pres_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
-LibPETSc.VecNormalize(petsclib, null_vec)
+    coarse, fine     = solve_ex69(), solve_ex69(; N = 2N)
+    order_u, order_p = log2(coarse.L2_u / fine.L2_u), log2(coarse.L2_p / fine.L2_p)
 
-nullspace = GC.@preserve null_vec PETSc.mat_nullspace_create(petsclib, comm, (null_vec,))
+    if rank0
+        for (k, r) in ((N, coarse), (2N, fine))
+            @printf("N = %3d: %d Newton iterations, L2 error u %.3e, p %.3e\n",
+                    k, r.niter, r.L2_u, r.L2_p)
+        end
+        @printf("observed order u %.2f (expected %d), p %.2f (expected %d)\n",
+                order_u, expected_u, order_p, expected_p)
+    end
 
-# ── SNES + linear algebra ────────────────────────────────────────────────────
-# Do NOT call SNESSetJacobian with J,J — that forces a single matrix for both
-# Amat and Pmat, preventing PETSc from separately assembling the preconditioner
-# Jacobian (PetscDSSetJacobianPreconditioner).  Instead, let DMPlexSetSNESLocalFEM
-# + setup! create separate Amat and Pmat internally from the DM.
-snes = PETSc.SNES(petsclib, comm; opts...)
-PETSc.set_dm!(snes, dm)
-u = PETSc.global_vec(dm)
-PETSc.set_snes_local_fem!(dm)
+    order_u > expected_u - 0.3 ||
+        error("velocity L2 error converges with order $order_u, expected $expected_u")
+    order_p > expected_p - 0.3 ||
+        error("pressure L2 error converges with order $order_p, expected $expected_p")
 
-# ── Initial guess: zero ───────────────────────────────────────────────────────
-PETSc.project_function!(u, dm, 0.0, [zero_vel_ptr, zero_vel_ptr]; mode = LibPETSc.INSERT_VALUES)
-
-# ── Solve ─────────────────────────────────────────────────────────────────────
-# The Stokes system has a constant-pressure null space.  It goes on the
-# Jacobian, which exists only after setup! (where the options are applied, at
-# the first setup), and before the solve.
-PETSc.setup!(snes)
-PETSc.set_jacobian_nullspace!(snes, nullspace)
-PETSc.solve!(u, snes)
-
-if MPI.Comm_rank(comm) == 0
-    its = LibPETSc.SNESGetIterationNumber(petsclib, snes)
-    println("SNES converged in $its Newton iteration(s).")
-end
-
-# ── L² errors ────────────────────────────────────────────────────────────────
-# Combined L²-norm of the error across both velocity and pressure fields.
-l2err = PETSc.l2diff(dm, 0.0, [exact_vel_ptr, exact_pres_ptr], nothing, u)
-
-if MPI.Comm_rank(comm) == 0
-    println("L2 error: $l2err")
-end
-
-# ── Cleanup ───────────────────────────────────────────────────────────────────
-GC.gc(true)
-MPI.Barrier(comm)
-PETSc.destroy!(nullspace)
-PETSc.destroy!(snes)
-PETSc.destroy!(u)
-PETSc.destroy!(null_vec)
-PETSc.destroy!(dm)
-
-if !isinteractive()
-    flush(stdout); flush(stderr)
     PETSc.finalize(petsclib)
-    MPI.Barrier(comm)
-    MPI.Finalize()
-    Sys.isapple() && ccall(:quick_exit, Cvoid, (Cint,), 0)   # macOS MPICH teardown workaround; not in the Windows CRT
 end

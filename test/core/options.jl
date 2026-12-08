@@ -308,6 +308,37 @@ end
     @test PETSc.global_options(petsclib)[:global_options_test] == "3"
     fresh = PETSc.PetscOptions(petsclib)
     @test_throws KeyError fresh[:global_options_test]
+    # reading through `get` marks the option used, so finalize does not list it
+    g[:global_options_read] = 1
+    @test LibPETSc.PetscOptionsUsed(petsclib, g, "global_options_read") == false
+    @test get(g, :global_options_read, "7") == "1"
+    @test LibPETSc.PetscOptionsUsed(petsclib, g, "global_options_read") == true
+    @test get(g, :global_options_test, "7") == "3"
+    @test get(fresh, :global_options_test, "7") == "7"
+    g[:global_options_flag] = true
+    @test get(g, :global_options_flag, nothing) == ""
+
+    # the default's type picks PETSc's reader
+    g[:global_options_int] = 64
+    g[:global_options_real] = "1e-3"
+    g[:global_options_off] = "false"
+    g[:global_options_bad] = "abc"
+    @test get(g, :global_options_int, 32) === 64
+    @test LibPETSc.PetscOptionsUsed(petsclib, g, "global_options_int") == true
+    @test get(g, :global_options_real, 0.5) === 0.001
+    @test get(g, :global_options_int, 0.5) === 64.0
+    @test get(g, :global_options_flag, false) === true
+    @test get(g, :global_options_off, true) === false
+    @test get(fresh, :global_options_int, 32) === 32
+    @test get(fresh, :global_options_real, 0.5) === 0.5
+    @test get(fresh, :global_options_flag, true) === true
+    @test_throws "has no integer value" get(g, :global_options_real, 1)
+    @test_throws "has no integer value" get(g, :global_options_bad, 1)
+    @test_throws "Unknown logical value" get(g, :global_options_bad, true)
+    @test_throws "option -global_options_flag needs a number" get(g, :global_options_flag, 1)
+    @test_throws "option -global_options_flag needs a number" get(g, :global_options_flag, 0.5)
+    foreach(k -> g[k] = false, (:global_options_int, :global_options_real, :global_options_off, :global_options_bad))
+    g[:global_options_flag] = false
     @test occursin("global options database", sprint(show, g))
     @test occursin("\n  -global_options_test 3\n", sprint(show, g))
     # `show` writes the options to its `io`, one per line

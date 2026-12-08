@@ -76,8 +76,9 @@ to `n` threads.
 Without that option, when several MPI ranks share a node, `initialize` sets the
 pool to one thread. Each rank owns a pool, and its busy-waiting threads would
 otherwise compete with the ranks for cores: a solve can run many times slower
-with the right answer. A set `OPENBLAS_NUM_THREADS` or `OMP_NUM_THREADS` also
-leaves the pool as it is. Serial runs, and runs with one rank per node, are
+with the right answer. The OpenMP pool of the libraries PETSc calls, such as
+MUMPS, gets one thread too. A set `OPENBLAS_NUM_THREADS` or `OMP_NUM_THREADS`
+leaves both pools as they are. Serial runs, and runs with one rank per node, are
 unaffected. This changes Julia's process-wide BLAS setting, which `finalize`
 does not restore. `initialize` sets the pool only once, so a later
 `BLAS.set_num_threads(n)` takes effect as usual.
@@ -321,7 +322,20 @@ function apply_blas_num_threads(petsclib)
     elseif shared && !any(v -> haskey(ENV, v), BLAS_THREAD_VARIABLES)
         LinearAlgebra.BLAS.set_num_threads(1)
         LibPETSc.PetscBLASSetNumThreads(petsclib, petsclib.PetscInt(1))
+        set_openmp_threads(petsclib, 1)
     end
+    return nothing
+end
+
+# MUMPS, the parallel LU of PETSc_jll, runs an OpenMP pool with a thread per core,
+# and its spinning threads slow a 4-rank solve 12 times. The runtime has read
+# OMP_NUM_THREADS when it was loaded, so the pool is sized by a call. The call sets
+# the calling thread's count, the one the PETSc calls of the main task use. A PETSc
+# build without an OpenMP runtime has no pool to size.
+function set_openmp_threads(petsclib, n)
+    handle, _ = ensure_library_handle(petsclib)
+    p = Libdl.dlsym_e(library_ptr(handle), :omp_set_num_threads)
+    p == C_NULL || ccall(p, Cvoid, (Cint,), n)
     return nothing
 end
 
@@ -353,17 +367,44 @@ PETSc binaries (false on Windows with PETSc 3.25.x, see `_reset_stale_register_f
 """
 tao_usable_after_reinitialize() = _taoterm_resettable[] !== false
 
+# The types KSPMatRegisterAll and KSPGuessRegisterAll register (PETSc 3.25.x), with their
+# constructors. After a finalize/initialize cycle PETSc registers them no more, and
+# `-pc_fieldsplit_type schur` fails with "Unknown Mat type given: schurcomplement".
+const KSP_MAT_TYPES = (
+    "schurcomplement" => :MatCreate_SchurComplement, "lmvmdfp" => :MatCreate_LMVMDFP,
+    "lmvmddfp" => :MatCreate_LMVMDDFP, "lmvmbfgs" => :MatCreate_LMVMBFGS,
+    "lmvmdbfgs" => :MatCreate_LMVMDBFGS, "lmvmdqn" => :MatCreate_LMVMDQN,
+    "lmvmsr1" => :MatCreate_LMVMSR1, "lmvmbroyden" => :MatCreate_LMVMBrdn,
+    "lmvmbadbroyden" => :MatCreate_LMVMBadBrdn, "lmvmsymbroyden" => :MatCreate_LMVMSymBrdn,
+    "lmvmsymbadbroyden" => :MatCreate_LMVMSymBadBrdn, "lmvmdiagbroyden" => :MatCreate_LMVMDiagBrdn,
+)
+const KSP_GUESS_TYPES = ("fischer" => :KSPGuessCreate_Fischer, "pod" => :KSPGuessCreate_POD)
+
+# Register the KSP package's Mat and KSPGuess types; an existing entry of the same name
+# is replaced. The constructors are internal symbols: on Windows, where they are not
+# exported, these types work only in the first initialize/finalize cycle of a process.
+function register_ksp_types(petsclib, lib)
+    for (name, constructor) in KSP_MAT_TYPES
+        p = Libdl.dlsym_e(lib, constructor)
+        p == C_NULL || LibPETSc.MatRegister(petsclib, name, p)
+    end
+    for (name, constructor) in KSP_GUESS_TYPES
+        p = Libdl.dlsym_e(lib, constructor)
+        p == C_NULL || LibPETSc.KSPGuessRegister(petsclib, name, p)
+    end
+    return nothing
+end
+
 function _reset_stale_register_flags(petsclib)
     handle, _ = ensure_library_handle(petsclib)
     lib = library_ptr(handle)
     # PETSc 3.25.x: these packages destroy their type lists at PetscFinalize without resetting
     # the RegisterAll flag (TaoFinalizePackage for Tao and TaoTerm; TSTrajectory likewise).
     # TSIRKRegisterAllCalled is `static`, but the public TSIRKRegisterDestroy resets it.
-    # Two more are `static` with no reset at all, so they cannot be fixed from here and their
-    # types work only in the first initialize/finalize cycle of a process:
-    # KSPMatRegisterAllCalled (the LMVM matrix types behind the `lmvm` Tao types) and
-    # KSPGuessRegisterAllCalled (`-ksp_guess_type`). All six belong in an upstream fix.
+    # KSPMatRegisterAllCalled and KSPGuessRegisterAllCalled are `static` with no reset, so
+    # the types they guard are registered here directly. All six belong in an upstream fix.
     LibPETSc.TSIRKRegisterDestroy(petsclib)
+    register_ksp_types(petsclib, lib)
     ok = true
     for sym in (:TaoRegisterAllCalled, :TaoTermRegisterAllCalled, :TSTrajectoryRegisterAllCalled)
         p = Libdl.dlsym_e(lib, sym)

@@ -195,7 +195,7 @@ The auxiliary field values are forwarded to all pointwise functions as the `a` a
 function set_auxiliary_vec!(dm::AbstractPetscDM{PetscLib}, aux_local) where {PetscLib}
     petsclib = getlib(PetscLib)
     LibPETSc.DMSetAuxiliaryVec(petsclib, dm,
-        Ptr{Cvoid}(C_NULL),
+        LibPETSc.DMLabel(petsclib),
         inttype(PetscLib)(0), inttype(PetscLib)(0),
         aux_local)
     return dm

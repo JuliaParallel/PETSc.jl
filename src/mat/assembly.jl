@@ -338,6 +338,8 @@ Set the entries of `A` in the order its COO pattern listed them
 ([`set_preallocation_coo!`](@ref)): `vals[k]` goes to entry `k`. `vals` must have
 one value per entry of the pattern; PETSc cannot check this. With
 `ADD_VALUES` the values are added to the entries. `A` is assembled afterwards.
+With a GPU extension loaded, `vals` can be a device array: a device matrix reads
+it in place, a host matrix gets a host copy.
 Collective. Returns `A`.
 
 # External Links
@@ -346,6 +348,13 @@ $(doc_external("Mat/MatSetValuesCOO"))
 function set_values_coo!(
     A::AbstractPetscMat{PetscLib}, vals; mode::InsertMode = INSERT_VALUES,
 ) where {PetscLib}
-    LibPETSc.MatSetValuesCOO(PetscLib, A, c_vector(scalartype(PetscLib), vals), mode)
+    # coo_values may wrap the memory of `vals` without holding on to it
+    GC.@preserve vals begin
+        LibPETSc.MatSetValuesCOO(PetscLib, A, coo_values(A, scalartype(PetscLib), vals), mode)
+    end
     return A
 end
+
+# The `Vector{T}` MatSetValuesCOO reads. The GPU extensions add device arrays,
+# which a device matrix reads in place.
+coo_values(_, ::Type{T}, vals) where {T} = c_vector(T, vals)

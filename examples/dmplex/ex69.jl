@@ -7,7 +7,7 @@
 
   with ρ = −sin(mπy) cos(nπx) and free slip on every wall (zero normal velocity
   and shear traction). The pressure is defined up to a constant. The exact
-  solution (Zhong, 1996) is in ex69_exact.jl. ex69.c's forcing is
+  solution (Zhong, 1996) is in ../shared/ex69_exact.jl. ex69.c's forcing is
   −sin(nπy) cos(mπx), which only matches SolKx for m = n; here m is the
   wavenumber in y, as in SolKx.
 
@@ -27,7 +27,7 @@
 using PETSc, MPI, Printf
 using PETSc: LibPETSc
 
-include("ex69_exact.jl")
+include(joinpath(@__DIR__, "..", "shared", "ex69_exact.jl"))
 
 # The command line when this file runs as a script, none when it is included
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
@@ -36,7 +36,7 @@ const PetscInt = PETSc.inttype(petsclib)
 PETSc.initialize(petsclib; options = cli)
 const db = PETSc.global_options(petsclib)
 
-include("stokes_fe.jl")
+include(joinpath(@__DIR__, "..", "shared", "stokes_fe.jl"))
 
 # ============================================================================
 #   Physics

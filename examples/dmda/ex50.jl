@@ -28,7 +28,7 @@ using PETSc: LibPETSc
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
 # Defines gpu, backend and gpu_options() from -gpu
-include(joinpath(@__DIR__, "..", "gpu.jl"))
+include(joinpath(@__DIR__, "..", "shared", "gpu.jl"))
 
 const petsclib = PETSc.getlib(; PetscScalar = Float64)
 PETSc.initialize(petsclib; options = cli)

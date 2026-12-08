@@ -961,7 +961,7 @@ end # @testset "DMPlex"
 # ── vtk_merge_tensor ────────────────────────────────────────────────────────
 # These tests are pure Julia string/binary manipulation — no PETSc lib needed.
 # They test the copy in the examples, which ex62b_sinking.jl includes.
-include(joinpath(pkgdir(PETSc), "examples", "dmplex", "vtk_tensor.jl"))
+include(joinpath(pkgdir(PETSc), "examples", "shared", "vtk_tensor.jl"))
 @testset "vtk_merge_tensor" begin
 
     # Build a minimal appended-binary VTK file with two sets of 9 scalar arrays

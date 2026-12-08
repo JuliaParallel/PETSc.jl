@@ -31,7 +31,7 @@ using PETSc: LibPETSc
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
 # Defines gpu, backend and gpu_options() from -gpu
-include(joinpath(@__DIR__, "..", "gpu.jl"))
+include(joinpath(@__DIR__, "..", "shared", "gpu.jl"))
 
 # The multigrid smoothers must run on the GPU too: Chebyshev with Jacobi instead of SOR
 const gpu_smoother = gpu == "none" ? (;) : (; fieldsplit_u_mg_levels_pc_type = "jacobi")

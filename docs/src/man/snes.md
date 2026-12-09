@@ -75,6 +75,9 @@ dm = getDM(snes)
 # Solve with initial guess x
 solve!(x, snes)
 
+# Why it stopped: positive converged, negative diverged
+reason = PETSc.converged_reason(snes)
+
 # Get solution vector
 sol = get_solution(snes)
 ```

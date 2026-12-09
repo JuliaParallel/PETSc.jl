@@ -304,6 +304,18 @@ function solve!(
     return x
 end
 
+"""
+    converged_reason(snes::AbstractPetscSNES)
+
+Return the `LibPETSc.SNESConvergedReason` for the SNES. Positive values indicate
+convergence according to PETSc, negative values indicate divergence, and zero
+means the solver is still iterating or has yet to solve.
+
+# External Links
+$(_doc_external("SNES/SNESGetConvergedReason"))
+"""
+converged_reason(snes::AbstractPetscSNES{PetscLib}) where {PetscLib} =
+    LibPETSc.SNESGetConvergedReason(getlib(PetscLib), snes)
 
 """
     destroy(snes::AbstractPetscSNES)

@@ -235,7 +235,9 @@ end
         @test maximum(seen_its) > 0             # the it>0 branch (SNESGetSolutionUpdate/Solution) ran
         @test solupdate_ptrs_nonnull[]           # neither accessor returned a null Vec
         @test !isempty(solupdate_norms) && all(isfinite, solupdate_norms)
-        @test LibPETSc.SNESGetConvergedReason(petsclib, snes4) == LibPETSc.SNES_CONVERGED_FNORM_ABS
+        reason = PETSc.converged_reason(snes4)
+        @test reason isa LibPETSc.SNESConvergedReason
+        @test reason == LibPETSc.SNES_CONVERGED_FNORM_ABS
 
         # a convergence test that immediately reports divergence must produce that reason
         snes5 = PETSc.SNES(

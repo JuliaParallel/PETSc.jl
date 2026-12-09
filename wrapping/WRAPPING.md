@@ -163,6 +163,7 @@ keyed `[FunctionName.argname]`:
 | `prelude = "code"` | line(s) emitted before the wrap, e.g. `m, n = MatGetLocalSize(petsclib, A)` |
 | `nullinit = true` | initialise the output `Ref` with `C_NULL` |
 | `len = "expr"` | length of a caller-allocated output `Vector` |
+| `check = "code"` | guard line emitted before the ccall, for an argument value the wrapper can't handle, e.g. `type == NORM_1_AND_2 && throw(ArgumentError("..."))` |
 | `required = true` | input handle PETSc checks for NULL in a debug build: the wrapper throws an `ArgumentError` for a handle with a null pointer, where the optimized build would crash |
 
 Rules and overrides that name a function or argument absent from a new snapshot are reported

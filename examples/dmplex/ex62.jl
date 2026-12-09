@@ -43,7 +43,7 @@ const PetscInt = PETSc.inttype(petsclib)
 PETSc.initialize(petsclib; options = cli)
 const db = PETSc.global_options(petsclib)
 
-include("stokes_fe.jl")
+include(joinpath(@__DIR__, "..", "shared", "stokes_fe.jl"))
 
 # ============================================================================
 #   Physics

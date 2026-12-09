@@ -24,7 +24,7 @@ decide when they mention the argument; otherwise a pointer is guessed to be an o
 original generator's heuristics restricting that guess.
 """
 # Type parameters of an empty `Vector` of this handle type inside a `@for_petsc` body: a Vec
-# and a Mat also carry the library's scalar type (see prologue.jl). The bare `PetscScalar`
+# and a Mat also carry the library's scalar type (see templates/prologue.jl). The bare `PetscScalar`
 # becomes `$PetscScalar` when the body is assembled.
 handle_params(h) = h.julia in ("PetscVec", "PetscMat") ? "\$PetscLib, PetscScalar" : "\$PetscLib"
 

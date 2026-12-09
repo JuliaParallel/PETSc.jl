@@ -1,6 +1,6 @@
 # INCLUDE IN MPI TEST
 #=
-  dmstag_ex1.jl: u″ = c on [0, 1] in mixed form, p′ = c and p − u′ = 0, with
+  ex1.jl: u″ = c on [0, 1] in mixed form, p′ = c and p − u′ = 0, with
   u(0) = a and u(1) = b, on a 1D staggered grid.
   Port of PETSc dm/impls/stag/tutorials/ex1.c.
 
@@ -14,8 +14,8 @@
   so the script fails on anything above roundoff, on any number of ranks.
 
   Usage (from the examples/ directory):
-    julia --project dmstag/dmstag_ex1.jl -stag_grid_x 20 -a 1.33 -b 7.22 -c 347.2
-    mpiexec -n 4 julia --project dmstag/dmstag_ex1.jl -stag_grid_x 1000 -ksp_monitor
+    julia --project dmstag/ex1.jl -stag_grid_x 20 -a 1.33 -b 7.22 -c 347.2
+    mpiexec -n 4 julia --project dmstag/ex1.jl -stag_grid_x 1000 -ksp_monitor
 =#
 using PETSc, MPI
 using LinearAlgebra: norm, axpy!

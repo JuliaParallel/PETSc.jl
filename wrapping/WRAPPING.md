@@ -26,7 +26,7 @@ wrapping/
   generator/             the generator (a Julia project, deps: JSON3, TOML)
     generate.jl            entry point
     getapi_dump.py         runs PETSc's getAPI.py and writes an API snapshot (JSON)
-    api/petsc-X.Y.Z.json.gz  API snapshots (gzipped, reproducible; one per PETSc version wrapped)
+    api/petsc-X.Y.Z.json.gz  API snapshot of the PETSc version wrapped (gzipped, reproducible; older ones are in git)
     rules/                 declarative rules (TOML), the place for fixes
       files.toml             class -> output file, exclusions, include order
       types.toml             type maps, handle types, keyword renames, string-enum overrides
@@ -34,13 +34,13 @@ wrapping/
       args_mined.toml        the same, mined once from the old hand-edited wrappers (do not edit)
       ownership.toml         the `Get` functions whose returned handles the caller owns
     overrides/NAME.jl      verbatim replacement for one wrapper (last resort)
-    prologue.jl            hand-written head of petsc_library.jl (handle structs, MPI, ...)
-    petscarray.jl          hand-written PetscArray type (copied verbatim)
-    structs.jl             hand-maintained struct_wrappers.jl (copied verbatim)
-    petscbool.jl           hand-written PetscBool primitive type (appended to typedefs)
+    templates/             hand-written code the generator copies into src/autowrapped
+      prologue.jl            head of petsc_library.jl (handle structs, MPI, ...)
+      petscarray.jl          PetscArray type (copied verbatim)
+      structs.jl             struct_wrappers.jl (copied verbatim)
+      petscbool.jl           PetscBool primitive type (appended to typedefs)
     src/                   generator code (see below)
     golden_diff.jl         compare two autowrapped directories function by function
-    bootstrap_rules.jl     mine rules from a hand-edited autowrapped directory (one-off)
     make_overrides.jl      copy functions from an autowrapped directory into overrides/
 ```
 
@@ -150,7 +150,7 @@ returned by any other function with `Get` in its name is built with `own = false
 it does nothing (conventions.md, "Ownership"); every other returned handle has `own = true`. A function goes on
 the list only when its manual page or source is clear, since a wrong entry destroys an object twice.
 
-`args.toml` (hand-maintained), `args_mined.toml` (written by `bootstrap_rules.jl`) and `args_required.toml`
+`args.toml` (hand-maintained), `args_mined.toml` (mined once from the hand-edited wrappers that preceded the generator) and `args_required.toml`
 (written by `mine_required.jl`), the last two never edited; `args.toml` wins on conflicts: per argument,
 keyed `[FunctionName.argname]`:
 
@@ -188,7 +188,6 @@ override only when no rule can express the wrapper
 | `apidiff.jl OLD.json NEW.json` | new / removed / signature-changed functions between two snapshots, and rules or overrides that no longer match |
 | `golden_diff.jl A B [--categorize] [--show NAME]` | function-level comparison of two autowrapped directories |
 | `check_callers.jl [DIR]` | every `LibPETSc.X(...)` call in `src/`, `ext/`, `test/`, `examples/` whose argument count does not match the generated stub (first thing to run after a regeneration that changed conventions) |
-| `bootstrap_rules.jl GOLDEN` | one-off: mine `rules/args_mined.toml` from a hand-edited directory |
 | `make_overrides.jl GOLDEN NAME...` | copy hand-written blocks into `overrides/` |
 | `mine_required.jl PETSC_DIR SNAPSHOT` | write `rules/args_required.toml`: the handle arguments each function validates unconditionally (`PetscValidHeaderSpecific` at the top of its body, or in a function it forwards the argument to). Rerun for a new PETSc release |
 | `check_symbols.jl` (run with `--project=.`) | wrapped functions that are not symbols of the PETSc_jll library: header inlines and macros belong in `[exclude]`, optional-package functions are fine |
@@ -250,12 +249,12 @@ julia --project=. -e 'using Pkg; Pkg.test()'             # includes test/lowleve
   get a trailing underscore or a short alias (see `[rename_args]`).
 - `@for_petsc` bodies get `$PetscScalar`, `$PetscReal`, `$PetscInt`, `$PetscComplex` by plain
   substring replacement (`dispatch_types`), exactly like the old generator.
-- `struct_wrappers.jl` is hand-maintained (`generator/structs.jl`): field order must match the
+- `struct_wrappers.jl` is hand-maintained (`generator/templates/structs.jl`): field order must match the
   C struct. Check `api/petsc-X.Y.Z.json` (`structs`) when moving to a new release.
-- `PetscBool` (`generator/petscbool.jl`) is an 8-bit primitive because PETSc >= 3.24 defines
+- `PetscBool` (`generator/templates/petscbool.jl`) is an 8-bit primitive because PETSc >= 3.24 defines
   `typedef bool PetscBool`; it was a 4-byte enum before. Check `typedefs.PetscBool` in the
   snapshot when moving to a new release: the width decides outputs, arrays and struct layouts.
-- The prologue (`generator/prologue.jl`) is the only copy of the handle structs. Never declare a
+- The prologue (`generator/templates/prologue.jl`) is the only copy of the handle structs. Never declare a
   PETSc handle there as an empty `mutable struct X end`: `Ref{X}()` is then an undefined reference
   and a ccall passes a Julia object pointer. Leave it to `opaque_types.jl` (`const X = Ptr{_n_X}`).
 - `getAPI.py` lists some `static inline` header functions (`PetscStrcmp`, `PetscTime`, `VecSetValue`,

@@ -138,7 +138,7 @@ The [Release notes](release_notes.md) list the remaining changes, and [`wrapping
 | `local_arrays(…)` with `restore_local_arrays!` | `with_local_arrays!(f!, g_fx, l_x)` |
 | `local_coordinate_array(dm)` | `with_local_coordinate_array(f, dm)`; the array is handed back when `f` returns or throws |
 | `@residual_fn f0 Nf`, `@jacobian_fn`, `@bd_fn`, `@simple_fn` | `@residual_fn petsclib f0 Nf`: the library comes first, as a top-level `const` |
-| `vtk_merge_tensor`, `create_split_boundary_labels!` | Copies in `examples/dmplex/vtk_tensor.jl` and `examples/dmplex/ex69.jl` |
+| `vtk_merge_tensor`, `create_split_boundary_labels!` | Copies in `examples/shared/vtk_tensor.jl` and `examples/dmplex/ex69.jl` |
 | `isapprox(v, w)` on two PetscVecs | Compares entry by entry up to 0.5.5 and norm-wise from 0.6, ‖v − w‖ ≤ max(atol, rtol·max(‖v‖, ‖w‖)); say which you mean with `all(isapprox.(v[:], w[:]))` or `norm(v - w) ≤ …` |
 
 0.5.5 also adds `x + y`, `x - y`, `α * x`, `dot`, `axpy!` and `copy` on PetscVecs and PetscMats, `MatShell` operations (`mult_transpose`, `diagonal`, `mult_add`) and AMD GPU support.
@@ -253,7 +253,7 @@ Each pair collapses to one name, so two shims point at each replacement.
 | `mat_null_space_destroy!` | `destroy!` |
 | `fe_create_default`, `fe_create_lagrange` | unchanged (free functions) |
 | `vtk_save!`, `vtk_save_fields!` | `save_vtk!` (drops `petsclib`); `save_vtk` from 0.5.1 |
-| `vtk_merge_tensor!` | unchanged (free function, no PETSc object); `vtk_merge_tensor` from 0.5.1; deprecated in 0.5.5, removed in 0.6 (a copy is in examples/dmplex/vtk_tensor.jl) |
+| `vtk_merge_tensor!` | unchanged (free function, no PETSc object); `vtk_merge_tensor` from 0.5.1; deprecated in 0.5.5, removed in 0.6 (a copy is in examples/shared/vtk_tensor.jl) |
 | `setfield!` | `set_field!` (resolves the `Base.setfield!` shadow) |
 | `dmclone` | `clone` |
 | `plex_set_snes_local_fem!` | `set_snes_local_fem!` |

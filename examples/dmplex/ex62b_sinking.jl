@@ -2,7 +2,7 @@
   ex62b_sinking.jl: a dense inclusion sinking through a Maxwell matrix, on a
   mesh that moves with the flow.
 
-  The model of ex62b.jl (see its header and inclusion_stokes.jl), with body force
+  The model of ex62b.jl (see its header and ../shared/inclusion_stokes.jl), with body force
   f = −ρg ŷ (−ẑ in 3D) and no slip on the walls. After each step the vertices
   move by Δt u and carry the phase and τ_old with them. The inclusion is denser
   than the matrix, so the run fails unless the velocity at its center points
@@ -26,9 +26,9 @@ const PetscInt = PETSc.inttype(petsclib)
 PETSc.initialize(petsclib; options = cli)
 const db = PETSc.global_options(petsclib)
 
-include("stokes_fe.jl")
-include("inclusion_stokes.jl")
-include("vtk_tensor.jl")
+include(joinpath(@__DIR__, "..", "shared", "stokes_fe.jl"))
+include(joinpath(@__DIR__, "..", "shared", "inclusion_stokes.jl"))
+include(joinpath(@__DIR__, "..", "shared", "vtk_tensor.jl"))
 
 # ============================================================================
 #   Physics

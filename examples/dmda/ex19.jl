@@ -48,7 +48,7 @@ using PETSc: LibPETSc
 const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
 # Defines gpu, backend and gpu_options() from -gpu
-include(joinpath(@__DIR__, "..", "gpu.jl"))
+include(joinpath(@__DIR__, "..", "shared", "gpu.jl"))
 
 # A copy of the array `a` in the memory of `backend`
 to_device(a) = copyto!(KA.allocate(backend, eltype(a), size(a)), a)

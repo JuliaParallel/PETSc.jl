@@ -136,9 +136,9 @@ function generate(; api_json::AbstractString, petsc_dir::AbstractString, outdir:
     verbose && println("  indexed $(length(docs.blocks)) manual pages in $(round(time()-t0, digits=1)) s")
     mkpath(outdir)
 
-    prologue = read(joinpath(wrapping_dir, "prologue.jl"), String)
-    structs = read(joinpath(wrapping_dir, "structs.jl"), String)
-    petscbool = read(joinpath(wrapping_dir, "petscbool.jl"), String)
+    prologue = read(joinpath(wrapping_dir, "templates", "prologue.jl"), String)
+    structs = read(joinpath(wrapping_dir, "templates", "structs.jl"), String)
+    petscbool = read(joinpath(wrapping_dir, "templates", "petscbool.jl"), String)
     # typedefs the prologue already defines (PetscInt, PetscScalar, ... are library dependent) or hand-defined
     typedef_exclude = Set(["PetscGeom", "PetscInt32", "PetscBool", "PetscComplex"]) ∪ defined_names(prologue)
     known = defined_names(prologue) ∪ defined_names(structs) ∪ Set(["PetscBool", "PETSC_TRUE", "PETSC_FALSE"])
@@ -199,7 +199,7 @@ function generate(; api_json::AbstractString, petsc_dir::AbstractString, outdir:
         write_typedefs(io, td_names, td_values, [petscbool])
     end
     write(joinpath(outdir, "struct_wrappers.jl"), structs)
-    write(joinpath(outdir, "petscarray.jl"), read(joinpath(wrapping_dir, "petscarray.jl"), String))
+    write(joinpath(outdir, "petscarray.jl"), read(joinpath(wrapping_dir, "templates", "petscarray.jl"), String))
     open(joinpath(outdir, "opaque_types.jl"), "w") do io
         write_opaque_types(io, collect(opaque))
     end

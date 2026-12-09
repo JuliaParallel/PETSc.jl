@@ -1,4 +1,4 @@
-# Splitting autowrapped files into named blocks (used by golden_diff.jl and bootstrap_rules.jl)
+# Splitting autowrapped files into named blocks (used by golden_diff.jl)
 
 struct Block
     file::String

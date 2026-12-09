@@ -23,7 +23,7 @@ include("testutils.jl")     # helpers the test files share; each includes it whe
 # The test groups, one folder each, in the order they run. `Pkg.test(test_args = ["dm"])`
 # runs only the named groups; without arguments every group runs. A name with a leading
 # `-` leaves that group out: `["-examples"]` runs every group but `examples`.
-const GROUPS = ("core", "vecmat", "solvers", "dm", "lowlevel", "regression", "examples", "mpi")
+const GROUPS = ("core", "vecmat", "solvers", "dm", "lowlevel", "examples", "mpi")
 const NAMES = [startswith(arg, "-") ? arg[2:end] : arg for arg in ARGS]
 for name in NAMES
     name in GROUPS || error("unknown test group \"$name\"; the groups are $(join(GROUPS, ", "))")
@@ -129,11 +129,6 @@ if selected("lowlevel")
     include("lowlevel/tao.jl")
 end
 
-if selected("regression")
-    include("regression/ts_ex51.jl")           # ex51 orders, explicit and Gauss
-    include("regression/ts_ex16.jl")           # the van der Pol IMEX example
-end
-
 if selected("examples")
     include("examples/manual_is.jl")      # the IS examples in the manual
     # The lmvm Tao types work only in the first PETSc cycle of a process (see
@@ -147,6 +142,8 @@ if selected("examples")
     include("examples/examples.jl")       # every script in examples/
     include("examples/dmplex.jl")         # the DMPlex examples with their physics and solver options
     include("examples/dmstag.jl")         # dmstag_stokes: convergence order, direct solve, iteration counts
+    include("examples/ts_ex51.jl")        # ex51 orders, explicit and Gauss
+    include("examples/ts_ex16.jl")        # the van der Pol IMEX example
     include("examples/mpi_examples.jl")   # the examples marked `# INCLUDE IN MPI TEST`
 end
 

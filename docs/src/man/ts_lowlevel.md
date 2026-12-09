@@ -43,7 +43,7 @@ LibPETSc.TSSetExactFinalTime(petsclib, ts, LibPETSc.TS_EXACTFINALTIME_STEPOVER)
 LibPETSc.TSSetTimeStep(petsclib, ts, 0.01)
 
 # Set the right-hand side function (for ODE: du/dt = f(t,u))
-# LibPETSc.TSSetRHSFunction(petsclib, ts, C_NULL, rhs_function_ptr, C_NULL)
+# LibPETSc.TSSetRHSFunction(petsclib, ts, nothing, rhs_function_ptr, C_NULL)
 
 # Set options from command line/options database
 LibPETSc.TSSetFromOptions(petsclib, ts)
@@ -121,7 +121,8 @@ Order   = [:function]
 
 ## Hand-written overloads
 
-Some `LibPETSc.TS*` methods are written by hand in `src/ts/ts.jl` rather than generated. 
-They take a raw `@cfunction` pointer where the generated binding expects PETSc's own function-wrapper type,  or they return a value the generated binding takes as an argument and overwrites (e.g., `TSGetSolution`, `TSGetSNES` and `TSGetKSP`).
+Some `LibPETSc.TS*` methods are written by hand in `src/ts/ts.jl` rather than generated.
+They accept `nothing` where PETSc takes `NULL` for an optional argument: the residual vector of `TSSetRHSFunction` and `TSSetIFunction`, the solution vector of `TSSolve`, and the optional tables of `TSARKIMEXRegister`.
+`TSMonitorSet` also has forms without the context and destroy arguments.
 
 Their docstrings are written inside the `PETSc` module, so they are listed with the rest of `src/ts/ts.jl` on the [high-level TS page](ts.md).

@@ -1,6 +1,6 @@
 # INCLUDE IN MPI TEST
 #=
-  Liouville_Bratu_Gelfand.jl: the Bratu problem −∇²ψ = λ e^ψ on the unit
+  bratu.jl: the Bratu problem −∇²ψ = λ e^ψ on the unit
   interval, square or cube, ψ = 0 on the boundary, solved with Newton.
   PETSc's snes/tutorials/ex5.c (2-D) and ex14.c (3-D) solve the same problem.
 
@@ -15,8 +15,8 @@
   extrapolation over N, 2N − 1 and 4N − 3 points.
 
   Usage (from the examples/ directory):
-    julia --project dmda/Liouville_Bratu_Gelfand.jl -dim 1 -lambda 3.5
-    mpiexec -n 4 julia --project dmda/Liouville_Bratu_Gelfand.jl -dim 3 -N 17 \
+    julia --project dmda/bratu.jl -dim 1 -lambda 3.5
+    mpiexec -n 4 julia --project dmda/bratu.jl -dim 3 -N 17 \
         -snes_monitor -ksp_type cg -pc_type gamg
 =#
 using PETSc, MPI, Printf, OffsetArrays

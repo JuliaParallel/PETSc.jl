@@ -33,7 +33,7 @@
   (MUMPS on the 3D velocity block) and the pressure mass matrix scaled by
   1/η_ve for the Schur complement.
 
-  The model is in inclusion_stokes.jl; ex62b_sinking.jl lets the inclusion sink.
+  The model is in ../shared/inclusion_stokes.jl; ex62b_sinking.jl lets the inclusion sink.
 
   Usage (from the examples/ directory):
     julia --project dmplex/ex62b.jl -refine 2
@@ -54,8 +54,8 @@ const PetscInt = PETSc.inttype(petsclib)
 PETSc.initialize(petsclib; options = cli)
 const db = PETSc.global_options(petsclib)
 
-include("stokes_fe.jl")
-include("inclusion_stokes.jl")
+include(joinpath(@__DIR__, "..", "shared", "stokes_fe.jl"))
+include(joinpath(@__DIR__, "..", "shared", "inclusion_stokes.jl"))
 
 # ============================================================================
 #   Problems

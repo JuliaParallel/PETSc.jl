@@ -143,6 +143,7 @@ include("ksp/ksp.jl")
 include("ksp/pc.jl")
 include("snes/snes.jl")
 include("ts/ts.jl")
+include("ts/callbacks.jl")
 include("tao/tao.jl")
 
 # After the solvers, whose imports it dispatches on

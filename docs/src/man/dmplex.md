@@ -262,7 +262,7 @@ end
 # Write a named vector to a VTU file (merges parallel pieces automatically)
 PETSc.save_vtk(out_vec, "solution.vtu")
 
-# Mark tensor fields so ParaView shows them as tensors (examples/dmplex/vtk_tensor.jl)
+# Mark tensor fields so ParaView shows them as tensors (examples/shared/vtk_tensor.jl)
 include("vtk_tensor.jl")
 vtk_merge_tensor(fname, "strainrate", "tau")
 ```
@@ -363,7 +363,7 @@ With `-gpu cuda` or `-gpu hip`, `ex12.jl` and `ex17.jl` keep the Vecs, the Mat a
 [`examples/dmplex/ex62b.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b.jl) solves the incompressible Stokes equations on (−1, 1)² or (−1, 1)³ with a circular or spherical inclusion that Gmsh meshes into quadrilaterals or hexahedra.
 The matrix and the inclusion each have a power-law creep law with cutoffs, a density and a shear modulus; the stress is the Maxwell stress after one backward Euler step, τ = 2η_ve ε(u) + r τ_old.
 The phase and τ_old are cell values of an auxiliary field.
-The model (rheology, mesh, auxiliary field) is in `examples/dmplex/inclusion_stokes.jl`, which [`ex62b_sinking.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b_sinking.jl) shares: there a dense inclusion sinks under gravity, with no slip on the walls, and the mesh moves with the flow.
+The model (rheology, mesh, auxiliary field) is in `examples/shared/inclusion_stokes.jl`, which [`ex62b_sinking.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b_sinking.jl) shares: there a dense inclusion sinks under gravity, with no slip on the walls, and the mesh moves with the flow.
 The discretization is Q2 velocity with discontinuous P1 pressure.
 The header of the file lists the equations, the options and the oracles.
 

@@ -1,6 +1,6 @@
 # INCLUDE IN MPI TEST
 #=
-  dmstag_ex8.jl: −u″ = x − ½ on [0, 1], u(0) = u(1) = 0, with geometric
+  ex8.jl: −u″ = x − ½ on [0, 1], u(0) = u(1) = 0, with geometric
   multigrid on a 1D DMStag. Port of PETSc dm/impls/stag/tutorials/ex8.c.
 
   u on the vertices, the 3-point stencil, CG with a Galerkin V-cycle whose
@@ -9,8 +9,8 @@
   vertices (its error is h²u⁗/12 = 0), so anything above roundoff is a bug.
 
   Usage (from the examples/ directory):
-    julia --project dmstag/dmstag_ex8.jl -ksp_monitor
-    mpiexec -n 4 julia --project dmstag/dmstag_ex8.jl -stag_grid_x 512 -pc_mg_levels 7 -ksp_converged_reason
+    julia --project dmstag/ex8.jl -ksp_monitor
+    mpiexec -n 4 julia --project dmstag/ex8.jl -stag_grid_x 512 -pc_mg_levels 7 -ksp_converged_reason
 =#
 using PETSc, MPI
 using LinearAlgebra: norm, axpy!

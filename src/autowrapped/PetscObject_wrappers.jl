@@ -1749,7 +1749,7 @@ end
 end 
 
 """
-	count::PetscInt,numbering::PetscInt = PetscObjectsListGetGlobalNumbering(petsclib::PetscLibType, comm::MPI_Comm, len::PetscInt, objlist::Vector{PetscObject}) 
+	count::PetscInt,numbering::Vector{PetscInt} = PetscObjectsListGetGlobalNumbering(petsclib::PetscLibType, comm::MPI_Comm, len::PetscInt, objlist::Vector{PetscObject}) 
 computes a global numbering
 of `PetscObject`s living on subcommunicators of a given communicator.
 
@@ -1778,17 +1778,16 @@ end
 
 @for_petsc function PetscObjectsListGetGlobalNumbering(petsclib::$UnionPetscLib, comm::MPI_Comm, len::$PetscInt, objlist::Vector{PetscObject} )
 	count_ = Ref{$PetscInt}()
-	numbering_ = Ref{$PetscInt}()
+	numbering = Vector{$PetscInt}(undef, len)
 
     @chk ccall(
                (:PetscObjectsListGetGlobalNumbering, $petsc_library),
                PetscErrorCode,
                (MPI_Comm, $PetscInt, Ptr{PetscObject}, Ptr{$PetscInt}, Ptr{$PetscInt}),
-               comm, len, objlist, count_, numbering_,
+               comm, len, objlist, count_, numbering,
               )
 
 	count = count_[]
-	numbering = numbering_[]
 
 	return count,numbering
 end 

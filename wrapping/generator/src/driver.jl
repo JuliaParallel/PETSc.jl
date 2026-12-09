@@ -26,7 +26,8 @@ function plan_files(api::API, r::Rules)
     return plans
 end
 
-const _RULE_KEYWORDS = Set(["petsclib", "MPI", "end", "Int", "for", "in", "p", "own", "false", "true", "C_NULL", "Array", "Ref", "Ptr", "Cvoid", "unsafe_wrap", "length", "div", "max", "min", "sum"])
+const _RULE_KEYWORDS = Set(["petsclib", "MPI", "end", "Int", "for", "in", "p", "own", "false", "true", "C_NULL", "Array", "Ref", "Ptr", "Cvoid", "unsafe_wrap", "length", "div", "max", "min", "sum",
+                            "abs", "binomial", "throw", "ArgumentError", "NORM_1_AND_2"])
 
 """Every identifier in a size/prelude/len rule must be an argument, an output, a wrapper, or a known name."""
 function validate_rules(r::Rules, api::API, fn::Fn, args::Vector{FArg})
@@ -43,9 +44,9 @@ function validate_rules(r::Rules, api::API, fn::Fn, args::Vector{FArg})
         for a in args
             push!(names, a.name * "_")
         end
-        for key in ("size", "prelude", "len")
+        for key in ("size", "prelude", "len", "check")
             haskey(ov, key) || continue
-            expr = replace(String(ov[key]), r"#[^\n]*" => "")          # drop comments
+            expr = replace(String(ov[key]), r"#[^\n]*" => "", r"\"[^\"]*\"" => "\"\"")   # drop comments and strings
             for m in eachmatch(r"(?<![\w.])([A-Za-z_]\w*)(\s*\()?", expr)   # skip `Mod.name` members
                 id, call = m.captures
                 if call !== nothing

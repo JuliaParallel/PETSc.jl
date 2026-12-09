@@ -46,7 +46,7 @@ end
 end 
 
 """
-	spValue::PetscScalar = PetscDualSpaceApplyAll(petsclib::PetscLibType, sp::PetscDualSpace, pointEval::Vector{PetscScalar}) 
+	spValue::Vector{PetscScalar} = PetscDualSpaceApplyAll(petsclib::PetscLibType, sp::PetscDualSpace, pointEval::Vector{PetscScalar}) 
 Apply all functionals from the dual space basis to the result of an evaluation at the points returned by `PetscDualSpaceGetAllData()`
 
 Input Parameters:
@@ -68,22 +68,21 @@ function PetscDualSpaceApplyAll(petsclib::PetscLibType, sp::PetscDualSpace, poin
 end
 
 @for_petsc function PetscDualSpaceApplyAll(petsclib::$UnionPetscLib, sp::PetscDualSpace, pointEval::Vector{$PetscScalar} )
-	spValue_ = Ref{$PetscScalar}()
+	spValue = Vector{$PetscScalar}(undef, PetscDualSpaceGetDimension(petsclib, sp))
 
     @chk ccall(
                (:PetscDualSpaceApplyAll, $petsc_library),
                PetscErrorCode,
                (PetscDualSpace, Ptr{$PetscScalar}, Ptr{$PetscScalar}),
-               sp, pointEval, spValue_,
+               sp, pointEval, spValue,
               )
 
-	spValue = spValue_[]
 
 	return spValue
 end 
 
 """
-	spValue::PetscScalar = PetscDualSpaceApplyAllDefault(petsclib::PetscLibType, sp::PetscDualSpace, pointEval::Vector{PetscScalar}) 
+	spValue::Vector{PetscScalar} = PetscDualSpaceApplyAllDefault(petsclib::PetscLibType, sp::PetscDualSpace, pointEval::Vector{PetscScalar}) 
 Apply all functionals from the dual space basis to the result of an evaluation at the points returned by `PetscDualSpaceGetAllData()`
 
 Input Parameters:
@@ -105,16 +104,15 @@ function PetscDualSpaceApplyAllDefault(petsclib::PetscLibType, sp::PetscDualSpac
 end
 
 @for_petsc function PetscDualSpaceApplyAllDefault(petsclib::$UnionPetscLib, sp::PetscDualSpace, pointEval::Vector{$PetscScalar} )
-	spValue_ = Ref{$PetscScalar}()
+	spValue = Vector{$PetscScalar}(undef, PetscDualSpaceGetDimension(petsclib, sp))
 
     @chk ccall(
                (:PetscDualSpaceApplyAllDefault, $petsc_library),
                PetscErrorCode,
                (PetscDualSpace, Ptr{$PetscScalar}, Ptr{$PetscScalar}),
-               sp, pointEval, spValue_,
+               sp, pointEval, spValue,
               )
 
-	spValue = spValue_[]
 
 	return spValue
 end 
@@ -214,7 +212,7 @@ end
 end 
 
 """
-	spValue::PetscScalar = PetscDualSpaceApplyInterior(petsclib::PetscLibType, sp::PetscDualSpace, pointEval::Vector{PetscScalar}) 
+	spValue::Vector{PetscScalar} = PetscDualSpaceApplyInterior(petsclib::PetscLibType, sp::PetscDualSpace, pointEval::Vector{PetscScalar}) 
 Apply interior functionals from the dual space basis to the result of an evaluation at the points returned by `PetscDualSpaceGetInteriorData()`
 
 Input Parameters:
@@ -236,22 +234,21 @@ function PetscDualSpaceApplyInterior(petsclib::PetscLibType, sp::PetscDualSpace,
 end
 
 @for_petsc function PetscDualSpaceApplyInterior(petsclib::$UnionPetscLib, sp::PetscDualSpace, pointEval::Vector{$PetscScalar} )
-	spValue_ = Ref{$PetscScalar}()
+	spValue = Vector{$PetscScalar}(undef, PetscDualSpaceGetInteriorDimension(petsclib, sp))
 
     @chk ccall(
                (:PetscDualSpaceApplyInterior, $petsc_library),
                PetscErrorCode,
                (PetscDualSpace, Ptr{$PetscScalar}, Ptr{$PetscScalar}),
-               sp, pointEval, spValue_,
+               sp, pointEval, spValue,
               )
 
-	spValue = spValue_[]
 
 	return spValue
 end 
 
 """
-	spValue::PetscScalar = PetscDualSpaceApplyInteriorDefault(petsclib::PetscLibType, sp::PetscDualSpace, pointEval::Vector{PetscScalar}) 
+	spValue::Vector{PetscScalar} = PetscDualSpaceApplyInteriorDefault(petsclib::PetscLibType, sp::PetscDualSpace, pointEval::Vector{PetscScalar}) 
 Apply interior functionals from the dual space basis to the result of an evaluation at the points returned by `PetscDualSpaceGetInteriorData()`
 
 Input Parameters:
@@ -273,16 +270,15 @@ function PetscDualSpaceApplyInteriorDefault(petsclib::PetscLibType, sp::PetscDua
 end
 
 @for_petsc function PetscDualSpaceApplyInteriorDefault(petsclib::$UnionPetscLib, sp::PetscDualSpace, pointEval::Vector{$PetscScalar} )
-	spValue_ = Ref{$PetscScalar}()
+	spValue = Vector{$PetscScalar}(undef, PetscDualSpaceGetInteriorDimension(petsclib, sp))
 
     @chk ccall(
                (:PetscDualSpaceApplyInteriorDefault, $petsc_library),
                PetscErrorCode,
                (PetscDualSpace, Ptr{$PetscScalar}, Ptr{$PetscScalar}),
-               sp, pointEval, spValue_,
+               sp, pointEval, spValue,
               )
 
-	spValue = spValue_[]
 
 	return spValue
 end 

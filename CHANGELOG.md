@@ -13,6 +13,9 @@
 
 ### Fixed
 
+- `LibPETSc.DMPlexComputeIntegralFEM` returns a `Vector` with one integral per field, instead of a single scalar. PETSc writes one value per field, so on a DM with several fields it wrote past the end of the wrapper's one-element buffer and corrupted memory. On a one-field DM, take `only(...)` of the result.
+- Other low-level wrappers no longer write past their outputs or take input arrays as outputs: `MatColoringGetDegrees`, `MatSuperluDistGetDiagU`, the `PetscDualSpaceApply*` functions, `PetscObjectsListGetGlobalNumbering` and the `PetscDTAltV*` functions return a `Vector` of the length PETSc writes, and `PetscFVIntegrateRHSFunction`, `MatColoringSetWeights`, `TaoSetResidualWeights`, `PetscDrawSPAddPoint`, `PetscDrawSPAddPointColorized`, `PetscDrawTensorContourPatch` and `PCISScatterArrayNToVecB` take their array arguments as input `Vector`s.
+- `LibPETSc.VecNorm` and `VecNormEnd` throw an `ArgumentError` for `NORM_1_AND_2`, which writes two values into the one-value output. Compute `NORM_1` and `NORM_2` separately, or use `LinearAlgebra.norm`.
 - `set_auxiliary_vec!` attaches the vector instead of throwing a `MethodError`: it passed a null pointer where the wrapper takes a `DMLabel`.
 - After `finalize` and `initialize` in one process, `-pc_fieldsplit_type schur`, the LMVM matrix types and `-ksp_guess_type fischer` or `pod` work again. PETSc 3.25 registers these types once per process and drops them at `PetscFinalize`, so a Schur fieldsplit failed with "Unknown Mat type given: schurcomplement". `initialize` registers them again; on Windows, where their constructors are not exported, they still work only before the first `finalize`.
 - When several MPI ranks share a node, `initialize` also gives the OpenMP pool of MUMPS, PETSc's parallel LU, one thread per rank, under the same rule as the BLAS pool. Its spinning threads made a 4-rank Stokes solve 12 times slower (102 s instead of 8.5 s).

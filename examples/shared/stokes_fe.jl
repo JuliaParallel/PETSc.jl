@@ -90,7 +90,7 @@ function field_l2diff!(u, dm, field, exact; offset = pressure_density_ptr, volum
 
     if field == 1
         LibPETSc.PetscDSSetObjective(petsclib, PETSc.ds(sub).ptr, 0, offset)
-        shift = LibPETSc.DMPlexComputeIntegralFEM(petsclib, sub, usub, C_NULL) / volume
+        shift = only(LibPETSc.DMPlexComputeIntegralFEM(petsclib, sub, usub, C_NULL)) / volume
         PETSc.with_local_array!(a -> a .-= shift, usub)
     end
 

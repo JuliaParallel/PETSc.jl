@@ -20,11 +20,7 @@ end
 
 include("LibPETSc.jl")
 using .LibPETSc
-import .LibPETSc: SNESConvergedReason, SNES_CONVERGED_FNORM_RELATIVE,
-    SNES_DIVERGED_MAX_IT, SNES_DIVERGED_FUNCTION_COUNT
 export LibPETSc
-export converged_reason, SNESConvergedReason, SNES_CONVERGED_FNORM_RELATIVE,
-    SNES_DIVERGED_MAX_IT, SNES_DIVERGED_FUNCTION_COUNT
 export audit_petsc_file
 export set_petsclib
 export set_library!, unset_library!, set_petscint!, library_info

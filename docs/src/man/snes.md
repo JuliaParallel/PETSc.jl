@@ -75,16 +75,12 @@ dm = getDM(snes)
 # Solve with initial guess x
 solve!(x, snes)
 
+# Why it stopped: positive converged, negative diverged
 reason = PETSc.converged_reason(snes)
 
 # Get solution vector
 sol = get_solution(snes)
 ```
-
-The reason is a `PETSc.SNESConvergedReason`. Compare it with
-`PETSc.SNES_CONVERGED_FNORM_RELATIVE` for relative residual convergence,
-`PETSc.SNES_DIVERGED_MAX_IT` for an exhausted iteration budget, or
-`PETSc.SNES_DIVERGED_FUNCTION_COUNT` for an exhausted function evaluation budget.
 
 ## Common Solver Options
 

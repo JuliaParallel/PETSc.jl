@@ -236,7 +236,7 @@ end
         @test solupdate_ptrs_nonnull[]           # neither accessor returned a null Vec
         @test !isempty(solupdate_norms) && all(isfinite, solupdate_norms)
         reason = PETSc.converged_reason(snes4)
-        @test reason isa PETSc.SNESConvergedReason
+        @test reason isa LibPETSc.SNESConvergedReason
         @test reason == LibPETSc.SNES_CONVERGED_FNORM_ABS
 
         # a convergence test that immediately reports divergence must produce that reason

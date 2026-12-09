@@ -307,14 +307,9 @@ end
 """
     converged_reason(snes::AbstractPetscSNES)
 
-Return the `PETSc.SNESConvergedReason` for the SNES. Positive values indicate
+Return the `LibPETSc.SNESConvergedReason` for the SNES. Positive values indicate
 convergence according to PETSc, negative values indicate divergence, and zero
 means the solver is still iterating or has yet to solve.
-
-`PETSc.SNES_CONVERGED_FNORM_RELATIVE` indicates that the residual norm met the
-relative tolerance. `PETSc.SNES_DIVERGED_MAX_IT` and
-`PETSc.SNES_DIVERGED_FUNCTION_COUNT` indicate exhausted iteration and function
-evaluation budgets, respectively.
 
 # External Links
 $(_doc_external("SNES/SNESGetConvergedReason"))

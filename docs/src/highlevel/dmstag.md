@@ -214,7 +214,7 @@ A DMDA takes `da_refine_x`, `da_refine_y` and `da_refine_z`.
 
 ## Example: 2D Stokes Flow Setup
 
-[Stokes flow on a DMStag](dmstag_stokes.md) walks through a complete solve: residual, Jacobian, free-slip walls and a Schur fieldsplit with a velocity multigrid. The setup alone looks like this.
+[Stokes flow on a DMStag](../guide/dmstag_stokes.md) walks through a complete solve: residual, Jacobian, free-slip walls and a Schur fieldsplit with a velocity multigrid. The setup alone looks like this.
 
 ```julia
 # Create staggered grid for Stokes: velocity on edges, pressure in cells

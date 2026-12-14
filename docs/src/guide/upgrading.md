@@ -150,8 +150,8 @@ These can't warn without firing on correct code, so check them now: see [Upgradi
 ## 8. Looking up a name
 
 - **An old high-level name:** the [Appendix: the 0.4 to 0.5 renames](@ref) below.
-- **A PETSc C function:** the [C to Julia name index](api_index.md).
-- **Why a name is what it is:** the [API conventions](conventions.md).
+- **A PETSc C function:** the [C to Julia name index](../lowlevel/api_index.md).
+- **Why a name is what it is:** the [API conventions](../dev/conventions.md).
 
 ## Upgrading from 0.5 to 0.6
 

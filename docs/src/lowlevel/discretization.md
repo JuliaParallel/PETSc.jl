@@ -6,7 +6,7 @@ These classes describe finite-element and finite-volume discretizations on a `DM
 - **PetscDualSpace**: the dual space that defines the degrees of freedom (Lagrange nodes, ...)
 - **PetscFE**: a finite element = space + dual space + quadrature; attached to a DM field
 - **PetscDS**: the discrete system: residual/Jacobian point functions, boundary conditions and
-  constants for all fields of a DM (see [DMPlex](dmplex.md) for the Julia callback helpers)
+  constants for all fields of a DM (see [DMPlex](../highlevel/dmplex.md) for the Julia callback helpers)
 - **PetscFV** and **PetscLimiter**: finite-volume discretizations and slope limiters
 - **PetscConvEst**: convergence-rate estimation by mesh refinement
 
@@ -33,7 +33,7 @@ PETSc.finalize(petsclib)
 
 Elements are attached to a DM with `DMSetField` / `DMCreateDS`; the high-level helpers
 `PETSc.fe_create_default`, `PETSc.set_field!` and `PETSc.create_ds!` on the
-[DMPlex](dmplex.md) page wrap this workflow.
+[DMPlex](../highlevel/dmplex.md) page wrap this workflow.
 
 ## Function Reference
 

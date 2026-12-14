@@ -1,6 +1,6 @@
 # Stokes flow on a DMStag
 
-[`examples/dmstag/dmstag_stokes.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmstag/dmstag_stokes.jl) solves 2D incompressible Stokes flow around a dense, stiff sinker: a staggered grid, the equations written as residuals and turned into matrix rows by ForwardDiff, free-slip walls, and a Schur-complement fieldsplit with a geometric multigrid V-cycle on the velocity. This page walks through it. The functions it uses are documented on the [DMStag](dmstag.md) and [KSP](ksp.md) pages.
+[`examples/dmstag/dmstag_stokes.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmstag/dmstag_stokes.jl) solves 2D incompressible Stokes flow around a dense, stiff sinker: a staggered grid, the equations written as residuals and turned into matrix rows by ForwardDiff, free-slip walls, and a Schur-complement fieldsplit with a geometric multigrid V-cycle on the velocity. This page walks through it. The functions it uses are documented on the [DMStag](../highlevel/dmstag.md) and [KSP](../highlevel/ksp.md) pages.
 
 ```
 julia --project=examples examples/dmstag/dmstag_stokes.jl -n 64 -contrast 1e4 -ksp_monitor

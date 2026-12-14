@@ -296,10 +296,10 @@ PetscReal                # Real type (real part of PetscScalar)
 
 Detailed documentation for low-level functions by category:
 
-- [Vec (Vectors)](vec_lowlevel.md) - ~293 functions for vector operations
-- [Mat (Matrices)](mat_lowlevel.md) - ~756 functions for matrix operations
-- [KSP (Linear Solvers)](ksp_lowlevel.md) - ~256 functions for iterative linear solvers
-- [SNES (Nonlinear Solvers)](snes_lowlevel.md) - ~333 functions for nonlinear solvers
+- [Vec (Vectors)](vec.md) - ~293 functions for vector operations
+- [Mat (Matrices)](mat.md) - ~756 functions for matrix operations
+- [KSP (Linear Solvers)](ksp.md) - ~256 functions for iterative linear solvers
+- [SNES (Nonlinear Solvers)](snes.md) - ~333 functions for nonlinear solvers
 
 ## Getting Help
 

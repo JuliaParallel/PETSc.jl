@@ -46,13 +46,13 @@ PETSc.finalize(petsclib)
 
 PETSc provides several DM implementations for different problem types:
 
-- **[DMDA](dmda_lowlevel.md)**: Structured grids (1D, 2D, 3D) with regular topology
-- **[DMPlex](dmplex_lowlevel.md)**: Unstructured meshes using Sieve/DMPlex topology
-- **[DMStag](dmstag_lowlevel.md)**: Staggered grids for staggered finite differences
-- **[DMSwarm](dmswarm_lowlevel.md)**: Particle methods and particle-in-cell
-- **[DMForest](dmforest_lowlevel.md)**: Adaptive mesh refinement with forest-of-octrees
-- **[DMNetwork](dmnetwork_lowlevel.md)**: Network/graph-based problems
-- **[DMShell and others](dmshell_lowlevel.md)**: User-defined and composite DM types
+- **[DMDA](dmda.md)**: Structured grids (1D, 2D, 3D) with regular topology
+- **[DMPlex](dmplex.md)**: Unstructured meshes using Sieve/DMPlex topology
+- **[DMStag](dmstag.md)**: Staggered grids for staggered finite differences
+- **[DMSwarm](dmswarm.md)**: Particle methods and particle-in-cell
+- **[DMForest](dmforest.md)**: Adaptive mesh refinement with forest-of-octrees
+- **[DMNetwork](dmnetwork.md)**: Network/graph-based problems
+- **[DMShell and others](dmshell.md)**: User-defined and composite DM types
 
 ## General DM Functions
 

@@ -10,7 +10,7 @@ PETSc matrices support:
 - **Parallel distribution**: Row-based distribution across MPI processes
 - **Matrix-free operations**: Via MatShell for custom operators
 
-Every matrix type is built with a `PetscMat` constructor. The [v0.5 release notes](release_notes.md#v0.5.0) list the v0.4 functions it replaces.
+Every matrix type is built with a `PetscMat` constructor. The [v0.5 release notes](../guide/release_notes.md#v0.5.0) list the v0.4 functions it replaces.
 
 ## Example
 

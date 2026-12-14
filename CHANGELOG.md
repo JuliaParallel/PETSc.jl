@@ -263,7 +263,7 @@ These change what working code does or remove a name. The ones marked "warns" pr
 
 ### Added
 
-- A performance contract: `test/core/performance.jl` checks that 29 calls meant for a loop infer a concrete return type and allocate the same amount at two problem sizes, and `docs/src/man/performance.md` says how to keep that cost (array blocks, BLAS threads per rank, concretely typed objects, precompiling before `mpiexec`, `-log_view`).
+- A performance contract: `test/core/performance.jl` checks that 29 calls meant for a loop infer a concrete return type and allocate the same amount at two problem sizes, and `docs/src/guide/performance.md` says how to keep that cost (array blocks, BLAS threads per rank, concretely typed objects, precompiling before `mpiexec`, `-log_view`).
 - `copyto!(dst, src)` between two `PetscVec`s.
 - Matrix methods: `fill!(A, 0)`, `zero_rows!` and `zero_rows_local!` for Dirichlet rows, `set_option!`, `diagonal!(d, A)` and `isassembled`.
 - `destroy!` on `IS`, `AO`, `PF` and `Tao` handles.
@@ -343,7 +343,7 @@ PETSc.jl 0.5 wraps PETSc 3.25.4 (PETSc_jll 3.25) and requires Julia 1.12. The lo
 
 ### High-level API renamed (naming conventions)
 
-The high-level interface follows the [API conventions](docs/src/man/conventions.md) from v0.5 on. Roughly a hundred names change, and the full rename table is in the [Upgrading](docs/src/man/upgrading.md) guide — what follows is what the changes are and how to move.
+The high-level interface follows the [API conventions](docs/src/dev/conventions.md) from v0.5 on. Roughly a hundred names change, and the full rename table is in the [Upgrading](docs/src/guide/upgrading.md) guide — what follows is what the changes are and how to move.
 
 **The register and the shims.** `scripts/renames.jl` is the register: a plain list of `old => new` pairs plus the internal and unchanged-public sets. `src/deprecations.jl`, `src/public_names.jl`, `src/audit_names.jl` and `test/test_deprecations.jl` are generated from it by `scripts/generate_renames.jl`, so they cannot drift apart, and `scripts/api_surface.jl --check` (run by the test suite) fails if a binding is in none of its sets.
 Every renamed name keeps a forwarding shim that **warns once per call site** — through `@warn`, not `Base.depwarn`, so it prints whatever `--depwarn` is set to — and the shims are **removed in v0.6**.
@@ -379,7 +379,7 @@ No shim can help here: the replacements are not exported either, so `using PETSc
 
 **Smaller changes.** `library_info()` returns `(; source, path, scalar, int, real)` and prints its old report from a `show` method. Argument problems raise `ArgumentError`, `DimensionMismatch` or `PetscNotInitialized` rather than `AssertionError` or a bare `error`. `PETSc.KSP(…)` / `PETSc.SNES(…)` construct the `LibPETSc.KSP` / `LibPETSc.SNES` types.
 
-The rename table is in the [Upgrading](docs/src/man/upgrading.md) guide and the reasoning behind each rule in the [API conventions](docs/src/man/conventions.md); the C-function-to-Julia-name lookup is the generated "C to Julia name index" page in the manual.
+The rename table is in the [Upgrading](docs/src/guide/upgrading.md) guide and the reasoning behind each rule in the [API conventions](docs/src/dev/conventions.md); the C-function-to-Julia-name lookup is the generated "C to Julia name index" page in the manual.
 
 ### Changed
 

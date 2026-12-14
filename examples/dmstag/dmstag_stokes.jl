@@ -8,7 +8,7 @@
   pointwise residual, taken with ForwardDiff. The solver is FGMRES with an upper
   Schur fieldsplit, −1/(2η) as the pressure Schur approximation and a Galerkin
   multigrid V-cycle on the velocity built from DMStag's coarse grids.
-  docs/src/man/dmstag_stokes.md walks through the code.
+  docs/src/guide/dmstag_stokes.md walks through the code.
 
   -problem sinker (default) is a disc of radius 0.15 in the middle, ρ = 1 and
   η = contrast inside, ρ = 0 and η = 1 outside, f = −ρ ŷ. -problem mms is the

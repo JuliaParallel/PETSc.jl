@@ -2,7 +2,7 @@
 
 The TS (Time Stepping) module integrates ordinary differential equations and differential algebraic equations in time, and is the layer PETSc builds its implicit, explicit and IMEX methods on.
 
-The interface described here is the high-level one. It owns the `@cfunction` trampolines, keeps your callbacks rooted for as long as the stepper lives, and frees the object for you on a sequential communicator. The [low-level TS bindings](ts_lowlevel.md) remain available and unchanged.
+The interface described here is the high-level one. It owns the `@cfunction` trampolines, keeps your callbacks rooted for as long as the stepper lives, and frees the object for you on a sequential communicator. The [low-level TS bindings](../lowlevel/ts.md) remain available and unchanged.
 
 ## Overview
 

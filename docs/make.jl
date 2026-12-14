@@ -1,24 +1,24 @@
 using Documenter, PETSc
 
 # The maintainer guide for regenerating the LibPETSc wrappers lives next to the generator;
-# mirror it into the manual so it is published with the docs (docs/src/man/wrapping.md is ignored by git).
-cp(joinpath(@__DIR__, "..", "wrapping", "WRAPPING.md"), joinpath(@__DIR__, "src", "man", "wrapping.md"); force = true)
+# mirror it into the manual so it is published with the docs (docs/src/dev/wrapping.md is ignored by git).
+cp(joinpath(@__DIR__, "..", "wrapping", "WRAPPING.md"), joinpath(@__DIR__, "src", "dev", "wrapping.md"); force = true)
 
-# The release notes are CHANGELOG.md, published as a manual page (docs/src/man/release_notes.md
+# The release notes are CHANGELOG.md, published as a manual page (docs/src/guide/release_notes.md
 # is ignored by git). Links relative to the repository root are rewritten for the page's location,
 # and issue and PR numbers link to GitHub.
 function write_release_notes(changelog, out)
     text = read(changelog, String)
     text = replace(text, r"^# Changelog"m => "```@meta\nEditURL = \"../../../CHANGELOG.md\"\n```\n\n# Release notes")
-    text = replace(text, "](docs/src/man/" => "](")
+    text = replace(text, "](docs/src/" => "](../")
     text = replace(text, r"(?<![\w/#\[])#(\d+)\b" => s"[#\1](https://github.com/JuliaParallel/PETSc.jl/issues/\1)")
     write(out, text)
     return nothing
 end
-write_release_notes(joinpath(@__DIR__, "..", "CHANGELOG.md"), joinpath(@__DIR__, "src", "man", "release_notes.md"))
+write_release_notes(joinpath(@__DIR__, "..", "CHANGELOG.md"), joinpath(@__DIR__, "src", "guide", "release_notes.md"))
 
 include(joinpath(@__DIR__, "api_index.jl"))
-write_api_index(joinpath(@__DIR__, "src", "man", "api_index.md"))
+write_api_index(joinpath(@__DIR__, "src", "lowlevel", "api_index.md"))
 
 DocMeta.setdocmeta!(PETSc, :DocTestSetup, :(using PETSc, MPI); recursive = true)
 
@@ -35,67 +35,71 @@ makedocs(;
     ),
     pages=[
         "Home" => "index.md",
-        "Installation" => "man/installation.md",
-        "Getting Started" => "man/getting_started.md",
-        "Upgrading" => "man/upgrading.md",
-        "Release notes" => "man/release_notes.md",
+        "Getting started" => Any[
+            "Installation" => "guide/installation.md",
+            "Getting started" => "guide/getting_started.md",
+            "Upgrading" => "guide/upgrading.md",
+            "Release notes" => "guide/release_notes.md",
+        ],
+        "Guides" => Any[
+            "Stokes flow on a DMStag" => "guide/dmstag_stokes.md",
+            "Direct solvers" => "guide/direct_solvers.md",
+            "Performance" => "guide/performance.md",
+            "Running on HPC Systems" => "guide/hpc.md",
+            "GPU Support (CUDA, HIP)" => "guide/gpu.md",
+            "FAQ" => "guide/faq.md",
+        ],
         "High-level interface" => Any[
-            "Vec" =>  "man/vec.md",
-            "Mat" =>  "man/mat.md",
-            "DM" =>  "man/dm.md",
-            "DMDA" =>  "man/dmda.md",
-            "DMStag" =>  "man/dmstag.md",
-            "Stokes flow on a DMStag" =>  "man/dmstag_stokes.md",
-            "DMPlex" =>  "man/dmplex.md",
-            "KSP" =>  "man/ksp.md",
-            "SNES" =>  "man/snes.md",
-            "TS" =>  "man/ts.md",
-            "Direct solvers" =>  "man/direct_solvers.md",
+            "Vec" => "highlevel/vec.md",
+            "Mat" => "highlevel/mat.md",
+            "DM" => "highlevel/dm.md",
+            "DMDA" => "highlevel/dmda.md",
+            "DMStag" => "highlevel/dmstag.md",
+            "DMPlex" => "highlevel/dmplex.md",
+            "KSP" => "highlevel/ksp.md",
+            "SNES" => "highlevel/snes.md",
+            "TS" => "highlevel/ts.md",
+            "Utilities" => "highlevel/utilities.md",
         ],
         "Low-level interface (LibPETSc)" => Any[
-            "Introduction" =>  "man/lowlevel_intro.md",
-            "Vec" =>  "man/vec_lowlevel.md",
-            "Mat" =>  "man/mat_lowlevel.md",
+            "Introduction" => "lowlevel/intro.md",
+            "Vec" => "lowlevel/vec.md",
+            "Mat" => "lowlevel/mat.md",
             "DM" => Any[
-                "DM" =>  "man/dm_lowlevel.md",
-                "DMDA" =>  "man/dmda_lowlevel.md",
-                "DMPlex" =>  "man/dmplex_lowlevel.md",
-                "DMStag" =>  "man/dmstag_lowlevel.md",
-                "DMSwarm" =>  "man/dmswarm_lowlevel.md",
-                "DMForest" =>  "man/dmforest_lowlevel.md",
-                "DMNetwork" =>  "man/dmnetwork_lowlevel.md",
-                "DMShell and others" =>  "man/dmshell_lowlevel.md",
+                "DM" => "lowlevel/dm.md",
+                "DMDA" => "lowlevel/dmda.md",
+                "DMPlex" => "lowlevel/dmplex.md",
+                "DMStag" => "lowlevel/dmstag.md",
+                "DMSwarm" => "lowlevel/dmswarm.md",
+                "DMForest" => "lowlevel/dmforest.md",
+                "DMNetwork" => "lowlevel/dmnetwork.md",
+                "DMShell and others" => "lowlevel/dmshell.md",
             ],
-            "KSP" =>  "man/ksp_lowlevel.md",
-            "PC (Preconditioners)" =>  "man/pc_lowlevel.md",
-            "SNES" =>  "man/snes_lowlevel.md",
-            "TS (Time Stepping)" =>  "man/ts_lowlevel.md",
-            "Tao (Optimization)" =>  "man/tao_lowlevel.md",
-            "IS (Index Sets)" =>  "man/is_lowlevel.md",
-            "PetscViewer (I/O)" =>  "man/petscviewer_lowlevel.md",
-            "PetscSection (DOF Layout)" =>  "man/petscsection_lowlevel.md",
-            "PetscSF (Communication)" =>  "man/petscsf_lowlevel.md",
-            "AO (Application Ordering)" =>  "man/ao_lowlevel.md",
-            "Discretization (PetscFE, PetscDS, ...)" =>  "man/discretization_lowlevel.md",
-            "PetscOptions" =>  "man/petscoptions_lowlevel.md",
-            "PetscObject, Logging, Devices" =>  "man/petscobject_lowlevel.md",
-            "PetscDraw (Graphics)" =>  "man/petscdraw_lowlevel.md",
-            "Sys (Runtime utilities)" =>  "man/sys_lowlevel.md",
-            "Utilities (Random, Layout, ...)" =>  "man/utilities_lowlevel.md",
-            "PF, Partitioner, Regressor, ..." =>  "man/otherclasses_lowlevel.md",
+            "KSP" => "lowlevel/ksp.md",
+            "PC (Preconditioners)" => "lowlevel/pc.md",
+            "SNES" => "lowlevel/snes.md",
+            "TS (Time Stepping)" => "lowlevel/ts.md",
+            "Tao (Optimization)" => "lowlevel/tao.md",
+            "IS (Index Sets)" => "lowlevel/is.md",
+            "PetscViewer (I/O)" => "lowlevel/petscviewer.md",
+            "PetscSection (DOF Layout)" => "lowlevel/petscsection.md",
+            "PetscSF (Communication)" => "lowlevel/petscsf.md",
+            "AO (Application Ordering)" => "lowlevel/ao.md",
+            "Discretization (PetscFE, PetscDS, ...)" => "lowlevel/discretization.md",
+            "PetscOptions" => "lowlevel/petscoptions.md",
+            "PetscObject, Logging, Devices" => "lowlevel/petscobject.md",
+            "PetscDraw (Graphics)" => "lowlevel/petscdraw.md",
+            "Sys (Runtime utilities)" => "lowlevel/sys.md",
+            "Utilities (Random, Layout, ...)" => "lowlevel/utilities.md",
+            "PF, Partitioner, Regressor, ..." => "lowlevel/otherclasses.md",
+            "C to Julia name index" => "lowlevel/api_index.md",
         ],
-        "C to Julia name index" => "man/api_index.md",
-        "Utilities" => "man/utilities.md",
-        "Performance" => "man/performance.md",
-        "Running on HPC Systems" => "man/hpc.md",
-        "GPU Support (CUDA, HIP)" => "man/gpu.md",
-        "FAQ"  => "man/FAQ.md",
-        "Contributing" => Any[
-            "Contributing"  => "man/contributing.md",
-            "API conventions" => "man/conventions.md",
-            "Regenerating the wrappers" => "man/wrapping.md",
+        "Development" => Any[
+            "Contributing" => "dev/contributing.md",
+            "API conventions" => "dev/conventions.md",
+            "Regenerating the wrappers" => "dev/wrapping.md",
         ],
-        "Funding" => "man/funding.md",
+        "Funding" => "funding.md",
     ],
 )
 

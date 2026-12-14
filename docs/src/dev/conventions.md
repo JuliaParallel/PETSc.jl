@@ -373,7 +373,7 @@ $(doc_external("DMSTAG/DMStagGetCorners"))
 """
 ```
 
-The [C to Julia name index](api_index.md) is generated from those entries.
+The [C to Julia name index](../lowlevel/api_index.md) is generated from those entries.
 
 ### Say what goes wrong
 

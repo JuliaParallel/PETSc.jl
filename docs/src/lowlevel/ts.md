@@ -125,4 +125,4 @@ Some `LibPETSc.TS*` methods are written by hand in `src/ts/ts.jl` rather than ge
 They accept `nothing` where PETSc takes `NULL` for an optional argument: the residual vector of `TSSetRHSFunction` and `TSSetIFunction`, the solution vector of `TSSolve`, and the optional tables of `TSARKIMEXRegister`.
 `TSMonitorSet` also has forms without the context and destroy arguments.
 
-Their docstrings are written inside the `PETSc` module, so they are listed with the rest of `src/ts/ts.jl` on the [high-level TS page](ts.md).
+Their docstrings are written inside the `PETSc` module, so they are listed with the rest of `src/ts/ts.jl` on the [high-level TS page](../highlevel/ts.md).

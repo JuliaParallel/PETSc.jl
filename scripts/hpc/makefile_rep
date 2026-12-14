@@ -1,0 +1,11 @@
+# Build ex45_rep.c against an installed PETSc:  make -f makefile_rep PETSC_DIR=/path/to/petsc
+include $(PETSC_DIR)/lib/petsc/conf/variables
+include $(PETSC_DIR)/lib/petsc/conf/rules
+
+ex45_rep: ex45_rep.o
+	$(CLINKER) -o $@ $^ $(PETSC_LIB)
+
+# The same program as a shared library, for calling it from another process (e.g. Julia's
+# ccall): main is renamed ex45_main and exported, since PETSc builds with -fvisibility=hidden
+libex45_rep.so: ex45_rep.c
+	$(CLINKER) -shared -fPIC -Dmain=ex45_main -fvisibility=default $(PETSC_CC_INCLUDES) -o $@ $< $(PETSC_LIB)

@@ -102,14 +102,13 @@ The `LibPETSc` wrappers are regenerated for PETSc 3.25 and follow a new calling 
 - **Renamed handle types.** `PetscKSP` and `PetscSNES` are now `KSP` and `SNES` (`AbstractPetscKSP` and `AbstractPetscSNES` are `AbstractKSP` and `AbstractSNES`). The old names work up to 0.5.5 and are gone in 0.6.
 - **Functions PETSc defines only in its headers are gone.** About 95 macros and inline functions with no symbol in the library (`VecSetValue`, `MatSetValue`, `PetscStrcmp`, `PetscTime`, …) are no longer wrapped. Use the array versions (`VecSetValues`, `MatSetValues`) or plain Julia.
 - **`PetscBool` is one byte**, as it is in PETSc since 3.24. Code that uses `LibPETSc.PetscBool` needs no change. Code that writes a PETSc boolean as `Cint` or `Int32` in its own `ccall` or `unsafe_store!` must use `LibPETSc.PetscBool` instead.
-
 - **`PetscFE`, `DMLabel` and `MatNullSpace` are handle types** (0.6), as `PC` became one in 0.5: `PetscFE{PetscLib}` and the others carry `ptr`, `age` and `own`, and the wrappers take them where they took a `Ptr`. Code that passes a raw `Ptr` to these wrappers, or uses what `LibPETSc.DMGetLabel` and the `Create` functions return as a `Ptr`, gets a `MethodError`. To wrap a pointer, write `LibPETSc.PetscFE(ptr, petsclib; own)`.
 
 The [Release notes](release_notes.md) list the remaining changes, and [`wrapping/DEVIATIONS.md`](https://github.com/JuliaParallel/PETSc.jl/blob/main/wrapping/DEVIATIONS.md) lists every category of changed wrapper.
 
 ## 6. Within 0.5: the 0.5.4 spellings
 
-0.5.4 moves options to keywords and puts arguments in the same order across constructors. Every old form works up to 0.5.5 and warns, so step 2 finds them, and is gone in 0.6; this is the list to update by hand.
+0.5.4 moves options to keywords and puts arguments in the same order across constructors. Every old form works up to 0.5.5 and warns, so step 2 finds it. All of them are gone in 0.6.
 
 | Up to 0.5.3 | From 0.5.4 |
 |---|---|
@@ -129,7 +128,7 @@ The [Release notes](release_notes.md) list the remaining changes, and [`wrapping
 
 ## 7. Within 0.5: the 0.5.5 deprecations
 
-0.5.5 is the last release before 0.6. Everything below works on 0.5.5 and warns once, so step 2 finds it, and is removed in 0.6; this is the list to update by hand.
+0.5.5 is the last release before 0.6. Everything below works on 0.5.5 and warns once, so step 2 finds it. All of it is removed in 0.6.
 
 | Up to 0.5.4 | From 0.5.5 |
 |---|---|
@@ -139,13 +138,8 @@ The [Release notes](release_notes.md) list the remaining changes, and [`wrapping
 | `local_coordinate_array(dm)` | `with_local_coordinate_array(f, dm)`; the array is handed back when `f` returns or throws |
 | `@residual_fn f0 Nf`, `@jacobian_fn`, `@bd_fn`, `@simple_fn` | `@residual_fn petsclib f0 Nf`: the library comes first, as a top-level `const` |
 | `vtk_merge_tensor`, `create_split_boundary_labels!` | Copies in `examples/shared/vtk_tensor.jl` and `examples/dmplex/ex69.jl` |
-| `isapprox(v, w)` on two PetscVecs | Compares entry by entry up to 0.5.5 and norm-wise from 0.6, ‖v − w‖ ≤ max(atol, rtol·max(‖v‖, ‖w‖)); say which you mean with `all(isapprox.(v[:], w[:]))` or `norm(v - w) ≤ …` |
 
 0.5.5 also adds `x + y`, `x - y`, `α * x`, `dot`, `axpy!` and `copy` on PetscVecs and PetscMats, `MatShell` operations (`mult_transpose`, `diagonal`, `mult_add`) and AMD GPU support.
-
-### What changes in 0.6 without a warning
-
-These can't warn without firing on correct code, so check them now: see [Upgrading from 0.5 to 0.6](@ref) below. On 0.5.5, `options_at = :first_solve` and `check = true` on `solve!` give the 0.6 defaults early.
 
 ## 8. Looking up a name
 
@@ -155,7 +149,7 @@ These can't warn without firing on correct code, so check them now: see [Upgradi
 
 ## Upgrading from 0.5 to 0.6
 
-0.6 removes every 0.5 deprecation and changes some behavior without a warning. The changes below give no error, or an error that does not name the fix. The [Release notes](release_notes.md) list all of them.
+0.6 removes every 0.5 deprecation and changes some behavior without a warning. The changes below give no error, or an error that does not name the fix. The [Release notes](release_notes.md) list all of them. On 0.5.5, `options_at = :first_solve` and `check = true` on `solve!` give the 0.6 defaults early, so the behavior changes can be checked before upgrading.
 
 - **Removed deprecations.** Every name, argument order and keyword that warned on 0.5.5 is an `UndefVarError` or `MethodError` on 0.6. Run your code on 0.5.5 first and fix every warning (step 2).
 - **Pointwise functions get `PtrVector`s.** The array arguments of a function made with `@simple_fn`, `@residual_fn`, `@jacobian_fn` or `@bd_fn` are `PETSc.PtrVector`s, not `Vector`s. An argument annotated `::Vector`, `::DenseVector` or `::StridedVector`, or a `reshape` annotated `::Matrix`, throws a `MethodError`. Annotate `::AbstractVector` (or `::AbstractMatrix`), or leave the annotation out.
@@ -205,15 +199,14 @@ What each 0.4 high-level name became in 0.5, by the file that defined it. On 0.5
 | `getdimension` | `Base.ndims` |
 | `setfromoptions!` | `set_from_options!` |
 
-`DMGlobalVec` in `dm.jl` and `dm_create_global_vec` in `dmplex.jl` both call `DMCreateGlobalVector`; the local pair duplicates likewise.
-Each pair collapses to one name, so two shims point at each replacement.
+`DMGlobalVec` in `dm.jl` and `dm_create_global_vec` in `dmplex.jl` both called `DMCreateGlobalVector`, and `DMLocalVec` and `dm_create_local_vec` both called `DMCreateLocalVector`, so both names of each pair became one.
 
 ### `dmstag.jl`
 
 | v0.4 | v0.5 |
 |---|---|
 | `getcorners_dmstag` | `corners` (method on `DMStag`) |
-| `getghostcorners_dmstag` | `ghost_corners` (method on `DMStag`; it has no `nextra` field, which `DMStagGetGhostCorners` never reported although the v0.4 docstring promised it) |
+| `getghostcorners_dmstag` | `ghost_corners` (method on `DMStag`; it has no `nextra` field: the v0.4 docstring listed one, but `DMStagGetGhostCorners` never returned it) |
 | `local_indices_dmstag` | `local_indices` |
 | `global_indices_dmstag` | `global_indices` |
 | `setuniformcoordinates_stag!` | `set_uniform_coordinates!` |
@@ -226,7 +219,7 @@ Each pair collapses to one name, so two shims point at each replacement.
 | `reshapelocalarray` | `reshape_local_array` |
 | `localinteriorlinearindex` | `local_interior_linear_index` |
 | `dmda_star_fd_coloring` | `star_fd_coloring(da::DMDA{L,2})` (drops `petsclib`, loses its export, and every index field gains a `_0b` or `_1b` suffix) |
-| `ndofs` | unchanged (closed list) |
+| `ndofs` | unchanged (one of the names allowed without `snake_case`) |
 
 ### `dmplex.jl`
 
@@ -234,6 +227,7 @@ Each pair collapses to one name, so two shims point at each replacement.
 |---|---|
 | `isplexsimplex` | `issimplex` |
 | `plexdistribute!` | `distribute` |
+| `distribute!` (0.5.0 to 0.5.3) | `distribute` from 0.5.4: it returns a new DM and leaves `dm` as it is |
 | `petsc_setname!` | `set_name!` |
 | `getds` | `ds` |
 | `createds!` | `create_ds!` |
@@ -254,7 +248,7 @@ Each pair collapses to one name, so two shims point at each replacement.
 | `fe_create_default`, `fe_create_lagrange` | unchanged (free functions) |
 | `vtk_save!`, `vtk_save_fields!` | `save_vtk!` (drops `petsclib`); `save_vtk` from 0.5.1 |
 | `vtk_merge_tensor!` | unchanged (free function, no PETSc object); `vtk_merge_tensor` from 0.5.1; deprecated in 0.5.5, removed in 0.6 (a copy is in examples/shared/vtk_tensor.jl) |
-| `setfield!` | `set_field!` (resolves the `Base.setfield!` shadow) |
+| `setfield!` | `set_field!` (no longer shadows `Base.setfield!`) |
 | `dmclone` | `clone` |
 | `plex_set_snes_local_fem!` | `set_snes_local_fem!` |
 | `snes_set_jacobian_null_space!` | `set_jacobian_nullspace!` |
@@ -283,17 +277,16 @@ Each pair collapses to one name, so two shims point at each replacement.
 | `setjacobian!` | `set_snes_jacobian!` (see note) |
 | `setconvergencetest!` | `set_convergence_test!` (callback first) |
 | `Fn_SNESSetConvergenceTest` | `SNESSetConvergenceTestFn`; internal and without the old spelling from 0.6 |
-| — | `narrow`, new |
-| — | `set_type!(obj, ::Symbol)` for Vec, Mat, KSP, SNES and DM, new: v0.4 had it on TS only |
+| (none) | `narrow`, new |
+| (none) | `set_type!(obj, ::Symbol)` for Vec, Mat, KSP, SNES and DM, new (v0.4 had it on TS only) |
 
-`setjacobian!` and `dmplex.jl`'s `set_jacobian!` share an English word and nothing else. They stay separate names under the prefix rule, because the callback-first rule puts the callback in argument 1 and so leaves `snes` unable to carry the name.
+`setjacobian!` became `set_snes_jacobian!`, not `set_jacobian!`: its first argument is the callback, so the name has to say that it sets the SNES Jacobian. The `set_jacobian!` of `dmplex.jl` is an unrelated function.
 
-`setfunction!` and `setjacobian!` each ship two argument orders in v0.4 (`src/snes.jl`), subject-first and callback-first. Only callback-first survives, which is a break with no shim: see [Changes that print no warning](#4.-Changes-that-print-no-warning).
+In v0.4, `setfunction!` and `setjacobian!` accepted both argument orders, SNES first and callback first. 0.5 accepts only callback first and prints no warning for the other: see [Changes that print no warning](#4.-Changes-that-print-no-warning).
 
 ### `ts.jl`
 
-No v0.4 column: PETSc.jl had no high-level TS, so every name here is new and written to these rules from the start.
-They are listed because the rename table is the register of what is public, not only of what changed.
+PETSc.jl 0.4 had almost no high-level TS, so this table has no v0.4 column: it lists the public TS names of 0.5 and what kind of function each is.
 
 | v0.5 | Kind |
 |---|---|
@@ -305,15 +298,15 @@ They are listed because the rename table is the register of what is public, not 
 | `set_solution!` | writer |
 | `set_time!`, `set_timestep!`, `set_max_time!`, `set_max_steps!` | writers |
 | `current_time`, `timestep`, `max_time`, `max_steps` | noun readers |
-| `set_tolerances!`, `tolerances` | writer and reader, on `TS`, `KSP` and `SNES`. On a `TS` `tolerances` returns `(; atol, rtol, vatol, vrtol)`, PETSc parameter names, and its two vectors are **borrowed**; on a `KSP` `(; rtol, atol, divtol, max_it)` and on a `SNES` `(; atol, rtol, stol, max_it, max_funcs)` |
-| `set_type!`, `type_name` | shared with `ksp.jl` and `snes.jl`, `Symbol`. `type_name` replaces `ts.jl`'s v0.4 spelling `type`, the one name in this file the document did change |
-| `set_adapt_type!` | writer, `Symbol`. Prefixed: the target is the `TSAdapt` fetched inside, not the `TS` |
-| `set_problem_type!`, `set_exact_final_time!` | writers taking PETSc **enums** (`TSProblemType`, `TSExactFinalTimeOption`), per the enum rule, not `Symbol` |
+| `set_tolerances!`, `tolerances` | writer and reader, on `TS`, `KSP` and `SNES`. On a `TS` `tolerances` returns `(; atol, rtol, vatol, vrtol)`, PETSc parameter names, and its two vectors are borrowed; on a `KSP` `(; rtol, atol, divtol, max_it)` and on a `SNES` `(; atol, rtol, stol, max_it, max_funcs)` |
+| `set_type!`, `type_name` | shared with `ksp.jl` and `snes.jl`, `Symbol`. `type_name` replaces the v0.4 TS spelling `type`, the one renamed TS function |
+| `set_adapt_type!` | writer, `Symbol`. Prefixed because it sets the type of the TS's `TSAdapt`, not of the `TS` |
+| `set_problem_type!`, `set_exact_final_time!` | writers taking PETSc enums (`TSProblemType`, `TSExactFinalTimeOption`) rather than a `Symbol` |
 | `solve!`, `step!`, `interpolate!`, `reset!` | mutation |
 | `converged_reason`, `solve_time`, `step_number` | noun readers |
 | `snes_iterations`, `ksp_iterations`, `snes_failures` | noun readers, prefixed: the counts belong to the sub-solver |
 | `step_rejections` | noun reader, count, belongs to the `TS` itself |
-| `snes`, `ksp`, `dm`, `solution` | readers returning **borrowed** handles |
+| `snes`, `ksp`, `dm`, `solution` | readers returning borrowed handles |
 | `destroy!` | mutation, shared |
 
 ### `vec.jl`, `mat.jl`
@@ -339,7 +332,7 @@ They are listed because the rename table is the register of what is public, not 
 | `as_petsc_vec` | `PetscVec` constructor |
 | `array_type`, `memtype_backend` | unchanged |
 | `assemble!`, `setup!` | unchanged |
-| — | `owns`, new: it answers whether the wrapper owns its handle, which is what `destroy!` consults |
+| (none) | `owns`, new: whether the wrapper owns its handle, which decides whether `destroy!` frees it |
 | `destroy` | `destroy!` |
 
 ### `init.jl`
@@ -349,11 +342,11 @@ They are listed because the rename table is the register of what is public, not 
 | `initialized` | `isinitialized` |
 | `finalized` | `isfinalized` |
 | `check_petsc_wrappers_version` | `check_wrappers_version` (returns a `NamedTuple`) |
-| `scalartype`, `inttype` | unchanged (closed list) |
+| `scalartype`, `inttype` | unchanged (names allowed without `snake_case`) |
 | `initialize`, `finalize` | unchanged, not exported |
 | `tao_usable_after_reinitialize` | unchanged (a platform predicate, not a PETSc accessor) |
-| — | `equal(A, B)`, new in 0.6.0: PETSc's `MatEqual` and `VecEqual`, since `==` compares values as for Julia arrays |
-| — | `with_destroy(f)`, `track!`, `untrack!`, new in 0.5.3: destroy a group of objects together, in reverse order, when a block ends |
+| (none) | `equal(A, B)`, new in 0.6.0: PETSc's `MatEqual` and `VecEqual`, since `==` compares values as for Julia arrays |
+| (none) | `with_destroy(f)`, `track!`, `untrack!`, new in 0.5.3: destroy a group of objects together, in reverse order, when a block ends |
 
 ### Types
 
@@ -364,7 +357,7 @@ They are listed because the rename table is the register of what is public, not 
 | `Fn_KSPComputeRHS`, `Fn_KSPComputeOperators` | `KSPComputeRHSFn`, `KSPComputeOperatorsFn`; internal and without the old spellings from 0.6 |
 | `Fn_SNESSetFunction`, `Fn_SNESSetJacobian` | `SNESSetFunctionFn`, `SNESSetJacobianFn`; internal and without the old spellings from 0.6 |
 | `TSSetRHSFunctionFn`, `TSSetRHSJacobianFn`, `TSSetIFunctionFn`, `TSSetIJacobianFn`, `TSMonitorSetFn` | internal from 0.6 |
-| `MatAT` | deleted (no uses; it would have been `MatOrTranspose`) |
+| `MatAT` | removed (unused) |
 | `MatShell`, `MatOp` | unchanged |
 | `AbstractPetscDS`, `PetscDS` | unchanged |
 | `DMStagGetIndices` | removed (already deprecated in v0.4) |
@@ -377,11 +370,10 @@ They are listed because the rename table is the register of what is public, not 
 | `getcomm` | `comm` |
 | `typedget` | `parse_option` |
 | `parse_options` | unchanged |
-| — | `with_options(f, obj)` and `with_options(f, opts)`, new in 0.5.3: run `f` with options pushed, callback first, returning the block's result |
-| — | `options_at = :construction \| :each_solve \| :first_solve` on the `KSP`, `SNES` and `TS` constructors, new in 0.5.3: a `Symbol` keyword |
+| (none) | `with_options(f, obj)` and `with_options(f, opts)`, new in 0.5.3: run `f` with options pushed, callback first, returning the block's result |
+| (none) | `options_at = :construction \| :each_solve \| :first_solve` on the `KSP`, `SNES` and `TS` constructors, new in 0.5.3: a `Symbol` keyword |
 
-`typedget` operates on a plain `NamedTuple`, not on `PetscOptions`, and coerces the looked-up value to the type of the supplied default.
-`parse_option` names that, and pairs with `parse_options(args)` in the same file.
+`typedget` looked a key up in a plain `NamedTuple`, not in `PetscOptions`, and converted the value to the type of the default. The new name says that, and pairs it with `parse_options(args)`.
 
 ### `library.jl`, `audit.jl`
 
@@ -389,11 +381,10 @@ They are listed because the rename table is the register of what is public, not 
 |---|---|
 | `set_petsclib` | `PetscLibType` constructor |
 | `library_info` | returns a `NamedTuple` |
-| `audit_petsc_file` | `audit_file` |
+| `audit_petsc_file` | `audit_file`; removed in 0.6, use `scripts/audit.jl` |
 | `set_library!`, `unset_library!` | unchanged |
 
-`library_info` printed a report and returned `nothing`, so its name promised data it never handed back.
-It now returns the values, so code and tests can read them:
+In v0.4 `library_info` printed a report and returned `nothing`. It now returns the values:
 
 ```julia
 info = library_info()

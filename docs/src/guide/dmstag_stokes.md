@@ -34,7 +34,15 @@ The DMStag has one unknown on each face and one in each cell:
   vertex (i,j)  Vy(i,j)
 ```
 
-`Vx` sits on the left face of cell (i, j), `Vy` on its bottom face, `P` in its center, and τxy on its lower-left vertex. DMStag names these locations `DMSTAG_LEFT`, `DMSTAG_DOWN` and `DMSTAG_ELEMENT`. With n cells per side, `Vx` runs to i = n + 1 and `Vy` to j = n + 1: the last rank along an axis owns those faces on the upper wall, so the face range along an axis is the vertex range of [`global_indices`](@ref PETSc.global_indices).
+`Vx` sits on the left face of cell (i, j), `Vy` on its bottom face, `P` in its center, and τxy on its lower-left vertex. The example gives DMStag's names for these locations short aliases:
+
+```julia
+const VX = LibPETSc.DMSTAG_LEFT
+const VY = LibPETSc.DMSTAG_DOWN
+const PC = LibPETSc.DMSTAG_ELEMENT
+```
+
+With n cells per side, `Vx` runs to i = n + 1 and `Vy` to j = n + 1: the last rank along an axis owns those faces on the upper wall, so the face range along an axis is the vertex range of [`global_indices`](@ref PETSc.global_indices).
 
 ```julia
 ghosted = PETSc.DM_BOUNDARY_GHOSTED
@@ -66,7 +74,8 @@ x_momentum(g, vx, vy, p, i, j) =
 The matrix row comes from ForwardDiff. The unknowns a row can reach are the three fields in the 3×3 box of cells around (i, j): 27 values. `linearize` puts them in a vector `u`, evaluates the equation at u = 0 and takes the gradient. Since the equations are linear, the gradient is the matrix row and the value at zero is the constant part, the body force:
 
 ```julia
-coefficients = ForwardDiff.gradient(residual, zeros(27))
+u0 = zeros(length(BOX))
+coefficients = ForwardDiff.gradient(residual, u0)
 entries = [PETSc.stencil(dm, loc, (i + di, j + dj)) => c
            for ((loc, di, dj), c) in zip(BOX, coefficients) if c != 0]
 ```
@@ -91,7 +100,7 @@ Free slip has two parts:
 
 ### Why a Schur fieldsplit
 
-A multigrid on the whole velocity-pressure matrix needs a smoother for the pressure rows, and those have a zero diagonal, since −∇·v = 0 has no P in it. Point smoothers (Jacobi, SOR) divide by that diagonal. A small penalty on it gives them something to divide by, but they then relax each pressure with the penalty's stiffness, while its real stiffness, through the velocity, is of order 1/η.
+A multigrid on the whole velocity-pressure matrix needs a smoother for the pressure rows, and those have a zero diagonal, since −∇·v = 0 has no P in it. Point smoothers (Jacobi, SOR) divide by that diagonal. A small penalty on it gives them something to divide by, but they then relax each pressure with the penalty's stiffness, while its stiffness through the velocity is of order 1/η.
 
 A block preconditioner treats the two fields separately. With K = [A B; Bᵀ 0] and the Schur complement S = −Bᵀ A⁻¹ B, the upper block factorization
 
@@ -121,8 +130,8 @@ ksp = PETSc.KSP(A, P;
 The two splits are given as index sets of whole fields:
 
 ```julia
-velocity = LibPETSc.IS(dm, DMSTAG_LEFT => 0, DMSTAG_DOWN => 0)
-pressure = LibPETSc.IS(dm, DMSTAG_ELEMENT => 0)
+velocity = LibPETSc.IS(dm, VX => 0, VY => 0)
+pressure = LibPETSc.IS(dm, PC => 0)
 PETSc.set_fieldsplit_is!(PETSc.pc(ksp), "u", velocity)
 PETSc.set_fieldsplit_is!(PETSc.pc(ksp), "p", pressure)
 ```
@@ -139,7 +148,7 @@ PETSc.set_post_setup!(PETSc.pc(ksp)) do fieldsplit
 end
 ```
 
-The hook runs at every setup, so `velocity_multigrid!` returns early once the split has its multigrid. It ends with `PCSetFromOptions`, so options such as `-fieldsplit_u_mg_levels_ksp_max_it 4` reach the levels it made. The number of levels halves the grid while it stays even and at least 8 cells per side: 3 levels at 32², 5 at 128²; `-levels` sets it.
+The hook runs at every setup, so `velocity_multigrid!` returns early once the split has its multigrid. It ends with `PCSetFromOptions`, so options such as `-fieldsplit_u_mg_levels_ksp_max_it 4` reach the levels it made. The default number of levels halves the grid while it stays even and at least 8 cells per side: 3 levels at 32², 5 at 128²; `-levels` sets it.
 
 ### The constant pressure
 
@@ -156,12 +165,12 @@ On this problem it changes little: without it the iteration counts are the same,
 [`with_field_views!`](@ref PETSc.with_field_views!) hands out one array per field of a local vector, indexed by the same 1-based (i, j) as the stencils:
 
 ```julia
-PETSc.with_field_views!(dm, xl; fields = (DMSTAG_LEFT => 0, DMSTAG_DOWN => 0, DMSTAG_ELEMENT => 0), write = false, memtype = :host) do (Vx, Vy, P)
+PETSc.with_field_views!(dm, xl; fields = (VX => 0, VY => 0, PC => 0), write = false, memtype = :host) do (Vx, Vy, P)
     Vy[i, j]
 end
 ```
 
-`memtype = :host` gives host arrays also when the vectors live on a GPU. The local vector has the ghost faces, so the same block computes the discrete divergence (Vx[i+1, j] − Vx[i, j] + Vy[i, j+1] − Vy[i, j])/h of every owned cell.
+`memtype = :host` gives host arrays even when the vectors live on a GPU. The local vector has the ghost faces, so the same block computes the discrete divergence (Vx[i+1, j] − Vx[i, j] + Vy[i, j+1] − Vy[i, j])/h of every owned cell.
 
 ## Results
 
@@ -177,7 +186,7 @@ The count is flat in h. At 32² the sinker's outline is only a few cells wide, w
 
 The manufactured solution converges at second order in vx, vy and P: the L² errors at 64² are 2.0·10⁻³, 1.5·10⁻³ and 6.9·10⁻³, and the observed order to 128² is 2.000 for all three. On 4 ranks the errors are the same.
 
-`test/examples/dmstag.jl` checks the observed order from 16² to 32² (between 1.9 and 2.1), the 16² sinker against LU to 10⁻⁷, and that the count stays flat from 64² to 128². LU needs a nonsingular matrix, so the test fixes the pressure of one cell at zero. It factors A itself: `ksp_type = "preonly"` with `pc_type = "lu"` factors the matrix the preconditioner is built from, which in the example is P.
+`test/examples/dmstag.jl` checks the observed order from 16² to 32² (between 1.9 and 2.1), the 16² sinker against LU to 10⁻⁷, and that the count stays flat from 64² to 128². LU needs a nonsingular matrix, so the test fixes the pressure of one cell at zero. It factors A itself, not P (`pc_type = "lu"` factors the matrix the preconditioner is built from), and converts it to a dense matrix first, so that LAPACK's pivoting LU handles the zero pressure block.
 
 ## On a GPU
 

@@ -4,7 +4,7 @@
 CurrentModule = PETSc
 ```
 
-PETSc.jl aims for a fixed cost per call: the work a high-level call does on the Julia side does not grow with the size of the vector, matrix or grid it acts on. `test/core/performance.jl` holds that as a contract, checking every call below at two problem sizes. If a call in this page starts allocating more at the larger size, that is a bug worth reporting.
+PETSc.jl aims for a fixed cost per call: the work a high-level call does on the Julia side does not grow with the size of the vector, matrix or grid it acts on. `test/core/performance.jl` holds that as a contract, checking every call below at two problem sizes. A call on this page that allocates more at the larger size is a bug; please report it.
 
 ## Read and write arrays in a block
 
@@ -30,9 +30,9 @@ Every view a block hands you is indexed the way the DM numbers its points, so a 
 
 ## BLAS threads
 
-Every `PETSc_jll` build calls BLAS through libblastrampoline, which means PETSc's dense kernels run in Julia's own BLAS pool. PETSc cannot size that pool, so `-mat_mumps_*` and any other dense work inherits whatever Julia set.
+Every `PETSc_jll` build calls BLAS through libblastrampoline, so PETSc's dense kernels run in Julia's own BLAS thread pool. PETSc cannot size that pool, so MUMPS and any other dense work get whatever size Julia set.
 
-When several MPI ranks share a node, [`initialize`](@ref) sets the pool to one thread per rank, unless `-blas_num_threads`, `OPENBLAS_NUM_THREADS` or `OMP_NUM_THREADS` says otherwise. Without that, each rank runs a pool of busy-waiting threads competing for the same cores. The OpenMP pool of MUMPS, PETSc's parallel LU, gets one thread per rank under the same rule: its spinning threads made a 4-rank solve of `examples/dmplex/ex62b.jl` 12 times slower. A serial run, or one rank per node, keeps the defaults.
+When several MPI ranks share a node, [`initialize`](@ref) sets the pool to one thread per rank, unless `-blas_num_threads`, `OPENBLAS_NUM_THREADS` or `OMP_NUM_THREADS` says otherwise. Without that, each rank runs a pool of busy-waiting threads competing for the same cores. The OpenMP pool of MUMPS, PETSc's parallel LU, gets one thread per rank under the same rule: with a full pool per rank, its spinning threads make a 4-rank solve of `examples/dmplex/ex62b.jl` 12 times slower. A serial run, or one rank per node, keeps the defaults.
 
 To choose for yourself:
 
@@ -58,14 +58,7 @@ Where a context has to stay untyped, put a function barrier between it and the l
 
 ## Precompile before an MPI launch
 
-Precompile serially, once, before running on several ranks:
-
-```bash
-julia --project=. -e 'using PETSc'
-mpiexec -n 4 julia --project=. run.jl
-```
-
-Ranks that start against a stale cache take turns: one precompiles while the others wait on its lock, so every rank pays for the compile before the run starts.
+Precompile serially, once, before running on several ranks; see [Precompile before the first parallel run](@ref).
 
 ## Profiling a solve
 

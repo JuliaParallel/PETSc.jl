@@ -12,7 +12,7 @@ All three run the same Julia code; only the environment's preferences differ. Se
 
 ## 1. `PETSc_jll` with the system MPI
 
-`PETSc_jll` comes in builds for several MPI ABIs (the standard MPI ABI, MPICH, Open MPI, MPItrampoline) and loads the one that matches the MPI that MPI.jl is configured to use. Pointing MPI.jl at the system MPI with MPIPreferences is all it takes.
+`PETSc_jll` comes in builds for several MPI ABIs (the standard MPI ABI, MPICH, Open MPI, MPItrampoline) and loads the one that matches the MPI that MPI.jl is configured to use. Pointing MPI.jl at the system MPI with MPIPreferences is enough.
 
 Install the packages:
 ```julia
@@ -22,7 +22,7 @@ pkg> add MPI, MPIPreferences, PETSc
 
 Then pick the case that matches the cluster's MPI (load its module first, so that its library and launcher are found):
 
-- **An MPI with the standard ABI.** MPI 5.0 defines a standard ABI, which MPICH 5 implements when configured with `--enable-mpi-abi` (it installs `libmpi_abi.so`). Give the ABI explicitly; the automatic detection reports the implementation's own ABI:
+- **An MPI with the standard ABI.** MPI 5.0 defines a standard ABI, which MPICH 5 implements when configured with `--enable-mpi-abi` (it installs `libmpi_abi.so`). Give the ABI explicitly, since the automatic detection reports the implementation's own ABI:
   ```julia
   using MPIPreferences
   MPIPreferences.use_system_binary(; library_names = ["libmpi_abi"], abi = "MPIABI", mpiexec = "srun")
@@ -40,7 +40,7 @@ Then pick the case that matches the cluster's MPI (load its module first, so tha
 
 ## 2. `PETSc_jll` through MPItrampoline
 
-[MPItrampoline](https://github.com/eschnett/MPItrampoline) defines an MPI ABI of its own and forwards each call at run time to [MPIwrapper](https://github.com/eschnett/MPIwrapper), which you compile once against the system MPI. This works for any MPI, also one whose ABI matches none of the `PETSc_jll` builds.
+[MPItrampoline](https://github.com/eschnett/MPItrampoline) defines an MPI ABI of its own and forwards each call at run time to [MPIwrapper](https://github.com/eschnett/MPIwrapper), which you compile once against the system MPI. This works for any MPI, including one whose ABI matches none of the `PETSc_jll` builds.
 
 Build MPIwrapper with the cluster's MPI compiler wrappers:
 ```bash
@@ -86,7 +86,7 @@ using PETSc
 PETSc.set_library!("$(ENV["HOME"])/petsc/3.25.6-opt/lib/libpetsc.so"; PetscScalar = Float64, PetscInt = Int64)
 ```
 
-This is also the way to GPU support on machines that `PETSc_CUDA_jll` has no build for, such as aarch64 (Grace Hopper) or AMD GPUs; see [GPU Support](gpu.md).
+Use this setup also for GPUs that `PETSc_CUDA_jll` has no build for, such as aarch64 (Grace Hopper) or AMD GPUs; see [GPU Support](gpu.md).
 
 ## Checking the setup
 

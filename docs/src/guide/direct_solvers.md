@@ -33,10 +33,10 @@ With MUMPS_jll 5.9.4 and earlier, a MUMPS solve on more than one rank on Linux c
 
 A direct solver used with `ksp_type = "preonly"` always reports success: there is no iteration to check.
 
-- **PETSc's LU** doesn't pivot. On the stiff saddle point below it gives a relative error of 10⁻⁸ and a relative residual ‖b − Ax‖/‖b‖ of 3·10⁻², where UMFPACK gives 10⁻¹³ and 10⁻⁷. On a 2D Stokes model at a viscosity contrast of 10⁶ we have seen velocities off by a factor of three, with SNES reporting convergence.
-- **SuperLU_DIST** gives an error of 55 (serial) and 8 (2 ranks) on the milder saddle point below, with a residual of 2·10⁶. On the stiff saddle point it is right. We haven't found the cause.
+- **PETSc's LU** doesn't pivot. On the stiff saddle point below it gives a relative error of 10⁻⁸ and a relative residual ‖b − Ax‖/‖b‖ of 3·10⁻², where UMFPACK gives 10⁻¹³ and 10⁻⁷. On a 2D Stokes model at a viscosity contrast of 10⁶ it gave velocities off by a factor of three, with SNES reporting convergence.
+- **SuperLU_DIST** gives an error of 55 (serial) and 8 (2 ranks) on the milder saddle point below, with a residual of 2·10⁶. On the stiff saddle point it is right. The cause is unknown.
 
-GMRES around the factorization doesn't catch this: it stops on the preconditioned residual, which the inaccurate factorization keeps small, also with `ksp_norm_type = "unpreconditioned"`. FGMRES preconditions from the right and stops on the true residual. Around PETSc's LU it converges in 4 iterations to an error of 10⁻¹³; around SuperLU_DIST it doesn't converge, so the solve reports the failure instead of returning a wrong answer:
+GMRES around the factorization doesn't catch this: it stops on the preconditioned residual, which the inaccurate factorization keeps small, even with `ksp_norm_type = "unpreconditioned"`. FGMRES preconditions from the right and stops on the true residual. Around PETSc's LU it converges in 4 iterations to an error of 10⁻¹³; around SuperLU_DIST it doesn't converge, so the solve reports the failure instead of returning a wrong answer:
 
 ```julia
 ksp = PETSc.KSP(A; ksp_type = "fgmres", ksp_rtol = 1e-10, pc_type = "lu")

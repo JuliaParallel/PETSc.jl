@@ -1,10 +1,8 @@
 # GPU Support (CUDA, HIP + KernelAbstractions)
 
-Julia has outstanding support for GPUs as it compiles machine code for the particular devices. Importantly, all modern GPUs are supported, which implies that it is quite straightforward to write GPU kernels in Julia, for example using packages such as [KernelAbstractions](https://github.com/JuliaGPU/KernelAbstractions.jl) with no need to write new code when you use AMD instead of NVIDIA GPU's
+PETSc can keep vectors and matrices on the GPU and run many of its solvers there. PETSc.jl hands the device data of a Vec to Julia code, so residuals and other callbacks can run as GPU kernels. Kernels written with [KernelAbstractions](https://github.com/JuliaGPU/KernelAbstractions.jl) run unchanged on NVIDIA and AMD GPUs and on the CPU.
 
-PETSc has also added GPU support in recent years, and PETSc vector and matrix objects, along with many of the solvers, can be moved to the GPU.
-
-GPU support needs a PETSc built with CUDA or HIP; the `PETSc_jll` binaries are CPU-only. For NVIDIA GPUs on x86_64 Linux, `PETSc_CUDA_jll` provides one, selected with `PETSc.set_library!(:cuda)`. On other machines (AMD GPUs, or aarch64 such as Grace Hopper) build PETSc yourself, see [Using a custom PETSc build](@ref).
+GPU support needs a PETSc built with CUDA or HIP; the `PETSc_jll` binaries are CPU-only. For NVIDIA GPUs on x86_64 Linux, `PETSc_CUDA_jll` provides one, selected with `PETSc.set_library!(:cuda)`. On other machines (AMD GPUs, or aarch64 such as Grace Hopper) build PETSc yourself; see [Using a custom PETSc build](@ref).
 
 NVIDIA GPUs go through CUDA.jl (`PETScCUDAExt`), AMD GPUs through AMDGPU.jl (`PETScAMDGPUExt`). The examples below use CUDA; for AMD, load AMDGPU instead, use PETSc's HIP types (`-vec_type hip`, `-mat_type aijhipsparse`) and expect `ROCArray` where the text says `CuArray`.
 
@@ -47,6 +45,7 @@ MPI.Init()
 comm = MPI.COMM_WORLD
 node = MPI.Comm_split_type(comm, MPI.COMM_TYPE_SHARED, MPI.Comm_rank(comm))
 CUDA.device!(MPI.Comm_rank(node) % length(CUDA.devices()))   # AMDGPU.device!(AMDGPU.devices()[…]) for AMD
+petsclib = PETSc.getlib(; PetscScalar = Float64)
 PETSc.initialize(petsclib)
 ```
 
@@ -56,7 +55,7 @@ A scheduler that hands each rank one GPU (`CUDA_VISIBLE_DEVICES`, or `--gpus-per
 
 A PETSc built with CUDA checks at startup whether MPI can send device memory, and stops with "your MPI is not GPU-aware" when it cannot. `MPICH_jll` and `MPIABI_jll`, the MPIs PETSc.jl uses by default, cannot. Turn the check off with the option `-use_gpu_aware_mpi 0`, for example `PETSC_OPTIONS="-use_gpu_aware_mpi 0"` in the environment. PETSc then copies the halo values through host memory, which works on any number of ranks and GPUs.
 
-A GPU-aware MPI sends device memory directly. On a cluster that is the system MPI, see [Running on HPC Systems](hpc.md). On a workstation, `MPICH_CUDA_jll` is MPICH built with CUDA; it shares MPICH's ABI, so it pairs with the `MPICH_jll` builds of `PETSc_jll` and `PETSc_CUDA_jll`. MPIPreferences does not list it as a binary, so select it as a system MPI:
+A GPU-aware MPI sends device memory directly. On a cluster that is the system MPI; see [Running on HPC Systems](hpc.md). On a workstation, `MPICH_CUDA_jll` is MPICH built with CUDA; it shares MPICH's ABI, so it pairs with the `MPICH_jll` builds of `PETSc_jll` and `PETSc_CUDA_jll`. MPIPreferences does not list it as a binary, so select it as a system MPI:
 
 ```julia
 using MPICH_CUDA_jll, MPIPreferences
@@ -71,39 +70,30 @@ and, before starting Julia:
 - if the NVIDIA driver is older than the CUDA runtime CUDA.jl picks, pin CUDA.jl to one the driver supports, e.g. `CUDA.set_runtime_version!(v"12.2")`: MPICH uses the system driver;
 - on a node whose GPUs cannot access each other's memory (`CUDA.can_access_peer(a, b)` is `false` for two of its devices), set `MPIR_CVAR_CH4_IPC_MAP_REPEAT_ADDR=0` and `MPIR_CVAR_CH4_IPC_GPU_P2P_THRESHOLD=2147483647`. Otherwise MPICH sends repeated or large messages between those GPUs through a path that delivers wrong values (NaN) without an error. The same two settings let CUDA.jl keep its memory pool; without them, MPICH fails on pool memory unless `JULIA_CUDA_MEMORY_POOL=none`.
 
-On two GPUs without that access, GPU-aware MPI was slower than `-use_gpu_aware_mpi 0` for `examples/dmda/ex19.jl`, since MPICH copies through host memory as well.
+On two GPUs without that access, GPU-aware MPI is slower than `-use_gpu_aware_mpi 0` for `examples/dmda/ex19.jl`, since MPICH copies through host memory too.
 
 ## How it works
 
-When CUDA.jl or AMDGPU.jl is loaded alongside PETSc.jl, the matching extension (`PETScCUDAExt` or `PETScAMDGPUExt`) is activated automatically and adds device-aware methods for the functions below. No extra configuration is needed.
+Loading CUDA.jl or AMDGPU.jl next to PETSc.jl loads the matching extension (`PETScCUDAExt` or `PETScAMDGPUExt`), which adds device methods for the functions below.
 
-PETSc manages where vector data lives (host or device). The extension inspects the `PetscMemType` returned by `VecGetArray*AndMemType` calls and either wraps the device pointer as a `CuArray` (zero-copy) or allocates a bounce buffer if the data needs to move between host and device.
+PETSc decides where the data of a Vec lives (host or device) and reports it as a `PetscMemType` from `VecGetArray*AndMemType`. For device memory the extension wraps the pointer as a `CuArray` without copying. `with_local_arrays!` also copies a host Vec to a device array when its partner is on the device, as described below.
 
 ## Public API
 
 ### `with_local_array!`
 
-`with_local_array!` gives callback-based access to the underlying array of one or more Vecs.
-When CUDA.jl is loaded, it automatically returns a `CuArray` for device-resident Vecs and a plain `Vector` for host-resident Vecs:
+`with_local_array!` calls a function with the local arrays of one or more Vecs. With CUDA.jl loaded, a Vec on the device gives a `CuArray` and a Vec on the host a `Vector`:
 
 ```julia
-using PETSc, CUDA, KernelAbstractions
+using PETSc, CUDA
 
-# single Vec
 PETSc.with_local_array!(my_vec; write=true) do arr
     # arr is CuArray on GPU, Vector on CPU
     fill!(arr, 42)
 end
-
-# two Vecs — backend selected from the array type at runtime
-PETSc.with_local_array!(g_fx, l_x; read=(true, true), write=(true, false)) do fx, lx
-    kern = KernelAbstractions.get_backend(fx)
-    my_kernel!(kern, 256)(fx, lx; ndrange = length(fx))
-    KernelAbstractions.synchronize(kern)
-end
 ```
 
-The array type (`CuArray` or `Vector`) is determined automatically from the `PetscMemType` of each Vec, so the same code works on both CPU and GPU.  Each Vec keeps its own memory, so when one Vec is on the host and the other on the device the arrays are of different types.
+The array type follows the `PetscMemType` of each Vec, so the same code runs on the CPU and the GPU. Each Vec keeps its own memory, so when one Vec is on the host and the other on the device the arrays have different types. [Writing portable kernels with KernelAbstractions](@ref) passes two Vecs to a kernel.
 
 ### `with_local_arrays!`
 
@@ -115,7 +105,7 @@ With both on the device they wrap device memory; when one is on the host (coarse
 A common PETSc setup keeps the residual and Jacobian callbacks on the CPU and moves only the solve to the GPU, with `-vec_type hip -mat_type aijhipsparse` (or `cuda` and `aijcusparse`). `with_local_array!`, `with_local_arrays!` and `with_field_views!` give host arrays for device Vecs in two cases:
 
 - No GPU package is loaded. Then every checkout goes through `VecGetArray`, `VecGetArrayRead` or `VecGetArrayWrite`, which work for any Vec type. Pass `-use_gpu_aware_mpi 0` in this setup: PETSc's check for GPU-aware MPI resets Julia's signal handlers, and without a GPU package loaded PETSc.jl can't put them back, so Julia can crash at exit.
-- The call passes `memtype = :host`. This lets one program run device kernels on some checkouts and host code on others, on the same Vecs. The default, `memtype = :native`, gives each Vec's own memory as described above, so its result follows the packages loaded in the session: a loop written for host arrays that works today breaks with a scalar-indexing error once another package loads CUDA.jl. Code that must stay on the host passes `memtype = :host`.
+- The call passes `memtype = :host`. This lets one program run device kernels on some checkouts and host code on others, on the same Vecs. The default, `memtype = :native`, gives each Vec's own memory as described above, so its result follows the packages loaded in the session: a loop written for host arrays breaks with a scalar-indexing error once another package loads CUDA.jl. Code that must stay on the host passes `memtype = :host`.
 
 ```julia
 using PETSc, AMDGPU
@@ -133,9 +123,7 @@ Each host checkout of a device Vec costs a copy. PETSc copies the local entries 
 
 ## Writing portable kernels with KernelAbstractions
 
-`using CUDA` is sufficient — loading it activates `PETScCUDAExt` automatically and no
-extra imports are needed.  Write kernels with `@kernel` and select the backend at
-runtime via `KernelAbstractions.get_backend`:
+`using CUDA` loads `PETScCUDAExt`; nothing else needs importing. Write kernels with `@kernel` and take the backend from the array with `KernelAbstractions.get_backend`:
 
 ```julia
 using PETSc, CUDA, KernelAbstractions
@@ -152,32 +140,28 @@ PETSc.with_local_array!(out_vec, inp_vec; read=(true, true), write=(true, false)
 end
 ```
 
-The same kernel runs on CPU (when Vecs are host-resident) and GPU (when Vecs are device-resident) without any code changes.
+The same kernel runs on the CPU for host Vecs and on the GPU for device Vecs.
 
 ## Example
 
-[`examples/dmda/ex19.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmda/ex19.jl) is a full 2D driven-cavity example (velocity–vorticity–temperature) that demonstrates:
+[`examples/dmda/ex19.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmda/ex19.jl), the 2D driven cavity in the velocity–vorticity–temperature formulation, shows:
 
-- Switching between CPU, CUDA and HIP with a single `gpu` flag.
-- FD coloring-based Jacobian assembly running entirely on-device.
+- Switching between CPU, CUDA and HIP with the command-line option `-gpu cuda` or `-gpu hip`.
+- A residual written with [KernelAbstractions](https://github.com/JuliaGPU/KernelAbstractions.jl), so it runs on the CPU or on NVIDIA and AMD GPUs.
 - `with_local_arrays!` in the residual callback, which also covers the multigrid levels where one Vec is on the host.
-  
-- Using [KernelAbstractions](https://github.com/JuliaGPU/KernelAbstractions.jl) to run kernels on various flavors of GPUs or CPUs.
-  
-- Multigrid preconditioning with coarser levels falling back to a CPU Jacobian.
+- A finite-difference Jacobian from a coloring of the stencil, computed on the device on the finest grid; the coarser multigrid levels use PETSc's own coloring on the host.
 
 To run it on a GPU:
 
-1. Set `const gpu = :cuda` (or `:hip`) near the top of `ex19.jl`.
-2. Select a PETSc with GPU support, see [Prerequisites](#Prerequisites).
-3. Launch:
+1. Select a PETSc with GPU support; see [Prerequisites](#Prerequisites).
+2. Launch it from the `examples/` directory:
    ```bash
-   PETSC_OPTIONS="-use_gpu_aware_mpi 0" julia --project ex19.jl -da_grid_x 257 -da_grid_y 257 \
+   PETSC_OPTIONS="-use_gpu_aware_mpi 0" julia --project dmda/ex19.jl -gpu cuda -da_grid_x 257 -da_grid_y 257 \
        -pc_type mg -pc_mg_levels 4 \
        -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi \
        -snes_monitor -ksp_monitor
    ```
-   On several ranks, start it with `mpiexec -n 2 julia …` and give each rank its own GPU, see [One GPU per rank](#One-GPU-per-rank).
+   On several ranks, start it with `mpiexec -n 2 julia …`. Each rank of a node takes its own GPU, as in [One GPU per rank](#One-GPU-per-rank).
 
 !!! note
     With a local build, the `PetscInt` type in your `LocalPreferences.toml` must match it. Check with `grep sizeof_PetscInt $PETSC_DIR/$PETSC_ARCH/include/petscconf.h`.
@@ -192,9 +176,9 @@ using CUDA
 CUDA.@profile PETSc.solve!(x, snes)
 ```
 
-This records a trace compatible with NSight Systems (`nsys profile`) and NVTX. For a quick check of kernel timing, `CUDA.@profile external=true` launches the process under `nsys` automatically.
+This prints a summary of the kernels and memory copies inside the call, from CUDA.jl's own profiler (`trace = true` lists them in order). Under NSight Systems (`nsys launch julia …`), `CUDA.@profile` instead starts and stops the external profiler around the call; `external = true` forces that mode when the detection fails.
 
-## Performance 
+## Performance
 
 ### Poisson equation (ex45)
 
@@ -206,98 +190,4 @@ This records a trace compatible with NSight Systems (`nsys profile`) and NVTX. F
 - A GPU needs about 10⁶ unknowns to be fully used. At 257³, one A100 is 5× faster than all 64 EPYC cores.
 - Two A100, with halos staged through the host, are 1.4× faster than one at 513³ (135M unknowns).
 
-### Driven cavity (ex19)
-
-We have checked the performance of `examples/dmda/ex19.jl` by running it on GPU and on 1 or 32 CPU's of a Grace-Hopper 200 machine, using the following options:
-
-```bash
-$mpiexec -n 1 julia --project ex19.jl -snes_monitor -snes_converged_reason -snes_monitor   -pc_type mg  -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi -ksp_monitor -log_view  -mg_levels_esteig_ksp_max_it 20  -mg_levels_esteig_ksp_max_it 20 -mg_levels_ksp_chebyshev_esteig 0,0.1,0,1.1 -mg_levels_ksp_max_it 3  -da_grid_x 513 -da_grid_y 513 -pc_mg_levels 6 
-```
-We performed tests in which we doubled the resolution in `x` and `y` while increasing the number of multigrid levels such that the coarse grid level has the same size in all cases.
-
-The results of the full solve include booting up Julia and computing the coloring pattern (which doesn't scale well).
-
-Below we report results for the inner solve itself (KSPSolve) on a GPU (with 1 MPI rank), and compare that with the results on CPU on 1 core and on 32 cores
-
-
-**KSPSolve** — time and throughput:
-
-| Resolution | GPU (s) | GPU GFlop/s | 1 core (s) | 1 core GFlop/s |
-|---|---|---|---|---|
-| 513²  |  0.116 | 144.3 |  4.337 |  4.1 |
-| 1025² |  0.299 | 249.5 | 19.10  |  3.9 |
-| 2049² |  1.118 | 295.5 | 89.76  |  3.6 |
-| 4097² |  4.540 | 312.4 | 422.2  |  3.3 |
-
-| Resolution | GPU (s) | GPU GFlop/s | 32 cores (s) | 32 cores GFlop/s |
-|---|---|---|---|---|
-| 513²  |  0.116 | 144.3 |  0.297 | 61.0 |
-| 1025² |  0.299 | 249.5 |  1.196 | 61.7 |
-| 2049² |  1.118 | 295.5 |  5.757 | 56.6 |
-| 4097² |  4.540 | 312.4 | 28.30  | 49.4 |
-
-
-**SNESSolve** — time and throughput:
-
-| Resolution | GPU (s) | GPU GFlop/s | 1 core (s) | 1 core GFlop/s |
-|---|---|---|---|---|
-| 513²  |  3.645 |  6.7 |  8.041 | 3.2 |
-| 1025² |  5.127 | 20.5 | 32.75  | 3.2 |
-| 2049² | 11.37  | 39.7 | 144.1  | 3.1 |
-| 4097² | 36.88  | 47.7 | 658.3  | 2.9 |
-
-| Resolution | GPU (s) | GPU GFlop/s | 32 cores (s) | 32 cores GFlop/s |
-|---|---|---|---|---|
-| 513²  |  3.645 |  6.7 |  2.118 | 12.3 |
-| 1025² |  5.127 | 20.5 |  3.698 | 28.2 |
-| 2049² | 11.37  | 39.7 | 10.57  | 42.3 |
-| 4097² | 36.88  | 47.7 | 43.58  | 43.2 |
-
-From this it is clear that the `KSPSolve` itself is very efficient on the GPU (and clearly beats the CPU), but that there is quite some overhead when we compare it with `SNESSolve` where this difference is not so large anymore.
-
-
-
-***GPU Utilisation Evidence — ex19.jl on GH200 (SM90)***
-
-Lets have a look in detail on whether the example actually runs on the GPU:
-
-All GPU runs use a CUDA-enabled PETSc build (cuSPARSE, cuBLAS) with KernelAbstractions.jl providing the residual kernel. The PETSc `GPU %F` column (fraction of flops executed on GPU) and the host↔device transfer logs provide direct evidence of efficient GPU utilisation.
-
-*1. Flop fraction on GPU*
-
-Nearly all floating point work executes on the GPU across all resolutions and all major solver phases:
-
-| Event | GPU %F |
-|---|---|
-| KSPSolve | 100% |
-| PCApply | 100% |
-| PCSetUp | 98–99% |
-| SNESSolve | 99–100% |
-
-At the kernel level, all key GMRES and multigrid operations run fully on the GPU: `MatMult`, `MatResidual`, `VecMAXPY`, `VecMDot`, `VecAXPBYCZ`, `VecAYPX`, `VecPointwiseMult`, `VecNormalize` all report 100% GPU %F.
-
-*2. Sparse matrix storage and transfers*
-
-System matrices are assembled on the host and uploaded once per Newton iteration via `MatCUSPARSECopyTo`, then all SpMV operations run in cuSPARSE format. Only 3 GpuToCpu copies occur per solve (one per Newton iteration), confirming matrices remain GPU-resident throughout.
-
-| Resolution | Matrix upload (MB) |
-|---|---|
-| 513²  |    495 |
-| 1025² |  1,990 |
-| 2049² |  7,950 |
-| 4097² | 31,800 |
-
-*3. Vector transfers*
-
-Vectors stay GPU-resident. The number of host↔device copies is small relative to the hundreds of thousands of vector operations performed:
-
-| Resolution | CpuToGpu count | CpuToGpu (MB) | GpuToCpu count | GpuToCpu (MB) |
-|---|---|---|---|---|
-| 513²  | 37 |    109 | 24 |    42 |
-| 1025² | 55 |    437 | 36 |   168 |
-| 2049² | 64 |  1,750 | 42 |   672 |
-| 4097² | 73 |  6,980 | 48 | 2,690 |
-
-*4. Residual evaluation (KernelAbstractions)*
-
-`MatFDColorApply` performs residual evaluations for the finite-difference Jacobian — reports 0% GPU %F in PETSc's profiler. This is expected: the residual kernel is launched by Julia's CUDA.jl runtime (via KernelAbstractions) and its flops are invisible to PETSc's event system. GPU execution is confirmed indirectly by the GpuToCpu transfer pattern in `MatFDColorApply`: PETSc hands off perturbed vectors, the KA kernel evaluates the residual on the GPU, and the result is returned.
+For GPU runs on many nodes with GPU-aware MPI, see [Performance and weak scalability](@ref) on the HPC page.

@@ -2,10 +2,11 @@
     save_vtk(vec::AbstractPetscVec, filename)
     save_vtk(vecs, filename)
 
-Write the global vector `vec` to a VTK unstructured-grid file (`.vtu`),
-readable by ParaView and VisIt.  Works for both serial and MPI runs; PETSc
-gathers all ranks into a single file.  The filename must end in `.vtu`.
-The mesh geometry is taken from the `DM` attached to `vec` by PETSc.
+Write the global vector `vec` to a VTK file, readable by ParaView and VisIt.
+Works for both serial and MPI runs; PETSc gathers all ranks into a single file.
+The mesh geometry is taken from the `DM` attached to `vec` by PETSc, and the
+extension of `filename` picks the format, which must suit that DM: `.vtu`
+(unstructured grid) for a `DMPlex`, `.vts` or `.vtr` for a `DMDA`.
 
 The second form takes any iterable of `AbstractPetscVec` and writes each as a
 separate point-data array in one file.  The field name shown in ParaView/VisIt

@@ -11,7 +11,7 @@
 # crashes is reported as a crash instead of ending the run. Each process solves two systems, an
 # SPD one and a saddle point, both with `ksp_type preonly` (the factorization alone) and with
 # `ksp_type gmres` around it, and compares with Julia's own sparse LU. The table this prints is
-# the one in docs/src/man/direct_solvers.md.
+# the one in docs/src/guide/direct_solvers.md.
 
 using MPI, PETSc, SparseArrays, LinearAlgebra, Printf
 

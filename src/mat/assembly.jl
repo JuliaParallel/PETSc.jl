@@ -1,5 +1,5 @@
 """
-    assemble!(A::PetscMat) 
+    assemble!(A::AbstractPetscMat)
 
 Assembles a PETSc matrix after setting values.
 """

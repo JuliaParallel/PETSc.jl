@@ -1,6 +1,6 @@
 #!/usr/bin/env julia
 #
-# The high-level API surface (docs/src/man/conventions.md, "The register").
+# The high-level API surface (docs/src/dev/conventions.md, "The register").
 #
 #   julia --project=. scripts/api_surface.jl --check
 #   julia --project=. scripts/api_surface.jl --sweeps

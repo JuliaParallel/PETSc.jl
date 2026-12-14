@@ -1,5 +1,5 @@
 # EXCLUDE FROM TESTING
-# Included by ex62b_sinking.jl and docs/src/man/dmplex.md, not run on its own.
+# Included by ex62b_sinking.jl and docs/src/highlevel/dmplex.md, not run on its own.
 
 """
     vtk_merge_tensor(fname, names...)

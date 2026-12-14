@@ -1,4 +1,4 @@
-# The C-name-to-Julia-name index page (docs/src/man/conventions.md, "Docstrings").
+# The C-name-to-Julia-name index page (docs/src/dev/conventions.md, "Docstrings").
 #
 # Renaming a thin wrapper costs discoverability: someone who knows
 # `PetscFECopyQuadrature` cannot grep for it once it is `copy_quadrature!`. Every
@@ -6,7 +6,7 @@
 # and this page is built from those entries at docs build time, so the lookup
 # table maintains itself and cannot drift from the docstrings.
 #
-# The page is generated, and `docs/src/man/api_index.md` is ignored by git.
+# The page is generated, and `docs/src/lowlevel/api_index.md` is ignored by git.
 
 # Every hand-written source file; `autowrapped/` is the generated layer, whose
 # docstrings name their own C function
@@ -118,7 +118,7 @@ function write_api_index(
             io,
             """
             The high-level interface renames PETSc's C functions to Julia
-            conventions (see the [API conventions](conventions.md)), which costs
+            conventions (see the [API conventions](../dev/conventions.md)), which costs
             discoverability: someone who knows `PetscFECopyQuadrature` cannot
             grep for it once it is `copy_quadrature!`. This page is the lookup
             table in the other direction.

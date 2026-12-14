@@ -58,7 +58,7 @@ function write_public(path)
         io,
         """
 #
-# The high-level API that is not exported (docs/src/man/conventions.md, "The `public` keyword").
+# The high-level API that is not exported (docs/src/dev/conventions.md, "The `public` keyword").
 # Julia 1.12 is the minimum supported version, so this is unconditional.
 
 """,

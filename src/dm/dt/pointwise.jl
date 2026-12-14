@@ -17,9 +17,9 @@
 #               aOff, aOff_x, a, a_t, a_x, t, x, numConstants, constants, out)
 #       out .= 4
 #   end
-#   const f0_ptr = PETSc.@residual_fn(petsclib, f0, Nf)        # outsz = Nf
-#   const f1_ptr = PETSc.@residual_fn(petsclib, f1, dim_*Nf)   # outsz = dim*Nf
-#   const g3_ptr = PETSc.@jacobian_fn(petsclib, g3, dim_*dim_) # outsz = dim² (Nf=1)
+#   const f0_ptr = PETSc.@residual_fn(petsclib, f0, 1)         # outsz = Nc (scalar field)
+#   const f1_ptr = PETSc.@residual_fn(petsclib, f1, dim_)      # outsz = Nc*dim
+#   const g3_ptr = PETSc.@jacobian_fn(petsclib, g3, dim_*dim_) # outsz = dim² (Nc=1)
 #
 # The wrapper's C pointer comes from an `@eval` at run time: within a single
 # top-level block the `@cfunction` is compiled before the wrapper exists.
@@ -116,8 +116,9 @@ PETSc's memory, so annotate the arguments as
 `AbstractVector` or not at all.
 
 `outsz` is an expression giving the output array length in terms of `dim_`,
-`Nf`, `NfAux`, or `numConstants` (e.g. `Nf` for `f0`-type functions,
-`dim_*Nf` for `f1`-type functions).
+`Nf`, `NfAux`, or `numConstants`. It is the number of components `Nc` of the
+field for `f0`-type functions and `Nc*dim_` for `f1`-type functions (e.g. `1`
+and `dim_` for a scalar field), not the number of fields `Nf`.
 
 User function signature:
 ```

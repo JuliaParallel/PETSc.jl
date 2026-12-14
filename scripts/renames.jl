@@ -1,4 +1,4 @@
-# The rename register for the v0.5 high-level API (docs/src/man/conventions.md, "The register").
+# The rename register for the v0.5 high-level API (docs/src/dev/conventions.md, "The register").
 #
 # This file is plain data and is edited by hand. src/public_names.jl, the `public`
 # declaration ("The `public` keyword"), is generated from it so that the two cannot drift apart.
@@ -16,7 +16,7 @@
 
 # ---------------------------------------------------------------------------
 # Renamed bindings, v0.4 => v0.5. The old names have no shims from v0.6; the
-# new names are public. The rename appendix of docs/src/man/upgrading.md follows it.
+# new names are public. The rename appendix of docs/src/guide/upgrading.md follows it.
 # ---------------------------------------------------------------------------
 
 const RENAMES = Pair{Symbol, Symbol}[

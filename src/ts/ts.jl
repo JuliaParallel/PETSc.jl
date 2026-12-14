@@ -217,7 +217,8 @@ function Base.show(io::IO, ts::AbstractTS{PetscLib}) where {PetscLib}
 end
 
 """
-    TS(petsclib, comm::MPI.Comm; prefix = "", options_at = :first_solve, options...)
+    TS(petsclib, comm::MPI.Comm; prefix = "", exact_final_time = TS_EXACTFINALTIME_MATCHSTEP,
+       options_at = :first_solve, options...)
 
 Create a PETSc time stepper on the communicator `comm`.
 
@@ -575,10 +576,10 @@ end
 """
     set_max_snes_failures!(ts::AbstractTS, n)
 
-Allow `n` failed nonlinear solves over the whole run before [`solve!`](@ref)
-stops with `TS_DIVERGED_NONLINEAR_SOLVE` in [`converged_reason`](@ref). A failed
+Stop [`solve!`](@ref) at the `n`th failed nonlinear solve of the run, with
+`TS_DIVERGED_NONLINEAR_SOLVE` in [`converged_reason`](@ref). Before that, a failed
 solve makes the adaptor retry the step with a smaller time step. The default
-is 1; `LibPETSc.PETSC_UNLIMITED` removes the limit. Returns `ts`.
+is 1, so the first failure stops the run; `LibPETSc.PETSC_UNLIMITED` removes the limit. Returns `ts`.
 
 A solve stopped by [`set_function_domain_error!`](@ref) does not count here:
 it rejects the step, which [`set_max_step_rejections!`](@ref) limits.
@@ -610,8 +611,10 @@ end
     set_error_if_step_fails!(ts::AbstractTS, flag::Bool)
 
 With `flag = true`, PETSc's default, a step that fails for good makes
-[`solve!`](@ref) and [`step!`](@ref) throw a `PetscError`. With `false` they
-return normally and [`converged_reason`](@ref) says why the run stopped, so
+[`solve!`](@ref) and [`step!`](@ref) throw: a [`ConvergenceError`](@ref), or a
+`PetscError` with `check = false`. With `false` PETSc raises no error: they
+still throw a `ConvergenceError` under `check = true`, and with `check = false`
+they return normally and [`converged_reason`](@ref) says why the run stopped, so
 check it. Returns `ts`.
 
 # External Links
@@ -859,9 +862,7 @@ end
 Integrate `ts`, starting from `u` and returning it. 
 The second form uses the solution vector already set on `ts` and returns `ts`.
 
-`u` is registered with `TSSetSolution` before the solve. 
-Passing it to `TSSolve` alone leaves the stepper reading an uninitialized solution vector,
-which the implicit methods see as an initial condition of zero.
+`u` is registered with `TSSetSolution` before the solve.
 
 The options passed to the [`TS`](@ref) constructor are applied at the first
 `setup!`, `solve!` or `step!` by default; its `options_at` keyword says when.
@@ -929,10 +930,11 @@ end
     reset!(ts::AbstractTS)
 
 Release the work vectors and matrices `ts` allocated, keeping the callbacks
-and the options.
+and the options. The solution vector and the per-component tolerances `vatol` and
+`vrtol` are dropped too, so `solve!(ts)` needs [`set_solution!`](@ref) again.
 
 The clock is not part of that state: the time and the step count survive, so
-set them with [`set_time!`](@ref) and [`set_max_time!`](@ref) before integrating again.
+set them with [`set_time!`](@ref) and [`set_step_number!`](@ref) before integrating again.
 
 # External Links
 $(doc_external("TS/TSReset"))

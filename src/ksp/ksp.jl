@@ -123,11 +123,11 @@ end
 
 
 """
-    KSP(petsclib, comm::MPI.Comm, A::SparseMatrixCSC; options...)
+    KSP(petsclib, comm::MPI.Comm, S::SparseMatrixCSC; options...)
 
-Create a [`KSP`](@ref) for the sparse matrix `A`, on `comm`, using the library
-`petsclib`. `A` is copied into a new PETSc matrix that the solver owns, so changing
-`A` afterwards does not change the solver. The keyword arguments are PETSc options,
+Create a [`KSP`](@ref) for the sparse matrix `S`, on `comm`, using the library
+`petsclib`. `S` is copied into a new PETSc matrix that the solver owns, so changing
+`S` afterwards does not change the solver. The keyword arguments are PETSc options,
 as for `KSP(A::AbstractPetscMat; options...)`.
 """
 KSP(petsclib, comm, S::SparseMatrixCSC; kwargs...) 

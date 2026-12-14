@@ -45,8 +45,8 @@ end
         dof_per_node::Integer;
         stencil_width::Integer = 1,
         stencil_type = :box,
-        points_per_proc::Tuple,
-        processors::Tuple,
+        points_per_proc::Union{Tuple, Nothing} = nothing,
+        processors = nothing,
         set_from_options::Bool = true,
         setup::Bool = true,
         prefix::AbstractString = "",
@@ -161,6 +161,8 @@ ndofs(da::DMDA{PetscLib}) where {PetscLib} = LibPETSc.DMDAGetDof(PetscLib, da)
 
 Returns an array with the same data as `Arr` but reshaped as an array that can
 be addressed with global indexing.
+
+`ndof` has a default only for a `DMDA`; pass it for a `DMStag`.
 """
 function reshape_local_array(
     Arr,
@@ -412,8 +414,8 @@ Get information about a DMDA.
 
 # Returns
 
-A `NamedTuple` with the following fields, all of them `N`-dimensional for an
-`N`-dimensional `DMDA`:
+A `NamedTuple` with the following fields; the tuple fields have `N` entries for
+an `N`-dimensional `DMDA`:
 - `dim`: Dimension of the `DMDA` (1, 2, or 3)
 - `global_size`: `NTuple{N,Int}` with the global dimensions in each direction
 - `procs`: `NTuple{N,Int}` with the number of MPI processes in each direction

@@ -30,7 +30,7 @@ end
 """
     set_field!(dm::AbstractPetscDM, field::Integer, fe; label = nothing)
 
-Attach `fe`, a `PetscFE` (or another discretization object), as the `field`-th
+Attach `fe`, a `PetscFE`, as the `field`-th
 field of `dm` (0-based field index, matching PETSc). `label` restricts the field
 to the points of a `DMLabel`; the default puts it on the whole mesh.
 
@@ -144,7 +144,7 @@ end
 Compute the L² error between the global vector `X` and the pointwise exact
 functions `funcs` (one per field, matching `PetscSimplePointFn` signature).
 `ctxs` is a matching vector of context pointers, or `nothing` to use `C_NULL`
-for every field.  Requires that [`set_exact_solution!`](@ref) has been called.
+for every field.
 
 `petsclib` is not an argument: the `dm` carries it as a type parameter.
 

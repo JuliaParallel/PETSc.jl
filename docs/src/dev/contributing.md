@@ -1,26 +1,22 @@
 # Contributing
 
-Contributions are highly welcome, in particular since only part of the PETSc functionality is currently being tested and has high-level interfaces. 
+Only part of PETSc has a high-level interface and tests, so there is plenty to do. You can help by:
 
-You can thus help in many ways:
-1) Add more examples
-2) Add new tests
-3) Update documentation
-4) Report bugs
-5) Add a high-level interface for unsupported features
-6) Keep the routines up to date with future PETSc versions
-7) Keep the precompiled binaries in [PETSc_jll](https://github.com/JuliaBinaryWrappers/PETSc_jll.jl) up to date.
+- adding examples or tests,
+- improving the documentation,
+- reporting bugs,
+- adding a high-level interface for a PETSc feature that lacks one,
+- keeping the wrappers up to date with new PETSc releases,
+- keeping the binaries in [PETSc_jll](https://github.com/JuliaBinaryWrappers/PETSc_jll.jl) up to date.
 
+Contributions go in as pull requests.
 
-#### Reporting bugs and asking questions
-Bug reports and feature requests go to the [GitHub issue tracker](https://github.com/JuliaParallel/PETSc.jl/issues). Questions can be asked there or on the [Julia Discourse](https://discourse.julialang.org) under the "Numerics" category.
+## Reporting bugs and asking questions
 
-#### Autowrappers
-The low-level `LibPETSc` wrappers are generated, once per PETSc release, by the maintainer-only generator in `wrapping/generator/`; see `wrapping/WRAPPING.md` for how it works and what to watch for. Never edit files in `src/autowrapped/` by hand.
+Bug reports and feature requests go to the [GitHub issue tracker](https://github.com/JuliaParallel/PETSc.jl/issues). Ask questions there or on the [Julia Discourse](https://discourse.julialang.org) under "Numerics".
 
-Make sure that the tests work!
+## Running the tests
 
-#### Running the tests
 The tests live in `test/`, one folder per group: `core` (initialization, handles, lifetimes, the API register), `vecmat`, `solvers`, `dm`, `lowlevel` (the generated `LibPETSc` wrappers), `examples` (the scripts in `examples/`, their results, and the manual's examples) and `mpi` (files run on 4 ranks). A new test file goes in its group's folder and is listed in that group's block in `test/runtests.jl`.
 
 The whole suite takes about 15 minutes. To run only some groups:
@@ -30,12 +26,15 @@ using Pkg
 Pkg.test("PETSc"; test_args = ["dm", "mpi"])
 ```
 
-#### Adding new functionality
-Please open a pull request to add any of the above contributions.
+## Adding functionality
 
-New high-level functions must follow the [API conventions](conventions.md). The low-level `LibPETSc` layer is exempt: it keeps the PETSc C names verbatim.
-#### Where the code lives
-The high-level code in `src/` has one directory per PETSc family, as in PETSc's own `src/`, so a new object gets a new file and existing files don't need splitting. Three rules place the code:
+New high-level functions follow the [API conventions](conventions.md). The low-level `LibPETSc` layer is exempt: it keeps the PETSc C names.
+
+The `LibPETSc` wrappers in `src/autowrapped/` are generated once per PETSc release; never edit them by hand. [Regenerating the wrappers](wrapping.md) explains the generator and where fixes go.
+
+## Where the code lives
+
+The high-level code in `src/` has one directory per PETSc family, as in PETSc's own `src/`, so a new object gets a new file. Three rules place the code:
 
 - One file per PETSc class (`vec/is.jl`, `mat/shell.jl`), plus one file per concern that several classes share (`vec/local_arrays.jl` for local-array checkout, used by every DM).
 - A function lives with the PETSc class whose C functions it calls: `project_function!(x, dm, …)` calls `DMProjectFunction`, so it is in `dm/fields.jl`, even though its first argument is a Vec.

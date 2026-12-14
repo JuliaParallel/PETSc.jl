@@ -21,7 +21,7 @@ The high-level surface is `names(PETSc; all = true)`, filtered to bindings whose
 
 The register is data rather than prose because three things read it: the `public` declaration in `src/public_names.jl` is generated from it, `scripts/audit.jl` takes its creator and destroyer name sets from it, and `--check` compares against it. Kept by hand, they drift.
 
-`scripts/api_surface.jl --sweeps` lists the functions that break the rules below: those taking `petsclib` first beside a dispatchable object, those returning a `NamedTuple`, the exports, readers returning a PETSc object without a `doc_borrowed` entry, and `!` functions that can return `nothing`. Read a count from the sweep, not from prose.
+`scripts/api_surface.jl --sweeps` lists the functions that break the rules below: those taking `petsclib` first beside a dispatchable object, those returning a `NamedTuple`, the exports, readers returning a PETSc object without a `doc_borrowed` entry, and `!` functions that can return `nothing`.
 
 **Internal helpers** may be renamed freely, with no shim. A leading underscore marks one thing only: an inner worker that shares its name with the wrapper around it, as `Base` does with `_growend!`. `_mul!` is the case here, and `_local_arrays` and `_restore_local_arrays!`, the per-backend workers the GPU extensions extend. It is not a visibility marker.
 
@@ -46,7 +46,7 @@ with_local_coordinate_array(f, dm)
 - PETSc single tokens: `ndofs`, `nextra`, `l2diff`, `nullspace`, `seqaij`, `seqdense`
 - Type accessors mirroring `Base.eltype`: `scalartype`, `inttype`, `realtype`
 
-The default requires no judgement and the exceptions are countable. That matters more than matching `Base`, which is itself split between `setindex!` and `set_zero_subnormals`.
+The default needs no judgment and the exceptions can be listed. That matters more than matching `Base`, which is itself split between `setindex!` and `set_zero_subnormals`.
 
 Never use `camelCase`. `PascalCase` means "this is a type", without exception (see [Types](#Types)).
 
@@ -401,7 +401,7 @@ A shim forwards only when the old call and the new one mean the same thing:
 | Argument dropped | keeps the argument, warns when it is passed |
 | Argument types unchanged, **meaning changed** | throws, naming the replacement |
 
-In the last row dispatch cannot tell the old call from the new one, and a forwarding shim corrupts data without a sound. Reconsider such a change first; if it survives, it throws rather than forwards.
+In the last row dispatch cannot tell the old call from the new one, and a forwarding shim would corrupt data with no warning. Reconsider such a change first; if it survives, it throws rather than forwards.
 
 Removing a shim must not turn a call into a silent no-op. The DM constructors pass unknown keywords on as PETSc options, so a removed keyword throws an `ArgumentError` instead of becoming an option nothing reads.
 

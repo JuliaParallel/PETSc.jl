@@ -15,7 +15,6 @@ Small helper classes used throughout PETSc:
 
 ```julia
 using PETSc, MPI
-MPI.Init()
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 

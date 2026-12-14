@@ -1,30 +1,33 @@
 # PC (Preconditioners) - Low-level Interface
 
-The PC (Preconditioner) component provides methods for preconditioning linear systems to accelerate the convergence of iterative solvers. Preconditioners are essential for efficiently solving large sparse linear systems with KSP.
+A PC preconditions a linear system so that an iterative KSP solver converges in fewer iterations.
 
 ## Overview
 
-Preconditioners transform the linear system $Ax = b$ into an equivalent system that is easier to solve iteratively. PETSc provides a wide variety of preconditioners:
+A preconditioner P approximates A, so that the system P⁻¹Ax = P⁻¹b is easier to solve iteratively than Ax = b. PETSc provides:
 
-- **Basic methods**: Jacobi, block Jacobi, SOR, ILU, ICC
-- **Multigrid**: Algebraic multigrid (GAMG, HYPRE BoomerAMG), geometric multigrid (MG)
-- **Domain decomposition**: Additive Schwarz (ASM), block Jacobi with local solves
-- **Direct solvers**: LU, Cholesky (using external packages like MUMPS, SuperLU, UMFPACK)
-- **Sparse approximations**: ILU(k), ICC(k), approximate inverses
-- **Physics-based**: Field-split, composite preconditioners for coupled systems
-- **Matrix-free**: Shell preconditioners for matrix-free implementations
+- **Basic methods**: Jacobi, block Jacobi, SOR, ILU(k), ICC(k)
+- **Multigrid**: algebraic multigrid (GAMG, HYPRE BoomerAMG) and geometric multigrid (MG)
+- **Domain decomposition**: additive Schwarz (ASM), block Jacobi with local solves
+- **Direct solvers**: LU and Cholesky, built in or through external packages such as MUMPS, SuperLU_DIST and UMFPACK
+- **Block preconditioners**: field split and composite preconditioners for coupled systems
+- **Matrix-free**: shell preconditioners with a user-supplied apply function
 
-The PC object can be used standalone or automatically by KSP during the solution process.
+A PC can be used on its own or through the KSP that owns it.
 
 ## Basic Usage
 
 ```julia
 using PETSc, MPI
 
-# Initialize MPI and PETSc
-MPI.Init()
+# Initialize PETSc
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
+
+# A small operator and vectors to apply the preconditioner to
+A = PetscMat(petsclib, [2.0 -1.0; -1.0 2.0])
+x_vec = PetscVec(petsclib, [1.0, 1.0])
+y_vec = PetscVec(petsclib, zeros(2))
 
 # Create a PC object
 pc = LibPETSc.PCCreate(petsclib, LibPETSc.PETSC_COMM_SELF)
@@ -32,12 +35,12 @@ pc = LibPETSc.PCCreate(petsclib, LibPETSc.PETSC_COMM_SELF)
 # Set the preconditioner type (a String or one of the LibPETSc.PC* constants)
 LibPETSc.PCSetType(petsclib, pc, LibPETSc.PCILU)
 
-# Set the operator matrix
-# LibPETSc.PCSetOperators(petsclib, pc, A, A)
+# Set the operator matrix (PCSetUp needs it)
+LibPETSc.PCSetOperators(petsclib, pc, A, A)
 
 # Configure preconditioner-specific options
 # For ILU: set fill level
-# LibPETSc.PCFactorSetLevels(petsclib, pc, 2)
+LibPETSc.PCFactorSetLevels(petsclib, pc, 2)
 
 # Set options from command line/options database
 LibPETSc.PCSetFromOptions(petsclib, pc)
@@ -45,20 +48,19 @@ LibPETSc.PCSetFromOptions(petsclib, pc)
 # Set up the preconditioner
 LibPETSc.PCSetUp(petsclib, pc)
 
-# Apply the preconditioner: y = P^{-1} x
-# LibPETSc.PCApply(petsclib, pc, x_vec, y_vec)
+# Apply the preconditioner: y = P⁻¹ x
+LibPETSc.PCApply(petsclib, pc, x_vec, y_vec)
 
 # Cleanup
 LibPETSc.PCDestroy(petsclib, pc)
+PETSc.destroy!(A); PETSc.destroy!(x_vec); PETSc.destroy!(y_vec)
 
-# Finalize PETSc and MPI
 PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## Integration with KSP
 
-Preconditioners are typically used with KSP solvers:
+Usually you configure the PC that a KSP owns:
 
 ```julia
 # Create KSP and get its PC (owned by the KSP)
@@ -83,37 +85,37 @@ Available through `PCSetType`:
 - `PCQR`: QR factorization
 
 ### Incomplete Factorizations
-- `PCILU`: Incomplete LU factorization
-- `PCICC`: Incomplete Cholesky factorization
-- Configure fill with `PCFactorSetLevels`
+- `PCILU`: incomplete LU factorization
+- `PCICC`: incomplete Cholesky factorization
+- Set the fill level with `PCFactorSetLevels`
 
 ### Iterative/Relaxation Methods
 - `PCJACOBI`: Jacobi (diagonal scaling)
-- `PCSOR`: Successive over-relaxation
-- `PCPBJACOBI`: Point-block Jacobi
-- `PCBJACOBI`: Block Jacobi with local solves
+- `PCSOR`: successive over-relaxation
+- `PCPBJACOBI`: point-block Jacobi
+- `PCBJACOBI`: block Jacobi with local solves
 
 ### Multigrid Methods
-- `PCMG`: Geometric multigrid
-- `PCGAMG`: Algebraic multigrid (PETSc's built-in)
+- `PCMG`: geometric multigrid
+- `PCGAMG`: algebraic multigrid (built into PETSc)
 - `PCHYPRE`: HYPRE preconditioners (BoomerAMG, ParaSails, etc.)
-- `PCML`: ML algebraic multigrid (Trilinos)
+- `PCML`: ML algebraic multigrid (Trilinos); needs a PETSc built with ML
 
 ### Domain Decomposition
-- `PCASM`: Additive Schwarz method
-- `PCGASM`: Generalized additive Schwarz
-- `PCBDDC`: Balancing domain decomposition by constraints
+- `PCASM`: additive Schwarz method
+- `PCGASM`: generalized additive Schwarz
+- `PCBDDC`: balancing domain decomposition by constraints
 
-### Physics-Based
-- `PCFIELDSPLIT`: Field-split for coupled systems
-- `PCLSC`: Least-squares commutators (for saddle-point problems)
-- `PCCOMPOSITE`: Combine multiple preconditioners
+### Block Preconditioners
+- `PCFIELDSPLIT`: field split for coupled systems
+- `PCLSC`: least-squares commutators (for saddle-point problems)
+- `PCCOMPOSITE`: combine several preconditioners
 
 ### Special Purpose
-- `PCSHELL`: User-defined shell preconditioner
-- `PCNONE`: No preconditioning (identity)
-- `PCKSP`: Use another KSP as preconditioner
-- `PCREDISTRIBUTE`: Redistribute matrix for better load balancing
+- `PCSHELL`: user-defined shell preconditioner
+- `PCNONE`: no preconditioning (identity)
+- `PCKSP`: use another KSP as the preconditioner
+- `PCREDISTRIBUTE`: redistribute the matrix for better load balance
 
 ## Multigrid Configuration
 
@@ -134,7 +136,7 @@ LibPETSc.PCGAMGSetThreshold(petsclib, pc, [0.0], 1)
 
 ## Field Split for Coupled Systems
 
-For systems with multiple fields (e.g., velocity-pressure):
+For systems with several fields (e.g., velocity and pressure):
 ```julia
 LibPETSc.PCSetType(petsclib, pc, LibPETSc.PCFIELDSPLIT)
 LibPETSc.PCFieldSplitSetType(petsclib, pc, LibPETSc.PC_COMPOSITE_SCHUR)
@@ -146,22 +148,15 @@ LibPETSc.PCFieldSplitSetType(petsclib, pc, LibPETSc.PC_COMPOSITE_SCHUR)
 
 ## External Solver Packages
 
-PETSc can use external direct solver packages:
-- **MUMPS**: Parallel direct solver
-- **SuperLU**: Sparse direct solver
-- **UMFPACK**: Unsymmetric multifrontal solver
-- **Pardiso**: Intel MKL parallel direct solver
-- **STRUMPACK**: Structured sparse solver
-
-Set via `PCFactorSetMatSolverType` after choosing `PCLU` or `PCCHOLESKY`.
+After choosing `PCLU` or `PCCHOLESKY`, `PCFactorSetMatSolverType` selects the package that factors the matrix. The prebuilt `Float64` binaries include MUMPS, SuperLU_DIST and the SuiteSparse solvers (UMFPACK, CHOLMOD, KLU). Other packages, such as MKL Pardiso or STRUMPACK, need a [custom PETSc build](@ref "Using a custom PETSc build").
 
 ## Performance Considerations
 
-- **Jacobi/Block Jacobi**: Fast to apply, limited effectiveness
-- **ILU/ICC**: Good for moderately difficult problems, configure fill with `PCFactorSetLevels`
-- **AMG**: Excellent for elliptic PDEs, automatic coarse grid construction
-- **Direct solvers**: Robust but memory-intensive for large 3D problems
-- **Field split**: Essential for coupled multi-physics problems
+- **Jacobi/Block Jacobi**: cheap to apply, but iteration counts grow quickly with problem size
+- **ILU/ICC**: work for moderately hard problems; set the fill with `PCFactorSetLevels`
+- **AMG**: suited to elliptic PDEs; builds the coarse grids from the matrix
+- **Direct solvers**: robust, but memory use grows fast for large 3D problems
+- **Field split**: the usual choice for coupled multiphysics problems
 
 ## Function Reference
 

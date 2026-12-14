@@ -1,18 +1,14 @@
 # PetscObject, Logging and Devices - Low-level Interface
 
-- **PetscObject**: operations shared by every PETSc object (names, options prefixes,
-  reference counting, composed objects, `PetscObjectGetComm`). Any Julia handle
-  (`PetscVec`, `PetscMat`, `KSP`, ...) is accepted where a `PetscObject` is expected.
+- **PetscObject**: operations shared by every PETSc object (names, options prefixes, reference counting, composed objects, `PetscObjectGetComm`). Any Julia handle (`PetscVec`, `PetscMat`, `KSP`, ...) is accepted where a `PetscObject` is expected.
 - **PetscLog**: performance logging with stages and events (`-log_view`).
 - **PetscDevice**: GPU device and stream management (`PetscDeviceContext`).
-- **PetscContainer**, **PetscFunctionList**, **PetscDLLibrary**: attaching user data to
-  objects, registering implementations and loading shared libraries.
+- **PetscContainer**, **PetscFunctionList**, **PetscDLLibrary**: attaching user data to objects, registering implementations and loading shared libraries.
 
 ## Basic Usage
 
 ```julia
 using PETSc, MPI
-MPI.Init()
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
@@ -36,8 +32,7 @@ LibPETSc.VecDestroy(petsclib, v)
 PETSc.finalize(petsclib)
 ```
 
-`PetscLogEventBegin`/`PetscLogEventEnd` are C macros and have no wrapper; time your own code
-with stages, or pass `-log_view` on the command line to get PETSc's own event timings.
+`PetscLogEventBegin` and `PetscLogEventEnd` are C macros and have no wrapper. Time your own code with stages, or pass `-log_view` on the command line to get PETSc's own event timings.
 
 ## Function Reference
 

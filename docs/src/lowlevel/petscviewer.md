@@ -1,23 +1,23 @@
 # PetscViewer - Low-level Interface
 
-The PetscViewer component provides flexible I/O capabilities for visualizing and saving PETSc objects, including vectors, matrices, and other data structures. Viewers support multiple output formats for analysis, debugging, and post-processing.
+A `PetscViewer` writes PETSc objects (vectors, matrices, meshes, solvers) to the screen or to files, and reads vectors and matrices back from files.
 
 ## Overview
 
-PETSc viewers enable:
-- **Text output**: ASCII formatted data for debugging
-- **Binary I/O**: Efficient storage and checkpointing
-- **Visualization**: Integration with visualization tools (VTK, HDF5, MATLAB)
-- **Monitoring**: Runtime inspection of solver progress
-- **Logging**: Recording solver statistics and performance data
+Viewers are used for:
+- **Text output**: human-readable output for debugging
+- **Binary I/O**: compact storage and checkpointing
+- **Visualization**: files for external tools (VTK, HDF5, MATLAB)
+- **Monitoring**: printing solver progress at run time
+- **Logging**: printing solver statistics and performance data
 
-Available viewer types:
-- **PETSCVIEWERASCII**: Human-readable text output
-- **PETSCVIEWERBINARY**: Platform-independent binary format
-- **PETSCVIEWERVTK**: VTK format for ParaView, VisIt
-- **PETSCVIEWERHDF5**: HDF5 hierarchical data format
-- **PETSCVIEWERDRAW**: X-window graphics (2D plots, contours)
-- **PETSCVIEWERSOCKET**: Network streaming to MATLAB, Python
+Viewer types:
+- **PETSCVIEWERASCII**: human-readable text
+- **PETSCVIEWERBINARY**: PETSc's platform-independent binary format
+- **PETSCVIEWERVTK**: VTK files for ParaView and VisIt
+- **PETSCVIEWERHDF5**: HDF5 files
+- **PETSCVIEWERDRAW**: X11 graphics (2D plots, contours)
+- **PETSCVIEWERSOCKET**: streaming over a socket to MATLAB or Python
 - **PETSCVIEWERMATLAB**: MATLAB-compatible output
 
 ## Basic Usage
@@ -25,12 +25,11 @@ Available viewer types:
 ```julia
 using PETSc, MPI
 
-# Initialize MPI and PETSc
-MPI.Init()
+# Initialize PETSc
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
-# Create a viewer for ASCII output to stdout
+# ASCII viewer; with no file name set it prints to stdout
 viewer = LibPETSc.PetscViewerCreate(petsclib, LibPETSc.PETSC_COMM_SELF)
 LibPETSc.PetscViewerSetType(petsclib, viewer, LibPETSc.PETSCVIEWERASCII)
 LibPETSc.PetscViewerFileSetMode(petsclib, viewer, LibPETSc.FILE_MODE_WRITE)
@@ -38,29 +37,20 @@ LibPETSc.PetscViewerFileSetMode(petsclib, viewer, LibPETSc.FILE_MODE_WRITE)
 # View a vector
 # LibPETSc.VecView(petsclib, vec, viewer)
 
-# View a matrix  
+# View a matrix
 # LibPETSc.MatView(petsclib, mat, viewer)
 
 # Cleanup
 LibPETSc.PetscViewerDestroy(petsclib, viewer)
 
-# Finalize PETSc and MPI
 PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## Convenience Functions
 
-For commonly used viewers, PETSc.jl provides convenience functions:
+PETSc.jl wraps PETSc's predefined stdout and stderr viewers as functions:
 
 ```julia
-using PETSc, MPI
-
-# Initialize MPI and PETSc
-MPI.Init()
-petsclib = PETSc.getlib()
-PETSc.initialize(petsclib)
-
 # Get stdout viewer (single process)
 viewer_stdout_self = LibPETSc.PETSC_VIEWER_STDOUT_SELF(petsclib)
 
@@ -73,13 +63,10 @@ viewer_stderr_self = LibPETSc.PETSC_VIEWER_STDERR_SELF(petsclib)
 # Get stderr viewer (all processes)
 viewer_stderr_world = LibPETSc.PETSC_VIEWER_STDERR_WORLD(petsclib)
 
-# Finalize PETSc and MPI
-PETSc.finalize(petsclib)
-MPI.Finalize()
-
 # Use them to view objects
 # LibPETSc.VecView(petsclib, vec, viewer_stdout_self)
 # LibPETSc.MatView(petsclib, mat, viewer_stderr_world)
+# LibPETSc.VecView(petsclib, vec, LibPETSc.PETSC_VIEWER_STDOUT_WORLD(petsclib))
 ```
 
 ## Output to Files
@@ -97,10 +84,6 @@ LibPETSc.PetscViewerPushFormat(petsclib, viewer, LibPETSc.PETSC_VIEWER_ASCII_MAT
 # LibPETSc.MatView(petsclib, mat, viewer)
 
 LibPETSc.PetscViewerDestroy(petsclib, viewer)
-
-# Finalize PETSc and MPI
-PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ### Binary File Output
@@ -117,10 +100,6 @@ viewer = LibPETSc.PetscViewerBinaryOpen(petsclib, MPI.COMM_WORLD, "checkpoint.da
 # LibPETSc.MatView(petsclib, mat, viewer)
 
 LibPETSc.PetscViewerDestroy(petsclib, viewer)
-
-# Finalize PETSc and MPI
-PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ### Loading from Binary Files
@@ -135,10 +114,6 @@ vec = LibPETSc.VecCreate(petsclib, MPI.COMM_WORLD)
 LibPETSc.VecLoad(petsclib, vec, viewer)
 
 LibPETSc.PetscViewerDestroy(petsclib, viewer)
-
-# Finalize PETSc and MPI
-PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## Visualization Formats
@@ -155,16 +130,12 @@ viewer = LibPETSc.PetscViewerVTKOpen(petsclib, MPI.COMM_WORLD, "solution.vtu",
 # LibPETSc.VecView(petsclib, solution, viewer)
 
 LibPETSc.PetscViewerDestroy(petsclib, viewer)
-
-# Finalize PETSc and MPI
-PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ### HDF5 Output
 
 ```julia
-# Create HDF5 viewer for hierarchical data
+# Create HDF5 viewer
 viewer = LibPETSc.PetscViewerHDF5Open(petsclib, MPI.COMM_WORLD, "data.h5",
                                       LibPETSc.FILE_MODE_WRITE)
 
@@ -174,46 +145,24 @@ LibPETSc.PetscViewerHDF5PushGroup(petsclib, viewer, "/timestep_001")
 LibPETSc.PetscViewerHDF5PopGroup(petsclib, viewer)
 
 LibPETSc.PetscViewerDestroy(petsclib, viewer)
-
-# Finalize PETSc and MPI
-PETSc.finalize(petsclib)
-MPI.Finalize()
-```
-
-## Standard Viewers
-
-PETSc provides predefined viewers:
-
-```julia
-# Standard output
-LibPETSc.PETSC_VIEWER_STDOUT_SELF(petsclib)
-LibPETSc.PETSC_VIEWER_STDOUT_WORLD(petsclib)
-
-# Standard error
-LibPETSc.PETSC_VIEWER_STDERR_SELF(petsclib)
-LibPETSc.PETSC_VIEWER_STDERR_WORLD(petsclib)
-
-# Example: view to stdout
-# LibPETSc.VecView(petsclib, vec, LibPETSc.PETSC_VIEWER_STDOUT_WORLD(petsclib))
 ```
 
 ## Format Options
 
-Control output detail with `PetscViewerPushFormat`:
+`PetscViewerPushFormat` sets how much detail a viewer prints:
 
-- **PETSC_VIEWER_DEFAULT**: Standard format
+- **PETSC_VIEWER_DEFAULT**: standard format
 - **PETSC_VIEWER_ASCII_MATLAB**: MATLAB-compatible format
-- **PETSC_VIEWER_ASCII_DENSE**: Dense matrix format
-- **PETSC_VIEWER_ASCII_INFO**: Summary information only
-- **PETSC_VIEWER_ASCII_INFO_DETAIL**: Detailed information
+- **PETSC_VIEWER_ASCII_DENSE**: dense matrix format
+- **PETSC_VIEWER_ASCII_INFO**: summary information only
+- **PETSC_VIEWER_ASCII_INFO_DETAIL**: detailed information
 
 ## Draw Viewer (Graphics)
 
-For interactive 2D visualization:
+For 2D plots in an X11 window:
 
 ```julia
-# Create draw viewer (X-window)
-# display "" selects the default display
+# Create draw viewer; display "" selects the default display
 viewer = LibPETSc.PetscViewerDrawOpen(petsclib, LibPETSc.PETSC_COMM_SELF, "", "Plot",
                                       Cint(0), Cint(0), Cint(600), Cint(600))
 
@@ -224,15 +173,11 @@ viewer = LibPETSc.PetscViewerDrawOpen(petsclib, LibPETSc.PETSC_COMM_SELF, "", "P
 # LibPETSc.MatView(petsclib, mat, viewer)
 
 LibPETSc.PetscViewerDestroy(petsclib, viewer)
-
-# Finalize PETSc and MPI
-PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## Socket Viewer (MATLAB/Python)
 
-Stream data to external tools:
+Stream data to a program listening on a socket:
 
 ```julia
 # Create socket viewer
@@ -242,15 +187,11 @@ viewer = LibPETSc.PetscViewerSocketOpen(petsclib, MPI.COMM_WORLD, "localhost", C
 # LibPETSc.VecView(petsclib, vec, viewer)
 
 LibPETSc.PetscViewerDestroy(petsclib, viewer)
-
-# Finalize PETSc and MPI
-PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## Monitoring Convergence
 
-Viewers are used with KSP/SNES monitors:
+PETSc's built-in monitors (`-ksp_monitor`, `-snes_monitor`) print through viewers. To receive the residuals in Julia, register a callback instead:
 
 ```julia
 # Monitor KSP residuals with a Julia callback (see the KSP page for the callback signature)

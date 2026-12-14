@@ -1,8 +1,6 @@
 # PetscOptions (Options Database) - Low-level Interface
 
-The options database holds the `-ksp_type gmres`-style settings PETSc objects read in their
-`SetFromOptions` calls. The high-level `PETSc.PetscOptions` type (see [Utilities](../highlevel/utilities.md))
-covers the common cases; the functions here give full control.
+The options database holds the `-ksp_type gmres`-style settings that PETSc objects read in their `SetFromOptions` calls. The high-level `PETSc.PetscOptions` type (see [Utilities](../highlevel/utilities.md)) covers the common cases; the functions here expose the whole C API.
 
 A `PetscOptions` handle with a NULL pointer denotes the global options database.
 
@@ -10,7 +8,6 @@ A `PetscOptions` handle with a NULL pointer denotes the global options database.
 
 ```julia
 using PETSc, MPI
-MPI.Init()
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
@@ -26,8 +23,7 @@ LibPETSc.PetscOptionsClearValue(petsclib, opts, "-ksp_max_it")
 PETSc.finalize(petsclib)
 ```
 
-`pre` is an optional prefix (`"mg_levels_"`), `""` for none. The `PetscOptionsGet*` functions
-return the value and a `PetscBool` telling whether the option was set.
+The third argument of the `PetscOptionsGet*` and `PetscOptionsHasName` calls is an options prefix (`"mg_levels_"`), or `""` for none. The `PetscOptionsGet*` functions return the value and a `PetscBool` that says whether the option was set.
 
 ## Function Reference
 

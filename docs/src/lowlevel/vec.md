@@ -1,25 +1,25 @@
 # Vec - Low-level Interface
 
-This page documents the low-level, automatically wrapped PETSc Vec functions available through `LibPETSc`. These functions provide direct access to the PETSc C API.
+This page lists the generated `LibPETSc` wrappers of the PETSc Vec functions.
 
-For the high-level Julia interface, see [Vec](@ref).
+The high-level interface is on the [Vec](../highlevel/vec.md) page.
 
 ## Overview
 
-The Vec interface includes:
-- **Core Vec operations**: Creation, manipulation, and mathematical operations on vectors (~186 functions in `Vec_wrappers.jl`)
-- **Vec utilities**: Scatter operations, FFTW integration, and advanced vector operations (~76 functions in `Vecs_wrappers.jl`)
-- **VecTagger**: Tools for tagging/marking vector elements based on criteria (~31 functions in `VecTagger_wrappers.jl`)
+The functions come from three files:
+- `Vec_wrappers.jl`: creating vectors, setting and getting values, and vector arithmetic
+- `Vecs_wrappers.jl`: scatters, FFTW integration and further vector operations
+- `VecTagger_wrappers.jl`: VecTagger, which selects vector entries that meet a criterion
 
 ## Usage
 
-All low-level Vec functions require a `petsclib` parameter as the first argument:
+Every function takes a `petsclib` as its first argument:
 
 ```julia
 using PETSc
 
 # Get the library instance
-petsclib = PETSc.petsclibs[1]
+petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
 # Get PETSc types
@@ -35,8 +35,8 @@ LibPETSc.VecSetFromOptions(petsclib, vec)
 LibPETSc.VecSet(petsclib, vec, 1.0)
 
 # Query the vector
-size = LibPETSc.VecGetSize(petsclib, vec)
-println("Vector size: $size")
+n = LibPETSc.VecGetSize(petsclib, vec)
+println("Vector size: $n")
 
 # Get values (0-based indexing!)
 idx = PetscInt(0)

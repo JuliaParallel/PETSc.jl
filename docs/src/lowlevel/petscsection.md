@@ -1,17 +1,17 @@
 # PetscSection - Low-level Interface
 
-The PetscSection component provides a flexible mechanism for describing the layout of degrees of freedom (DOFs) in a discretization, particularly for finite element methods and other multi-field problems where different points have different numbers of DOFs.
+A `PetscSection` describes the layout of degrees of freedom (DOFs) over the points of a mesh. It is used for finite elements and other multi-field problems where different points carry different numbers of DOFs.
 
 ## Overview
 
 PetscSection is used to:
-- **Define DOF layouts**: Specify how many DOFs exist at each point (vertex, edge, face, cell)
-- **Multi-field problems**: Handle systems with multiple variables per point
-- **Local-to-global mapping**: Convert between local and global numbering
-- **FEM discretizations**: Manage DOF distributions for finite elements
-- **DM integration**: Work with DM objects for mesh-based computations
+- **Define DOF layouts**: how many DOFs sit on each point (vertex, edge, face, cell)
+- **Handle multiple fields**: several variables per point
+- **Map local to global**: convert between local and global numbering
+- **Lay out FEM discretizations**: the DOF distribution of finite elements
+- **Work with a DM**: the layout behind mesh-based vectors and matrices
 
-A section maps from points (mesh entities like vertices, cells) to DOF ranges, answering:
+A section maps each point (a mesh entity such as a vertex or cell) to a range of DOFs. It answers:
 - How many DOFs are at point `p`?
 - What is the offset of the DOFs for point `p`?
 - Which field do specific DOFs belong to?
@@ -21,8 +21,7 @@ A section maps from points (mesh entities like vertices, cells) to DOF ranges, a
 ```julia
 using PETSc, MPI
 
-# Initialize MPI and PETSc
-MPI.Init()
+# Initialize PETSc
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 PetscInt = petsclib.PetscInt
@@ -57,12 +56,19 @@ println("Total storage size: ", storage_size)
 LibPETSc.PetscSectionDestroy(petsclib, section)
 
 PETSc.finalize(petsclib)
-MPI.Finalize()
+```
+
+This prints:
+
+```
+DOF count for point 5: 2
+Offset for point 5: 6
+Total storage size: 16
 ```
 
 ## Multi-Field Sections
 
-For problems with multiple fields (e.g., velocity + pressure):
+For problems with several fields (for example velocity and pressure):
 
 ```julia
 # Create section with 2 fields
@@ -93,7 +99,7 @@ LibPETSc.PetscSectionSetUp(petsclib, section)
 
 ## Constrained DOFs
 
-Mark certain DOFs as constrained (e.g., for boundary conditions):
+Mark DOFs as constrained, for example by Dirichlet boundary conditions:
 
 ```julia
 # Set chart and DOFs, then before PetscSectionSetUp:
@@ -112,7 +118,7 @@ LibPETSc.PetscSectionGetConstrainedStorageSize(petsclib, section)
 
 ## Integration with DM
 
-Sections are commonly used with DM objects:
+A DM holds a local and a global section:
 
 ```julia
 # Get the local (ghosted) section of a DM; the DM owns it
@@ -130,15 +136,14 @@ global_section = LibPETSc.DMGetGlobalSection(petsclib, dm)
 ### 1. FEM Discretization
 
 ```julia
-# Create section for Q1 finite elements on structured grid
-# - Vertices: 1 DOF each
-# - Cells: 0 DOFs
+# Section for P1/Q1 elements on a DMPlex: 1 DOF per vertex, none on other points
+pStart, pEnd = LibPETSc.DMPlexGetChart(petsclib, dm)
+vStart, vEnd = LibPETSc.DMPlexGetDepthStratum(petsclib, dm, 0)  # vertices are depth 0
 
 section = LibPETSc.PetscSectionCreate(petsclib, comm)
 
-LibPETSc.PetscSectionSetChart(petsclib, section, vStart, cEnd)
+LibPETSc.PetscSectionSetChart(petsclib, section, pStart, pEnd)
 
-# Set DOFs (vStart to vEnd are vertices, vEnd to cEnd are cells)
 for v in vStart:vEnd-1
     LibPETSc.PetscSectionSetDof(petsclib, section, v, 1)
 end
@@ -148,7 +153,7 @@ LibPETSc.PetscSectionSetUp(petsclib, section)
 
 ### 2. Point Closure
 
-Get all DOFs in the closure of a point (point + its boundary):
+Get all DOFs in the closure of a point (the point and its boundary):
 
 ```julia
 # Get the closure of a cell: `closure` holds 2 * npoints entries, (point, orientation) pairs
@@ -175,16 +180,12 @@ num_fields = LibPETSc.PetscSectionGetNumFields(petsclib, section)
 # Get field components
 components = LibPETSc.PetscSectionGetFieldComponents(petsclib, section, field)
 
-# Get field name (returns String directly)
+# Get field name (returns a String)
 name = LibPETSc.PetscSectionGetFieldName(petsclib, section, field)
 
 # Get maximum DOF count across all points
 max_dof = LibPETSc.PetscSectionGetMaxDof(petsclib, section)
-```
 
-## Cloning and Permutation
-
-```julia
 # Clone a section
 new_section = LibPETSc.PetscSectionClone(petsclib, section)
 ```

@@ -1,35 +1,34 @@
 # Low-Level Interface (LibPETSc)
 
-PETSc.jl provides two ways to interact with the PETSc library:
+PETSc.jl gives you two ways to call PETSc:
 
-1. **High-level interface**: Julia-friendly wrappers that handle memory management, use 1-based indexing, and provide convenient syntax (e.g., `A[1,2] = 3.0`)
-2. **Low-level interface** (`LibPETSc`): Direct access to nearly the entire PETSc C API (~13,000+ functions)
+1. **High-level interface**: Julia wrappers that manage memory, use 1-based indexing and support Julia syntax such as `A[1,2] = 3.0`.
+2. **Low-level interface** (`LibPETSc`): direct wrappers of most of the PETSc C API.
 
-This guide focuses on the low-level interface.
+This section covers the low-level interface.
 
 ## When to Use the Low-Level Interface
 
-Use the low-level `LibPETSc` interface when:
+Use `LibPETSc` when:
 
-- You need PETSc functionality not yet wrapped in the high-level interface
-- You're porting existing PETSc C/Fortran code to Julia
-- You need fine-grained control over PETSc objects
-- You want to access advanced or experimental PETSc features
-- Performance-critical code requires eliminating Julia wrapper overhead
+- you need PETSc functionality the high-level interface doesn't wrap
+- you're porting PETSc C or Fortran code to Julia
+- you need full control over how PETSc objects are created and configured
+- you want advanced or experimental PETSc features
 
-For most common tasks (creating vectors/matrices, solving linear systems), the high-level interface is recommended.
+For common tasks (creating vectors and matrices, solving linear systems), use the high-level interface.
 
 ## Basic Usage Pattern
 
-The low-level interface follows the PETSc C API closely. All functions require a `petsclib` parameter as the first argument:
+The low-level interface follows the PETSc C API closely. Every function takes a `petsclib` as its first argument:
 
 ```julia
 using PETSc
 
-# Get a library instance (usually you'll use the first one)
-petsclib = PETSc.petsclibs[1]
+# The library instance for Float64 scalars and Int64 indices
+petsclib = PETSc.getlib()
 
-# Initialize PETSc
+# Initialize PETSc; this also initializes MPI if needed
 PETSc.initialize(petsclib)
 
 # Create and use PETSc objects
@@ -51,11 +50,11 @@ PETSc.finalize(petsclib)
 
 ### 1. The `petsclib` Parameter
 
-Every low-level function requires a `petsclib` instance. This specifies which PETSc library variant to use (e.g., Float64 vs Float32, Int32 vs Int64):
+Every low-level function takes a `petsclib` instance. It selects the PETSc library build to call, which fixes the scalar and integer types (for example Float64 vs Float32, Int32 vs Int64):
 
 ```julia
-# Default libraries available (uses prebuilt PETSc binaries)
-petsclib = PETSc.petsclibs[1]  # Usually Float64, Int64
+# Library from the prebuilt PETSc binaries: Float64 scalars, Int64 indices
+petsclib = PETSc.getlib()
 
 # Access the scalar and integer types
 PetscScalar = petsclib.PetscScalar  # The floating-point type (e.g., Float64)
@@ -65,11 +64,11 @@ PetscReal = petsclib.PetscReal      # The real type (real part of PetscScalar)
 
 To use your own PETSc build instead of the prebuilt binaries, see [Using a custom PETSc build](@ref).
 
-**Important notes for custom builds:**
-- The library must be compiled as a dynamic/shared library (`libpetsc.so` / `.dylib`)
-- `PetscScalar` and `PetscInt` must match how your PETSc was configured
-- Your PETSc must be linked against the same MPI that `MPI.jl` uses
-- You can check available precompiled libraries with `[PETSc.petsclibs...]`
+**Requirements for custom builds:**
+- The library must be built as a shared library (`libpetsc.so` / `.dylib`).
+- `PetscScalar` and `PetscInt` must match how your PETSc was configured.
+- Your PETSc must be linked against the same MPI that `MPI.jl` uses.
+- `[PETSc.petsclibs...]` lists the available libraries.
 
 ```@docs
 PETSc.LibPETSc
@@ -79,12 +78,12 @@ PETSc.LibPETSc.getlib
 
 ### 2. Zero-Based Indexing
 
-**Important**: The low-level interface uses 0-based indexing (C convention), while Julia uses 1-based indexing:
+The low-level interface uses 0-based indices (the C convention); the high-level interface uses Julia's 1-based indices:
 
 ```julia
 # Low-level (0-based)
 indices = PetscInt[0, 1, 2]  # First three elements
-LibPETSc.VecSetValues(petsclib, vec, 3, indices, values, INSERT_VALUES)
+LibPETSc.VecSetValues(petsclib, vec, 3, indices, values, LibPETSc.INSERT_VALUES)
 
 # High-level (1-based)
 vec[1] = value  # First element
@@ -92,21 +91,20 @@ vec[1] = value  # First element
 
 ### 3. Error Handling
 
-Low-level functions return `PetscErrorCode`. Use the `@chk` macro to check for errors:
+The wrappers check PETSc's error code and throw a `LibPETSc.PetscError` when it is nonzero. Outputs come back as return values (for example `VecCreate` returns the new vector), not through `Ref` arguments.
+
+When you `ccall` a PETSc function yourself, wrap the call in `@chk` to get the same check:
 
 ```julia
 using PETSc.LibPETSc: @chk
 
-err = LibPETSc.VecCreate(petsclib, MPI.COMM_SELF)
-@chk err  # Throws an error if PETSc returned non-zero
+@chk ccall((:VecSet, petsclib.petsc_library), LibPETSc.PetscErrorCode,
+           (LibPETSc.CVec, PetscScalar), vec, 2.0)
 ```
 
 ### 4. String-valued types
 
-PETSc "string enums" such as `PCType`, `KSPType` or `MatType` are C strings
-(`typedef const char *PCType`). Every wrapper that takes one accepts a Julia `String`,
-and every `XGetType` returns a `String`. The registered names are available as constants
-in `LibPETSc`, so both spellings below are equivalent:
+PETSc "string enums" such as `PCType`, `KSPType` or `MatType` are C strings (`typedef const char *PCType`). Every wrapper that takes one accepts a Julia `String`, and every `XGetType` returns a `String`. The registered names are available as constants in `LibPETSc`, so both spellings below are equivalent:
 
 ```julia
 LibPETSc.MatSetType(petsclib, mat, "seqaij")
@@ -120,11 +118,9 @@ LibPETSc.PetscViewerSetType(petsclib, viewer, LibPETSc.PETSCVIEWERASCII)
 LibPETSc.KSPGetType(petsclib, ksp) == LibPETSc.KSPGMRES   # true
 ```
 
-Most wrapper functions already include error checking, but when calling C functions directly, use `@chk`.
-
 ### 5. Memory Management
 
-PETSc objects created with `Create` functions must be destroyed with corresponding `Destroy` functions:
+Objects created with a `Create` function must be destroyed with the matching `Destroy` function:
 
 ```julia
 # Create
@@ -137,7 +133,7 @@ LibPETSc.MatSetSizes(petsclib, mat, m_local, n_local, m_global, n_global)
 LibPETSc.MatDestroy(petsclib, mat)
 ```
 
-For serial (single-process) objects, the high-level interface handles this automatically via finalizers.
+Objects made by the high-level constructors on a single-process communicator get a finalizer that destroys them. Objects from `LibPETSc` `Create` calls don't.
 
 `PETSc.destroy!` works on every handle, including the ones with no high-level layer (`IS`, `AO`, `PF`, `Tao`). Unlike the raw `Destroy` call, it does nothing on a borrowed handle (see `PETSc.owns`), and it is safe to call twice or after a `finalize`/`initialize` cycle. `length(is)` is an index set's global size.
 
@@ -160,11 +156,11 @@ PETSc.LibPETSc.PetscArray
 
 ### 6. Assembly
 
-After setting values in vectors or matrices, you must call assembly functions:
+After setting values in a vector or matrix, assemble it:
 
 ```julia
 # Set values
-LibPETSc.VecSetValues(petsclib, vec, n, indices, values, INSERT_VALUES)
+LibPETSc.VecSetValues(petsclib, vec, n, indices, values, LibPETSc.INSERT_VALUES)
 
 # Assemble
 LibPETSc.VecAssemblyBegin(petsclib, vec)
@@ -176,7 +172,7 @@ LibPETSc.VecAssemblyEnd(petsclib, vec)
 ### Creating and Filling a Vector
 
 ```julia
-petsclib = PETSc.petsclibs[1]
+petsclib = PETSc.getlib()
 PetscInt = petsclib.PetscInt
 PetscScalar = petsclib.PetscScalar
 
@@ -189,7 +185,7 @@ LibPETSc.VecSetFromOptions(petsclib, vec)
 # Set values (0-based indices!)
 indices = PetscInt[0, 1, 2, 3, 4]
 values = PetscScalar[1.0, 2.0, 3.0, 4.0, 5.0]
-LibPETSc.VecSetValues(petsclib, vec, 5, indices, values, INSERT_VALUES)
+LibPETSc.VecSetValues(petsclib, vec, 5, indices, values, LibPETSc.INSERT_VALUES)
 
 # Assemble
 LibPETSc.VecAssemblyBegin(petsclib, vec)
@@ -215,7 +211,7 @@ LibPETSc.MatSetUp(petsclib, mat)
 row = PetscInt[0]
 cols = PetscInt[0, 1]
 vals = PetscScalar[2.0, -1.0]
-LibPETSc.MatSetValues(petsclib, mat, 1, row, 2, cols, vals, INSERT_VALUES)
+LibPETSc.MatSetValues(petsclib, mat, 1, row, 2, cols, vals, LibPETSc.INSERT_VALUES)
 
 # Assemble
 LibPETSc.MatAssemblyBegin(petsclib, mat, LibPETSc.MAT_FINAL_ASSEMBLY)
@@ -252,60 +248,45 @@ LibPETSc.KSPDestroy(petsclib, ksp)
 
 ## Mixing High-Level and Low-Level Interfaces
 
-You can mix both interfaces. High-level objects provide `.ptr` field to access the underlying C pointer:
+Both interfaces use the same handle types, one per PETSc class: `PetscVec`, `PetscMat`, `KSP`, `SNES`, `PetscDM` and so on. `PetscVec(petsclib, 10)` and `LibPETSc.VecCreate` both return a `PetscVec`, so you can pass high-level objects to `LibPETSc` functions directly.
+
+Each handle holds the C pointer in its `ptr` field. In a `ccall`, a handle converts to its C pointer by itself. The C pointer types used in `ccall` signatures (`LibPETSc.CVec`, `LibPETSc.CMat`, `LibPETSc.CDM`, `LibPETSc.CKSP`, `LibPETSc.CSNES`, ...) are aliases of `Ptr{Cvoid}`. The number types depend on the `petsclib`: `PetscInt` is `Int32` or `Int64`, `PetscScalar` is `Float64`, `Float32`, `ComplexF64` and so on, and `PetscReal` is the real part of `PetscScalar`.
 
 ```julia
 # Create with high-level interface
 vec_high = PetscVec(petsclib, 10)
 
 # Use with low-level interface
-LibPETSc.VecSet(petsclib, vec_high.ptr, 5.0)
-
-# Or use the object directly (if it's a compatible type)
+LibPETSc.VecSet(petsclib, vec_high, 5.0)
 LibPETSc.VecView(petsclib, vec_high, C_NULL)
 ```
 
 ## Finding Functions
 
-The low-level interface provides wrappers for most PETSc functions. To find a function:
+To find a function:
 
 1. **Check the PETSc manual**: https://petsc.org/release/docs/
-2. **Use Julia's help system**: Type `?LibPETSc.FunctionName`
-3. **Browse the documentation**: See the reference pages for each PETSc class (Vec, Mat, KSP, etc.)
-4. **Autocomplete**: In the REPL, type `LibPETSc.Vec` and press Tab to see all Vec functions
-
-## Type Conventions
-
-Low-level functions use these type patterns:
-
-```julia
-# PETSc objects (opaque pointers)
-CVec = Ptr{Cvoid}        # Vector
-CMat = Ptr{Cvoid}        # Matrix
-CDM = Ptr{Cvoid}         # DM (domain management)
-CKSP = Ptr{Cvoid}        # KSP (linear solver)
-CSNES = Ptr{Cvoid}       # SNES (nonlinear solver)
-
-# PETSc data types (depend on petsclib)
-PetscInt                 # Integer type (Int32 or Int64)
-PetscScalar              # Scalar type (Float64, Float32, ComplexF64, etc.)
-PetscReal                # Real type (real part of PetscScalar)
-```
+2. **Use Julia's help system**: type `?LibPETSc.FunctionName`
+3. **Browse the documentation**: see the reference pages for each PETSc class (Vec, Mat, KSP, etc.)
+4. **Autocomplete**: in the REPL, type `LibPETSc.Vec` and press Tab to see all Vec functions
 
 ## Reference Pages
 
-Detailed documentation for low-level functions by category:
+Low-level functions by class (the sidebar lists the remaining classes):
 
-- [Vec (Vectors)](vec.md) - ~293 functions for vector operations
-- [Mat (Matrices)](mat.md) - ~756 functions for matrix operations
-- [KSP (Linear Solvers)](ksp.md) - ~256 functions for iterative linear solvers
-- [SNES (Nonlinear Solvers)](snes.md) - ~333 functions for nonlinear solvers
+- [Vec (Vectors)](vec.md)
+- [Mat (Matrices)](mat.md)
+- [KSP (Linear Solvers)](ksp.md)
+- [PC (Preconditioners)](pc.md)
+- [SNES (Nonlinear Solvers)](snes.md)
+- [TS (Time Stepping)](ts.md)
+- [Tao (Optimization)](tao.md)
 
 ## Getting Help
 
-If you encounter issues:
+If you run into problems:
 
 1. Check the [PETSc documentation](https://petsc.org/release/docs/)
 2. Review the [examples](https://github.com/JuliaParallel/PETSc.jl/tree/main/examples)
-3. Ask questions on [Julia Discourse](https://discourse.julialang.org/) with the `petsc` tag
+3. Ask on [Julia Discourse](https://discourse.julialang.org/) with the `petsc` tag
 4. Open an issue on [GitHub](https://github.com/JuliaParallel/PETSc.jl/issues)

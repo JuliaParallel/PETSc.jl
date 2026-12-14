@@ -1,24 +1,24 @@
 # Mat - Low-level Interface
 
-This page documents the low-level, automatically wrapped PETSc Mat (matrix) functions available through `LibPETSc`. These functions provide direct access to the PETSc C API.
+This page lists the generated `LibPETSc` wrappers of the PETSc Mat (matrix) functions.
 
-For the high-level Julia interface, see [Mat](@ref).
+The high-level interface is on the [Mat](../highlevel/mat.md) page.
 
 ## Overview
 
-The Mat interface includes:
-- **Core Mat operations**: Creation, manipulation, and mathematical operations on matrices (~632 functions in `Mat_wrappers.jl`)
-- **Mat utilities**: Additional matrix operations and conversions (~124 functions in `Mataddons_wrappers.jl`)
+The functions come from two files:
+- `Mat_wrappers.jl`: creating matrices, setting values, and matrix operations
+- `Mataddons_wrappers.jl`: further matrix operations and conversions
 
 ## Usage
 
-All low-level Mat functions require a `petsclib` parameter as the first argument:
+Every function takes a `petsclib` as its first argument:
 
 ```julia
 using PETSc
 
 # Get the library instance
-petsclib = PETSc.petsclibs[1]
+petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
 # Get PETSc types

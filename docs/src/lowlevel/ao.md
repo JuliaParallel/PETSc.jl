@@ -1,26 +1,25 @@
 # AO (Application Ordering) - Low-level Interface
 
-The AO (Application Ordering) component provides mappings between the natural "application" ordering of unknowns and the PETSc parallel ordering, which is optimized for parallel sparse matrix operations.
+An `AO` (application ordering) maps between the ordering of unknowns used by an application and PETSc's parallel ordering, in which each process owns a contiguous range of indices.
 
 ## Overview
 
-Application orderings are used when:
-- **Natural ordering differs from parallel ordering**: Your application uses a different numbering scheme
-- **I/O operations**: Reading/writing data in application order
-- **User interaction**: Displaying results in familiar ordering
-- **Legacy code integration**: Interfacing with existing applications
+Use an AO when:
+- **The application numbers unknowns differently from PETSc**
+- **Reading or writing data in application order**
+- **Displaying results in the application's numbering**
+- **Coupling to existing code that has its own numbering**
 
-The AO object maintains bidirectional mappings:
-- **Application → PETSc**: Convert from your numbering to PETSc's
-- **PETSc → Application**: Convert from PETSc's numbering to yours
+An AO converts in both directions:
+- **Application → PETSc**: from your numbering to PETSc's
+- **PETSc → Application**: from PETSc's numbering to yours
 
 ## Basic Usage
 
 ```julia
 using PETSc, MPI
 
-# Initialize MPI and PETSc
-MPI.Init()
+# Initialize PETSc
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
@@ -47,16 +46,14 @@ LibPETSc.AOPetscToApplication(petsclib, ao, length(petsc_indices), petsc_indices
 # Cleanup
 LibPETSc.AODestroy(petsclib, ao)
 
-# Finalize PETSc and MPI
 PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## Creating AO Objects
 
 ### Basic AO
 
-Most common: explicit mapping arrays:
+Built from explicit mapping arrays; every process stores the whole mapping:
 
 ```julia
 # Create from application and PETSc index arrays
@@ -65,19 +62,19 @@ ao = LibPETSc.AOCreateBasic(petsclib, comm, n, app_indices, petsc_indices)
 
 ### Identity Mapping
 
-When application and PETSc orderings are the same:
+When application and PETSc orderings are the same, pass the same index array twice:
 
 ```julia
-# Create identity mapping (no conversion needed)
-ao = LibPETSc.AOCreateIdentity(petsclib, comm, n)
+idx = PetscInt.(0:n-1)
+ao = LibPETSc.AOCreateBasic(petsclib, comm, n, idx, idx)
 ```
 
 ### Memory Scalable
 
-For large problems where storing full mapping is expensive:
+For large problems where storing the whole mapping on every process is too expensive:
 
 ```julia
-# Create memory-scalable AO (uses hash table)
+# Each process stores only part of the mapping
 ao = LibPETSc.AOCreateMemoryScalable(petsclib, comm, n, app_indices, petsc_indices)
 ```
 
@@ -86,9 +83,8 @@ ao = LibPETSc.AOCreateMemoryScalable(petsclib, comm, n, app_indices, petsc_indic
 ### Forward Conversion (Application → PETSc)
 
 ```julia
-# Convert array of application indices to PETSc indices
-indices = PetscInt[10, 20, 30, 40]
-# Create forward conversion example
+# Convert application indices to PETSc indices; an index outside the mapping becomes -1
+indices = PetscInt[1, 3, 5, 7]
 LibPETSc.AOApplicationToPetsc(petsclib, ao, length(indices), indices)
 # indices are now in PETSc ordering (modified in-place)
 ```
@@ -96,9 +92,8 @@ LibPETSc.AOApplicationToPetsc(petsclib, ao, length(indices), indices)
 ### Reverse Conversion (PETSc → Application)
 
 ```julia
-# Convert array of PETSc indices to application indices
-indices = PetscInt[0, 5, 10, 15]
-# Reverse conversion example
+# Convert PETSc indices to application indices
+indices = PetscInt[0, 5, 8, 9]
 LibPETSc.AOPetscToApplication(petsclib, ao, length(indices), indices)
 # indices are now in application ordering (modified in-place)
 ```
@@ -116,9 +111,8 @@ LibPETSc.ISDestroy(petsclib, is_app)
 
 ## Parallel Considerations
 
-- Each processor has its own local application ordering
-- AO objects handle parallel communication automatically
-- Indices not owned locally are mapped via MPI communication
+- Each process passes its own part of the application and PETSc index arrays.
+- Converting an index owned by another process involves MPI communication; the AO does it for you.
 
 ```julia
 # Create parallel AO
@@ -142,7 +136,7 @@ app_cols = PetscInt[...]
 LibPETSc.AOApplicationToPetsc(petsclib, ao, length(app_rows), app_rows)
 LibPETSc.AOApplicationToPetsc(petsclib, ao, length(app_cols), app_cols)
 
-# Now use app_rows, app_cols (which are now in PETSc ordering) for MatSetValues
+# app_rows and app_cols are now in PETSc ordering, ready for MatSetValues
 ```
 
 ### 2. Displaying Results
@@ -162,12 +156,7 @@ LibPETSc.AOPetscToApplication(petsclib, ao, length(solution_indices), solution_i
 
 ### 3. Integration with DM
 
-```julia
-# Get the AO of a DMDA (natural <-> PETSc ordering); the DM owns it
-# dm_ao = LibPETSc.DMDAGetAO(petsclib, da)
-
-# Use for converting between natural and distributed orderings
-```
+`LibPETSc.DMDAGetAO(petsclib, da)` returns the `AO` that maps a DMDA's natural ordering to its PETSc ordering, for use with the conversion functions above; the DM owns it, so don't destroy it.
 
 ## Viewing and Debugging
 
@@ -180,16 +169,16 @@ LibPETSc.AOView(petsclib, ao, viewer)
 ## AO Types
 
 Available types (set with `AOSetType`):
-- **AOBASIC**: Hash table based, good for general use
-- **AOMEMSCALABLE**: Memory efficient for large problems
-- **AOMAPPING1TO1**: Optimized for one-to-one mappings
+- **AOBASIC**: every process stores the whole mapping (`AOCreateBasic`)
+- **AOMEMORYSCALABLE**: the mapping is distributed over the processes (`AOCreateMemoryScalable`)
+- **AOMAPPING**: a mapping that need not be a permutation (`AOCreateMapping`)
 
 ## Performance Tips
 
-- **Reuse AO objects**: Creation can be expensive for large problems
-- **Batch conversions**: Convert arrays rather than individual indices
-- **Use identity when possible**: Skip AO entirely if orderings match
-- **Choose appropriate type**: `AOMEMSCALABLE` for very large problems
+- **Reuse AO objects**: creating one is expensive for large problems.
+- **Batch conversions**: convert arrays rather than single indices.
+- **Skip the AO** when the two orderings match.
+- **Type**: use `AOMEMORYSCALABLE` for very large problems.
 
 ## Function Reference
 

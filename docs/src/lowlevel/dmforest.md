@@ -1,13 +1,12 @@
 # DMForest (Adaptive Mesh Refinement)
 
-DMForest manages adaptive mesh refinement (AMR) using forest-of-octrees (2D: quadtrees, 3D: octrees). It provides hierarchical mesh adaptation with efficient parallel implementation.
+DMForest manages adaptive mesh refinement (AMR) on a forest of quadtrees (2D) or octrees (3D).
 
 ## Overview
 
 DMForest provides:
 - Adaptive mesh refinement and coarsening
-- Forest-of-octrees topology
-- Integration with p4est library
+- The p4est library as backend
 - Multi-level mesh hierarchies for multigrid
 - Metric-based adaptation
 - Label-based adaptation
@@ -17,22 +16,20 @@ DMForest provides:
 ```julia
 using PETSc, MPI
 
-# Initialize MPI and PETSc
-MPI.Init()
+# Initialize PETSc
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
 # Create a DMForest
 forest = LibPETSc.DMCreate(petsclib, MPI.COMM_WORLD)
 LibPETSc.DMSetType(petsclib, forest, LibPETSc.DMFOREST)
-# Set^ the geometric/topological dimension (e.g., 2 for a surface)
+# Set the dimension
 LibPETSc.DMSetDimension(petsclib, forest, 2)
 
-# Set forest topology (e.g., unit square/cube)
-# Set topology by name (e.g., "brick")
+# Set the topology by name
 LibPETSc.DMForestSetTopology(petsclib, forest, "brick")
 
-# Set base DM (initial coarse mesh) using a simple DMPlex box mesh
+# Base DM (the coarse mesh): a DMPlex box mesh
 base_dm = LibPETSc.DMPlexCreateBoxMesh(
     petsclib, MPI.COMM_WORLD, 2, LibPETSc.PETSC_FALSE,
     [2, 2], [0.0, 0.0], [1.0, 1.0], [LibPETSc.DM_BOUNDARY_NONE, LibPETSc.DM_BOUNDARY_NONE], LibPETSc.PETSC_TRUE, 0, LibPETSc.PETSC_FALSE
@@ -42,16 +39,16 @@ LibPETSc.DMForestSetBaseDM(petsclib, forest, base_dm)
 # Set initial refinement level
 LibPETSc.DMForestSetInitialRefinement(petsclib, forest, 2)
 
-# Ensure adjacency dimension and partition overlap are non-negative (some builds may leave them unset)
+# Adjacency dimension and partition overlap start unset (negative); set them
 LibPETSc.DMForestSetAdjacencyDimension(petsclib, forest, 0)
 LibPETSc.DMForestSetPartitionOverlap(petsclib, forest, 0)
 
-# Set up
-# (Skip DMSetFromOptions in this simple example to avoid parsing unexpected runtime options)
+# Set up. DMSetFromOptions is left out so that runtime options do not change
+# this example.
 LibPETSc.DMSetUp(petsclib, forest)
 
-# Create a new forest templated on this one (same base DM and settings); adapt it
-# with DMForestSetAdaptivityForest / DMForestSetAdaptivityLabel before DMSetUp
+# A new forest with the same base DM and settings. Adapt it with
+# DMForestSetAdaptivityForest / DMForestSetAdaptivityLabel before DMSetUp
 adapted = LibPETSc.DMForestTemplate(petsclib, forest, MPI.COMM_WORLD)
 
 # Cleanup
@@ -59,9 +56,7 @@ LibPETSc.DMDestroy(petsclib, adapted)
 LibPETSc.DMDestroy(petsclib, forest)
 LibPETSc.DMDestroy(petsclib, base_dm)
 
-# Finalize PETSc and MPI
 PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## DMForest Functions

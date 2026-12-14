@@ -1,29 +1,30 @@
 # DMStag (Staggered Grids)
 
-DMStag manages staggered grid discretizations, commonly used in computational fluid dynamics and geophysics. It handles variables defined at different locations (vertices, edges, faces, element centers).
+DMStag manages staggered grids, as used in computational fluid dynamics and geodynamics. Variables can live on vertices, edges, faces and element centers.
+
+The high-level interface is on the [DMStag](../highlevel/dmstag.md) page.
 
 ## Overview
 
 DMStag provides:
-- Staggered grid support for MAC/marker-and-cell schemes
-- Multiple degrees of freedom at vertices, edges, faces, and element centers
-- Efficient communication for staggered variables
-- 1D, 2D, and 3D support
-- Boundary type specification
+- Staggered layouts for MAC (marker-and-cell) schemes
+- Any number of degrees of freedom on vertices, edges, faces and element centers
+- Ghost exchange for staggered variables
+- 1D, 2D and 3D grids
+- Boundary types per direction
 
 ## Basic Usage Pattern
 
 ```julia
 using PETSc, MPI
 
-petsclib = PETSc.petsclibs[1]
+petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
-# Get PETSc types
+# Integer type of this PETSc build
 PetscInt = petsclib.PetscInt
 
-# Create a 2D staggered grid
-# Velocity components on edges, pressure at cell centers
+# 2D staggered grid: velocity components on edges, pressure at cell centers
 dm = LibPETSc.DMStagCreate2d(
     petsclib,
     MPI.COMM_WORLD,
@@ -47,8 +48,7 @@ LibPETSc.DMSetUp(petsclib, dm)
 # Create vectors
 x = LibPETSc.DMCreateGlobalVector(petsclib, dm)
 
-# Access staggered components
-# Use DMStagGetLocationSlot to get indices for each component
+# DMStagGetLocationSlot gives the index of each staggered component
 
 # Cleanup
 LibPETSc.VecDestroy(petsclib, x)

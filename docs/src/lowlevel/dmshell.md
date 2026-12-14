@@ -1,24 +1,23 @@
 # DMShell and Other DM Types
 
-This page documents DMShell (user-defined DM), DMProduct (Cartesian product of DMs), DMRedundant (redundantly-stored DM), and DMComposite (deprecated composite DM).
+This page covers DMShell (user-defined DM), DMProduct (Cartesian product of DMs), DMRedundant (a few globally coupled unknowns) and DMComposite (several DMs combined into one).
 
 ## DMShell
 
-DMShell allows users to define custom DM implementations by providing callback functions for operations like creating vectors, matrices, and managing topology.
+DMShell is a DM whose operations, such as creating vectors and matrices, are user callbacks.
 
 ### Basic DMShell Usage
 
 ```julia
 using PETSc, MPI
 
-# Initialize MPI and PETSc
-MPI.Init()
+# Initialize PETSc
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
-# Create a DMShell (returns a PetscDM) and set callbacks
+# Create a DMShell (returns a PetscDM)
 shell = LibPETSc.DMShellCreate(petsclib, MPI.COMM_WORLD)
-# Set callbacks on the returned DM, for example:
+# Set the callbacks, for example:
 # LibPETSc.DMShellSetCreateGlobalVector(petsclib, shell, ...)
 # LibPETSc.DMShellSetCreateLocalVector(petsclib, shell, ...)
 # LibPETSc.DMShellSetCreateMatrix(petsclib, shell, ...)
@@ -29,26 +28,23 @@ LibPETSc.DMSetUp(petsclib, shell)
 # Cleanup
 LibPETSc.DMDestroy(petsclib, shell)
 
-# Finalize PETSc and MPI
 PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## DMProduct
 
-DMProduct represents a Cartesian product of multiple DMs, useful for coupled multi-physics problems.
+DMProduct is a Cartesian product of DMs: each of its dimensions takes one coordinate dimension of a sub-DM. PETSc uses it for the coordinates of a DMStag.
 
 ### Basic DMProduct Usage
 
 ```julia
 using PETSc, MPI
 
-# Initialize MPI and PETSc
-MPI.Init()
+# Initialize PETSc
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
-# Create two simple component DMs (here using small box DMPlex meshes)
+# Two sub-DMs: small DMPlex box meshes
 dm1 = LibPETSc.DMPlexCreateBoxMesh(
     petsclib, MPI.COMM_WORLD, 2, LibPETSc.PETSC_FALSE,
     [1,1], [0.0,0.0], [1.0,1.0], [LibPETSc.DM_BOUNDARY_NONE, LibPETSc.DM_BOUNDARY_NONE], LibPETSc.PETSC_TRUE, 0, LibPETSc.PETSC_FALSE
@@ -58,12 +54,12 @@ dm2 = LibPETSc.DMPlexCreateBoxMesh(
     [1,1], [0.0,0.0], [1.0,1.0], [LibPETSc.DM_BOUNDARY_NONE, LibPETSc.DM_BOUNDARY_NONE], LibPETSc.PETSC_TRUE, 0, LibPETSc.PETSC_FALSE
 )
 
-# Create a DMProduct and attach component DMs
+# Create the DMProduct
 product = LibPETSc.DMCreate(petsclib, MPI.COMM_WORLD)
 LibPETSc.DMSetType(petsclib, product, "product")
-# Set the product 'topological' dimension to the number of component DMs
+# A 2D product, so two slots
 LibPETSc.DMSetDimension(petsclib, product, 2)
-# Map product slots to sub-DM dimensions (index mapping); then attach sub-DMs
+# For each slot, which dimension of its sub-DM to use; then attach the sub-DMs
 LibPETSc.DMProductSetDimensionIndex(petsclib, product, 0, 0)
 LibPETSc.DMProductSetDimensionIndex(petsclib, product, 1, 0)
 LibPETSc.DMProductSetDM(petsclib, product, 0, dm1)
@@ -77,18 +73,16 @@ LibPETSc.DMDestroy(petsclib, product)
 LibPETSc.DMDestroy(petsclib, dm1)
 LibPETSc.DMDestroy(petsclib, dm2)
 
-# Finalize PETSc and MPI
 PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## DMRedundant
 
-DMRedundant stores data redundantly across all processes, useful for small shared data.
+DMRedundant manages a small set of globally coupled unknowns: one rank owns them and every rank holds a copy in its local vectors.
 
 ## DMComposite
 
-DMComposite (deprecated, use DMProduct instead) manages multiple DMs as separate fields.
+DMComposite combines several DMs into one. On each rank, its global vector holds the unknowns of the sub-DMs one after another.
 
 ## Functions
 

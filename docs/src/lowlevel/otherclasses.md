@@ -3,22 +3,25 @@
 - **PF**: mathematical functions applied pointwise to arrays and vectors (`PFApply`)
 - **PetscPartitioner**: graph partitioners used by `DMPlexDistribute` (simple, ParMETIS, PTScotch, ...)
 - **PetscRegressor**: regression models (linear, ridge, lasso) fitted with Tao
-- **PetscDA**: data assimilation (ensemble methods), new in PETSc 3.25
+- **PetscDA**: data assimilation (ensemble methods), available from PETSc 3.25
 - **Characteristic**: the method of characteristics for semi-Lagrangian advection on a `DMDA`
 
 ## Basic Usage
 
 ```julia
 using PETSc, MPI
-MPI.Init()
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
-# A pointwise function R^1 -> R^1: the identity
+# A pointwise function R¹ → R¹: the identity, applied to a vector
 pf = LibPETSc.PFCreate(petsclib, MPI.COMM_SELF, 1, 1)
 LibPETSc.PFSetType(petsclib, pf, LibPETSc.PFIDENTITY, C_NULL)
-x = [1.0, 2.0, 3.0]
-y = LibPETSc.PFApply(petsclib, pf, 3, x)     # y == x
+x = LibPETSc.VecCreateSeq(petsclib, MPI.COMM_SELF, 3)
+LibPETSc.VecSet(petsclib, x, 2.0)
+y = LibPETSc.VecDuplicate(petsclib, x)
+LibPETSc.PFApplyVec(petsclib, pf, x, y)      # y == x
+LibPETSc.VecDestroy(petsclib, x)
+LibPETSc.VecDestroy(petsclib, y)
 LibPETSc.PFDestroy(petsclib, pf)
 
 # The partitioner used when distributing a DMPlex

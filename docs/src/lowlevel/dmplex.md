@@ -1,16 +1,17 @@
 # DMPlex (Unstructured Meshes)
 
-DMPlex manages unstructured meshes using a flexible topology representation. It supports finite element methods, finite volume methods, and general mesh-based computations.
+DMPlex manages unstructured meshes, stored as a graph of points (cells, faces, edges, vertices). It is used for finite element and finite volume methods.
+
+The high-level interface is on the [DMPlex](../highlevel/dmplex.md) page.
 
 ## Overview
 
 DMPlex provides:
 - General unstructured mesh topology (simplices, tensor products, polyhedra)
-- Point-based topological representation (vertices, edges, faces, cells)
 - Mesh partitioning and distribution
-- Overlap and ghost cell management
+- Overlap and ghost cells
 - Section-based field layout
-- Support for FEM assembly via PetscDS and PetscFE
+- FEM assembly through PetscDS and PetscFE
 - Mesh refinement and adaptation
 
 ## Basic Usage Pattern
@@ -18,7 +19,6 @@ DMPlex provides:
 ```julia
 using PETSc, MPI
 
-MPI.Init()
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
@@ -37,8 +37,8 @@ dm = LibPETSc.DMPlexCreateBoxMesh(
     LibPETSc.PETSC_FALSE         # sparseLocalize
 )
 
-# Distribute mesh across processes; in serial no new DM is created (NULL handle).
-# `sf` is the point migration star forest (NULL in serial).
+# Distribute the mesh across processes. In serial no new DM is created and
+# both returned handles are NULL; `sf` is the point migration star forest.
 sf, dmParallel = LibPETSc.DMPlexDistribute(petsclib, dm, 0)
 if dmParallel.ptr != C_NULL
     LibPETSc.DMDestroy(petsclib, dm)
@@ -50,17 +50,16 @@ end
 LibPETSc.DMSetFromOptions(petsclib, dm)
 LibPETSc.DMSetUp(petsclib, dm)
 
-# The section describing the field layout (owned by the DM)
+# The section describing the field layout; the DM owns it, do not destroy it
 section = LibPETSc.DMGetLocalSection(petsclib, dm)
 
-# Create vectors and matrices
+# Create a global vector
 x = LibPETSc.DMCreateGlobalVector(petsclib, dm)
 
 # Cleanup
 LibPETSc.VecDestroy(petsclib, x)
 LibPETSc.DMDestroy(petsclib, dm)
 PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## DMPlex Functions

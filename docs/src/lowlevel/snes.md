@@ -1,24 +1,24 @@
 # SNES - Low-level Interface
 
-This page documents the low-level, automatically wrapped PETSc SNES (Scalable Nonlinear Equations Solvers) functions available through `LibPETSc`. These functions provide direct access to the PETSc C API.
+This page lists the generated `LibPETSc` wrappers of the PETSc SNES (scalable nonlinear equations solvers) functions.
 
-For the high-level Julia interface, see [SNES](@ref).
+The high-level interface is on the [SNES](../highlevel/snes.md) page.
 
 ## Overview
 
-The SNES interface includes:
-- **Core SNES operations**: Nonlinear solver creation, configuration, and solution (~283 functions in `SNES_wrappers.jl`)
-- **SNESLineSearch**: Line search methods for nonlinear solvers (~50 functions in `SNESLineSearch_wrappers.jl`)
+The functions come from two files:
+- `SNES_wrappers.jl`: creating, configuring and running nonlinear solvers
+- `SNESLineSearch_wrappers.jl`: line searches for nonlinear solvers
 
 ## Usage
 
-All low-level SNES functions require a `petsclib` parameter as the first argument:
+Every function takes a `petsclib` as its first argument:
 
 ```julia
 using PETSc
 
 # Get the library instance
-petsclib = PETSc.petsclibs[1]
+petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
 # Get PETSc types
@@ -27,7 +27,7 @@ PetscInt = petsclib.PetscInt
 # Create SNES solver
 snes = LibPETSc.SNESCreate(petsclib, LibPETSc.PETSC_COMM_SELF)
 
-# Set function and Jacobian (callbacks would need to be defined)
+# Set function and Jacobian (compute_function and compute_jacobian are C function pointers, e.g. from @cfunction)
 # LibPETSc.SNESSetFunction(petsclib, snes, r, compute_function, ctx)
 # LibPETSc.SNESSetJacobian(petsclib, snes, J, J, compute_jacobian, ctx)
 

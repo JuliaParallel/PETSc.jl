@@ -1,30 +1,29 @@
 # PetscSF (Star Forest) - Low-level Interface
 
-The PetscSF (Star Forest) component provides efficient parallel communication patterns for distributed data structures. A star forest is a specialized graph structure optimized for scatter/gather operations in parallel computing.
+A `PetscSF` (star forest) describes a parallel communication pattern: which local entries (leaves) receive data from which owned entries (roots), on this process or another. PETSc uses it for scatters, ghost updates and parallel reductions.
 
 ## Overview
 
-PetscSF enables:
-- **Point-to-point communication**: Efficient MPI communication patterns
-- **Scatter/gather operations**: Move data between processors
-- **Halo exchange**: Update ghost/boundary values
-- **Reduction operations**: Parallel sums, max, min across shared data
-- **Irregular communication**: Handle non-uniform data distributions
+PetscSF is used for:
+- **Point-to-point communication**: MPI messages between the processes that share data
+- **Scatter and gather**: moving data between processes
+- **Halo exchange**: updating ghost values
+- **Reductions**: sums, maxima and minima over shared data
+- **Irregular communication**: non-uniform data distributions
 
 A star forest consists of:
-- **Roots**: Data owned locally
-- **Leaves**: Data needed from remote processes (or local)
-- **Communication pattern**: Which leaves come from which roots
+- **Roots**: data owned by this process
+- **Leaves**: data this process needs, from a remote or local root
+- **Graph**: which root each leaf comes from
 
-PetscSF is the underlying communication layer for DM ghost point updates and other parallel operations.
+DM ghost-point updates and many other parallel operations in PETSc run on a PetscSF.
 
 ## Basic Usage
 
 ```julia
 using PETSc, MPI
 
-# Initialize MPI and PETSc
-MPI.Init()
+# Initialize PETSc
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 PetscInt = petsclib.PetscInt
@@ -40,7 +39,7 @@ sf = LibPETSc.PetscSFCreate(petsclib, MPI.COMM_WORLD)
 nleaves = 5
 # number of roots owned locally (for this simple example set equal to nleaves)
 nroots = 5
-ilocal = [0, 1, 2, 3, 4]  # Local indices where data will be stored
+ilocal = PetscInt[0, 1, 2, 3, 4]  # Local indices where data will be stored
 iremote = [
     LibPETSc.PetscSFNode(0, 0),
     LibPETSc.PetscSFNode(0, 1),
@@ -58,9 +57,7 @@ LibPETSc.PetscSFSetUp(petsclib, sf)
 # Cleanup
 LibPETSc.PetscSFDestroy(petsclib, sf)
 
-# Finalize PETSc and MPI
 PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## Communication Operations
@@ -97,9 +94,9 @@ LibPETSc.PetscSFReduceBegin(petsclib, sf, MPI.Datatype(Float64), leaf_data, root
 LibPETSc.PetscSFReduceEnd(petsclib, sf, MPI.Datatype(Float64), leaf_data, root_data, MPI.SUM)
 ```
 
-### Fetch and Operations
+### Fetch and Op
 
-Atomic operations for concurrent updates:
+Atomically update roots and return their previous values:
 
 ```julia
 # Fetch the old root value into leaf_updates, then apply op(root, leaf) at the root
@@ -111,28 +108,24 @@ LibPETSc.PetscSFFetchAndOpEnd(petsclib, sf, MPI.Datatype(Float64), root_data, le
 ## MPI Operations
 
 Supported MPI operations for reduce (MPI.jl objects):
-- `MPI.SUM`: Sum values
-- `MPI.MAX`: Maximum value
-- `MPI.MIN`: Minimum value
-- `MPI.REPLACE`: Replace (last write wins)
-- `MPI.PROD`: Product
+- `MPI.SUM`: sum
+- `MPI.MAX`: maximum
+- `MPI.MIN`: minimum
+- `MPI.REPLACE`: replace (last write wins)
+- `MPI.PROD`: product
 
-The communication routines (`PetscSFBcastBegin/End`, `PetscSFReduceBegin/End`,
-`PetscSFFetchAndOpBegin/End`) are hand-written wrappers: PETSc's API extractor skips
-functions taking an `MPI_Datatype`. They accept `Array`s or raw pointers and keep the
-arrays alive for the duration of the call; the arrays must not be freed between `Begin`
-and `End`.
+The communication functions (`PetscSFBcastBegin/End`, `PetscSFReduceBegin/End`, `PetscSFFetchAndOpBegin/End`) are hand-written wrappers, because PETSc's API extractor skips functions that take an `MPI_Datatype`. They accept `Array`s or raw pointers and keep the arrays alive during each call. Keep the arrays alive between `Begin` and `End` too: PETSc reads and writes them until `End` returns.
 
 ## Star Forest Types
 
 Available through `PetscSFSetType`:
-- **PETSCSFBASIC**: Basic implementation
-- **PETSCSFNEIGHBOR**: MPI neighborhood collectives (efficient for structured patterns)
-- **PETSCSFALLGATHERV**: All-gather based
-- **PETSCSFALLGATHER**: All-gather for small data
-- **PETSCSFGATHERV**: Gather-based
-- **PETSCSFGATHER**: Simple gather
-- **PETSCSFALLTOALL**: All-to-all based
+- **PETSCSFBASIC**: point-to-point MPI messages
+- **PETSCSFNEIGHBOR**: MPI neighborhood collectives
+- **PETSCSFALLGATHERV**: MPI all-gather (variable counts)
+- **PETSCSFALLGATHER**: MPI all-gather
+- **PETSCSFGATHERV**: MPI gather (variable counts)
+- **PETSCSFGATHER**: MPI gather
+- **PETSCSFALLTOALL**: MPI all-to-all
 
 ## Graph Queries
 
@@ -146,14 +139,13 @@ for leaf in 1:nleaves
 end
 ```
 
-## Multi-Root Support
+## Embedded Star Forests
 
-Handle communication with multiple root data per point:
+Keep only the edges that reach a subset of the roots (indices are not renumbered):
 
 ```julia
-# Create multi-SF for multiple DOFs per point
-nroots_mult = nroots * num_components
-multi_sf = LibPETSc.PetscSFCreateEmbeddedRootSF(petsclib, sf, nroots_mult, iroot_indices)
+selected = PetscInt[0, 2, 4]   # roots to keep on this process
+esf = LibPETSc.PetscSFCreateEmbeddedRootSF(petsclib, sf, length(selected), selected)
 ```
 
 ## Common Use Cases
@@ -180,15 +172,14 @@ LibPETSc.PetscSFReduceEnd(petsclib, sf, MPI.Datatype(Float64), local_contrib, gl
 # Get the point SF of a DM (describes the point distribution); the DM owns it
 dm_sf = LibPETSc.DMGetPointSF(petsclib, dm)
 
-# Use to communicate point-based data
+# Use it to communicate point-based data
 ```
 
 ## Performance Considerations
 
-- **Choose appropriate type**: `PETSCSFNEIGHBOR` is often best for structured grids
-- **Reuse SF objects**: Creating the communication pattern is expensive
-- **Batch communications**: Combine multiple small messages when possible
-- **Alignment**: Use properly aligned data types for better performance
+- **Type**: `PETSCSFNEIGHBOR` is often fastest for structured grids.
+- **Reuse SF objects**: building the communication pattern is expensive.
+- **Batch communications**: combine several small messages into one when possible.
 
 ## Function Reference
 

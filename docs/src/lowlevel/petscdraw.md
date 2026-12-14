@@ -1,15 +1,11 @@
 # PetscDraw (Graphics) - Low-level Interface
 
-`PetscDraw` is PETSc's simple graphics layer (X11 windows, image files, or a null device) with
-line graphs (`PetscDrawLG`), scatter plots (`PetscDrawSP`), histograms (`PetscDrawHG`), bar
-charts (`PetscDrawBar`) and axes. `PetscViewerDrawOpen` on the
-[PetscViewer](petscviewer.md) page uses it to plot vectors and matrix structure.
+`PetscDraw` is PETSc's simple graphics layer (X11 windows, image files, or a null device) with line graphs (`PetscDrawLG`), scatter plots (`PetscDrawSP`), histograms (`PetscDrawHG`), bar charts (`PetscDrawBar`) and axes. `PetscViewerDrawOpen` on the [PetscViewer](petscviewer.md) page uses it to plot vectors and matrix structure.
 
 ## Basic Usage
 
 ```julia
 using PETSc, MPI
-MPI.Init()
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 

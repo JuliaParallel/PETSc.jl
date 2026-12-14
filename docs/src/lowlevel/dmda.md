@@ -1,25 +1,26 @@
 # DMDA (Structured Grids)
 
-DMDA manages structured grids with regular topology in 1D, 2D, and 3D. It's designed for finite difference and finite volume methods on Cartesian grids.
+DMDA manages logically rectangular grids in 1D, 2D and 3D, for finite difference and finite volume methods.
+
+The high-level interface is on the [DMDA](../highlevel/dmda.md) page.
 
 ## Overview
 
 DMDA provides:
-- Regular grid topology in 1D, 2D, or 3D
-- Efficient stencil-based communication
-- Natural ordering and ghost point management
-- Support for multiple degrees of freedom per grid point
-- Boundary type specification (periodic, ghosted, none)
+- Ghost point exchange for star or box stencils
+- Conversion between PETSc and natural ordering
+- Several degrees of freedom per grid point
+- Boundary types per direction (none, ghosted, periodic)
 
 ## Basic Usage Pattern
 
 ```julia
 using PETSc, MPI
 
-petsclib = PETSc.petsclibs[1]
+petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
-# Get PETSc types
+# Integer type of this PETSc build
 PetscInt = petsclib.PetscInt
 
 # Create a 2D structured grid: 10x10 global size, 1 dof per point
@@ -37,20 +38,22 @@ dm = LibPETSc.DMDACreate2d(
     C_NULL, C_NULL               # nodes per process
 )
 
-# Set up and use
+# Set up
 LibPETSc.DMSetFromOptions(petsclib, dm)
 LibPETSc.DMSetUp(petsclib, dm)
 
-# Get local vector with ghost points
+# Local vector, with ghost points
 local_vec = LibPETSc.DMCreateLocalVector(petsclib, dm)
 
-# Get global vector
+# Global vector
 global_vec = LibPETSc.DMCreateGlobalVector(petsclib, dm)
 
 # Cleanup
 LibPETSc.VecDestroy(petsclib, local_vec)
 LibPETSc.VecDestroy(petsclib, global_vec)
 LibPETSc.DMDestroy(petsclib, dm)
+
+PETSc.finalize(petsclib)
 ```
 
 ## DMDA Functions

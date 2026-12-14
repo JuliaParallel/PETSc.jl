@@ -1,24 +1,24 @@
 # KSP - Low-level Interface
 
-This page documents the low-level, automatically wrapped PETSc KSP (Krylov Subspace Methods) functions available through `LibPETSc`. These functions provide direct access to the PETSc C API.
+This page lists the generated `LibPETSc` wrappers of the PETSc KSP (Krylov subspace methods) functions.
 
-For the high-level Julia interface, see [KSP](@ref).
+The high-level interface is on the [KSP](../highlevel/ksp.md) page.
 
 ## Overview
 
-The KSP interface includes:
-- **Core KSP operations**: Linear solver creation, configuration, and solution (~244 functions in `KSP_wrappers.jl`)
-- **KSPGuess**: Initial guess generation for iterative solvers (~12 functions in `KSPGuess_wrappers.jl`)
+The functions come from two files:
+- `KSP_wrappers.jl`: creating, configuring and running linear solvers
+- `KSPGuess_wrappers.jl`: KSPGuess, which builds initial guesses for iterative solvers
 
 ## Usage
 
-All low-level KSP functions require a `petsclib` parameter as the first argument:
+Every function takes a `petsclib` as its first argument:
 
 ```julia
 using PETSc
 
 # Get the library instance
-petsclib = PETSc.petsclibs[1]
+petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
 # Get PETSc types

@@ -2,11 +2,10 @@
 
 These classes describe finite-element and finite-volume discretizations on a `DMPlex`:
 
-- **PetscSpace**: the approximation space (polynomials of a given degree, tensor/sum spaces)
+- **PetscSpace**: the approximation space (polynomials of a given degree, tensor and sum spaces)
 - **PetscDualSpace**: the dual space that defines the degrees of freedom (Lagrange nodes, ...)
-- **PetscFE**: a finite element = space + dual space + quadrature; attached to a DM field
-- **PetscDS**: the discrete system: residual/Jacobian point functions, boundary conditions and
-  constants for all fields of a DM (see [DMPlex](../highlevel/dmplex.md) for the Julia callback helpers)
+- **PetscFE**: a finite element (space, dual space and quadrature), attached to a DM field
+- **PetscDS**: the discrete system: residual and Jacobian pointwise functions, boundary conditions and constants for all fields of a DM (see [DMPlex](../highlevel/dmplex.md) for the Julia callback helpers)
 - **PetscFV** and **PetscLimiter**: finite-volume discretizations and slope limiters
 - **PetscConvEst**: convergence-rate estimation by mesh refinement
 
@@ -14,7 +13,6 @@ These classes describe finite-element and finite-volume discretizations on a `DM
 
 ```julia
 using PETSc, MPI
-MPI.Init()
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
@@ -31,9 +29,7 @@ LibPETSc.PetscFEDestroy(petsclib, fe)
 PETSc.finalize(petsclib)
 ```
 
-Elements are attached to a DM with `DMSetField` / `DMCreateDS`; the high-level helpers
-`PETSc.fe_create_default`, `PETSc.set_field!` and `PETSc.create_ds!` on the
-[DMPlex](../highlevel/dmplex.md) page wrap this workflow.
+Elements are attached to a DM with `DMSetField` and `DMCreateDS`. The high-level helpers `PETSc.fe_create_default`, `PETSc.set_field!` and `PETSc.create_ds!` on the [DMPlex](../highlevel/dmplex.md) page wrap these calls.
 
 ## Function Reference
 

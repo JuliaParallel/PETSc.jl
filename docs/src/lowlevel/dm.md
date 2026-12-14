@@ -1,10 +1,12 @@
 # DM (Domain Management)
 
-The DM (Domain Management) object encapsulates the relationship between a mesh data structure and the algebraic objects (vectors, matrices). It provides a common interface for structured and unstructured meshes, particles, networks, and other geometric/topological structures.
+A DM (Domain Management object) connects a mesh, particle set or network to the vectors and matrices defined on it. All DM types share one interface.
+
+The high-level interface is on the [DM](../highlevel/dm.md) page.
 
 ## Overview
 
-The DM abstraction in PETSc manages:
+A DM manages:
 - Topology and geometry of computational domains
 - Mapping between geometric entities and degrees of freedom
 - Distribution of data across MPI processes
@@ -17,13 +19,13 @@ The DM abstraction in PETSc manages:
 using PETSc, MPI
 
 # Initialize
-petsclib = PETSc.petsclibs[1]
+petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
-# Create a DM (specific type created via DMDACreate, DMPlexCreate, etc.)
-# See subtype-specific pages for creation functions
+# Create a DM with a type-specific function (DMDACreate1d, DMPlexCreateBoxMesh, ...);
+# the subtype pages show each one
 
-# Setup the DM
+# Set up the DM
 LibPETSc.DMSetFromOptions(petsclib, dm)
 LibPETSc.DMSetUp(petsclib, dm)
 
@@ -47,12 +49,12 @@ PETSc.finalize(petsclib)
 PETSc provides several DM implementations for different problem types:
 
 - **[DMDA](dmda.md)**: Structured grids (1D, 2D, 3D) with regular topology
-- **[DMPlex](dmplex.md)**: Unstructured meshes using Sieve/DMPlex topology
-- **[DMStag](dmstag.md)**: Staggered grids for staggered finite differences
-- **[DMSwarm](dmswarm.md)**: Particle methods and particle-in-cell
-- **[DMForest](dmforest.md)**: Adaptive mesh refinement with forest-of-octrees
-- **[DMNetwork](dmnetwork.md)**: Network/graph-based problems
-- **[DMShell and others](dmshell.md)**: User-defined and composite DM types
+- **[DMPlex](dmplex.md)**: Unstructured meshes
+- **[DMStag](dmstag.md)**: Staggered grids for finite differences and finite volumes
+- **[DMSwarm](dmswarm.md)**: Particle methods, including particle-in-cell
+- **[DMForest](dmforest.md)**: Adaptive mesh refinement on a forest of quadtrees or octrees
+- **[DMNetwork](dmnetwork.md)**: Problems on networks (graphs)
+- **[DMShell and others](dmshell.md)**: DMShell, DMProduct, DMRedundant and DMComposite
 
 ## General DM Functions
 

@@ -1,50 +1,47 @@
 # IS (Index Sets) - Low-level Interface
 
-The IS (Index Set) component provides data structures and operations for managing sets of indices, which are fundamental for parallel data distribution, matrix/vector assembly, and mapping between different numbering schemes.
+An index set (`IS`) is a list of integer indices. PETSc uses index sets to describe parallel data distribution, to assemble and extract parts of vectors and matrices, and to map between numberings.
 
 ## Overview
 
-Index sets are used throughout PETSc for:
-- **Parallel data distribution**: Specifying which indices are owned by each processor
-- **Submatrix/subvector extraction**: Selecting specific rows/columns
-- **Scatter/gather operations**: Defining communication patterns
-- **Field splitting**: Identifying DOFs belonging to different fields
-- **Reordering**: Specifying permutations for bandwidth reduction
+Index sets are used for:
+- **Parallel data distribution**: which indices each process owns
+- **Submatrix and subvector extraction**: which rows and columns to select
+- **Scatter and gather**: the source and destination indices of a communication pattern
+- **Field splitting**: which DOFs belong to each field
+- **Reordering**: permutations, for example to reduce bandwidth
 
-PETSc provides several IS types:
-- **General IS**: Arbitrary list of indices
-- **Stride IS**: Regularly spaced indices (start, step, length)
-- **Block IS**: Block-structured indices
-- **Complement IS**: All indices except specified ones
+PETSc has several IS types:
+- **General IS**: an arbitrary list of indices
+- **Stride IS**: evenly spaced indices (first, step, length)
+- **Block IS**: indices grouped in blocks of a fixed size
+- **Complement IS**: all indices in a range except the given ones
 
 ## Basic Usage
 
 ```julia
 using PETSc, MPI
 
-# Initialize MPI and PETSc
-MPI.Init()
+# Initialize PETSc
 petsclib = PETSc.getlib()
 PETSc.initialize(petsclib)
 
 # Get PETSc types
 PetscInt = petsclib.PetscInt
 
-# Create an index set from an array of indices (0-based)
-# Note: indices should be PetscInt type (typically Int64 or Int32 depending on PETSc configuration)
+# Create an index set from an array of 0-based indices.
+# The indices must have the library's PetscInt type (Int64 or Int32, depending on the PETSc build).
 indices = PetscInt[0, 2, 4, 6, 8]
 is = LibPETSc.ISCreateGeneral(petsclib, LibPETSc.PETSC_COMM_SELF, PetscInt(length(indices)), indices, LibPETSc.PETSC_COPY_VALUES)
 
 # Create a stride index set: indices = first:step:(first + step*(n-1))
 is_stride = LibPETSc.ISCreateStride(petsclib, LibPETSc.PETSC_COMM_SELF, PetscInt(10), PetscInt(0), PetscInt(2))  # 0, 2, 4, ..., 18
 
-# Get the size of an index set (returns value directly)
+# Global and local size
 n = LibPETSc.ISGetSize(petsclib, is)
-
-# Get local size (returns value directly)
 local_n = LibPETSc.ISGetLocalSize(petsclib, is)
 
-# Get indices as an array
+# The returned array wraps PETSc's memory: use it only until ISRestoreIndices
 indices = LibPETSc.ISGetIndices(petsclib, is)
 # ... use indices ...
 LibPETSc.ISRestoreIndices(petsclib, is, indices)
@@ -53,9 +50,7 @@ LibPETSc.ISRestoreIndices(petsclib, is, indices)
 LibPETSc.ISDestroy(petsclib, is)
 LibPETSc.ISDestroy(petsclib, is_stride)
 
-# Finalize PETSc and MPI
 PETSc.finalize(petsclib)
-MPI.Finalize()
 ```
 
 ## Common Operations
@@ -69,7 +64,7 @@ is = LibPETSc.ISCreateGeneral(petsclib, comm, n, indices, copymode)
 # Stride index set: first, first+step, first+2*step, ...
 is = LibPETSc.ISCreateStride(petsclib, comm, n, first, step)
 
-# Block index set: block-structured indices
+# Block index set: n blocks of size blocksize, starting at blocksize*indices[i]
 is = LibPETSc.ISCreateBlock(petsclib, comm, blocksize, n, indices, copymode)
 ```
 
@@ -92,26 +87,22 @@ is_complement = LibPETSc.ISComplement(petsclib, is, nmin, nmax)
 ### Querying Properties
 
 ```julia
-# Check if index set is sorted (returns a PetscBool)
+# Each query returns a PetscBool
 is_sorted = LibPETSc.ISSorted(petsclib, is) == LibPETSc.PETSC_TRUE
-
-# Check if identity permutation
 is_identity = LibPETSc.ISIdentity(petsclib, is) == LibPETSc.PETSC_TRUE
-
-# Check if a permutation
 is_perm = LibPETSc.ISPermutation(petsclib, is) == LibPETSc.PETSC_TRUE
 ```
 
 ## Index Set Types
 
 Available through `ISSetType`:
-- **ISGENERAL**: General list of indices
-- **ISSTRIDE**: Arithmetic sequence
-- **ISBLOCK**: Block-structured indices
+- **ISGENERAL**: a general list of indices
+- **ISSTRIDE**: an arithmetic sequence
+- **ISBLOCK**: block-structured indices
 
 ## Scatter Context
 
-Index sets are used to create scatter contexts for moving data between vectors:
+A scatter context moves the entries `is_from` of one vector into the entries `is_to` of another:
 
 ```julia
 # Create scatter context
@@ -125,10 +116,9 @@ LibPETSc.VecScatterDestroy(petsclib, scatter)
 
 ## Parallel Considerations
 
-- Index sets use global indexing by default
-- Each processor owns a portion of the index set
-- Use `ISGetLocalSize` to get the local portion
-- Scatter operations handle parallel communication automatically
+- Index sets hold global indices by default.
+- Each process stores its own part of a parallel index set; `ISGetLocalSize` returns its length.
+- Scatters do the parallel communication for you.
 
 ## Function Reference
 
@@ -140,7 +130,7 @@ Order   = [:function]
 
 ## IS Add-ons
 
-Additional IS utilities and helper functions:
+Additional IS functions:
 
 ```@autodocs
 Modules = [PETSc.LibPETSc]

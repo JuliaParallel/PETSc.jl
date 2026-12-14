@@ -2,14 +2,14 @@
 
 PETSc can keep vectors and matrices on the GPU and run many of its solvers there. PETSc.jl hands the device data of a Vec to Julia code, so residuals and other callbacks can run as GPU kernels. Kernels written with [KernelAbstractions](https://github.com/JuliaGPU/KernelAbstractions.jl) run unchanged on NVIDIA and AMD GPUs and on the CPU.
 
-GPU support needs a PETSc built with CUDA or HIP; the `PETSc_jll` binaries are CPU-only. For NVIDIA GPUs on x86_64 Linux, `PETSc_CUDA_jll` provides one, selected with `PETSc.set_library!(:cuda)`. On other machines (AMD GPUs, or aarch64 such as Grace Hopper) build PETSc yourself; see [Using a custom PETSc build](@ref).
+GPU support needs a PETSc built with CUDA or HIP; the `PETSc_jll` binaries are CPU-only. For NVIDIA GPUs on Linux (x86_64, and aarch64 such as Grace Hopper), `PETSc_CUDA_jll` provides one, selected with `PETSc.set_library!(:cuda)`. For AMD GPUs build PETSc yourself; see [Using a custom PETSc build](@ref).
 
 NVIDIA GPUs go through CUDA.jl (`PETScCUDAExt`), AMD GPUs through AMDGPU.jl (`PETScAMDGPUExt`). The examples below use CUDA; for AMD, load AMDGPU instead, use PETSc's HIP types (`-vec_type hip`, `-mat_type aijhipsparse`) and expect `ROCArray` where the text says `CuArray`.
 
 ## Prerequisites
 
 1. **A PETSc with GPU support**, one of:
-   - `PETSc_CUDA_jll`, a dependency of PETSc.jl, for NVIDIA GPUs on x86_64 Linux. It has `PetscScalar = Float64`, `PetscInt = Int64` or `Int32`, and needs `MPICH_jll` (MPI.jl's default) or `MPIABI_jll` as MPI. It uses the CUDA runtime CUDA.jl uses, so there is no toolkit to set up:
+   - `PETSc_CUDA_jll`, a dependency of PETSc.jl, for NVIDIA GPUs on x86_64 and aarch64 Linux. It has `PetscScalar = Float64`, `PetscInt = Int64` or `Int32`, and needs `MPICH_jll` (MPI.jl's default) or `MPIABI_jll` as MPI. It uses the CUDA runtime CUDA.jl uses, so there is no toolkit to set up:
      ```julia
      using PETSc
      PETSc.set_library!(:cuda)   # stored in LocalPreferences.toml; restart Julia

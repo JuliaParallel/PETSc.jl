@@ -86,7 +86,7 @@ using PETSc
 PETSc.set_library!("$(ENV["HOME"])/petsc/3.25.6-opt/lib/libpetsc.so"; PetscScalar = Float64, PetscInt = Int64)
 ```
 
-Use this setup also for GPUs that `PETSc_CUDA_jll` has no build for, such as aarch64 (Grace Hopper) or AMD GPUs; see [GPU Support](gpu.md).
+Use this setup also for AMD GPUs, which `PETSc_CUDA_jll` has no build for; see [GPU Support](gpu.md).
 
 ## Checking the setup
 
@@ -177,11 +177,11 @@ The runs are on CSCS Daint (GH200 nodes, Cray MPICH 8.1.32, PETSc 3.25.6): on th
 |---|---|---|---|---|
 | 1 | 705³ | 4.21 / 4.22 / 4.22 s | 0.591 / 0.588 / 0.587 s | 30.9 / 31.0 / 31.6 s |
 | 8 | 1409³ | 4.33 / 4.33 / 4.32 s | 0.659 / 0.655 / 0.658 s | 31.6 / 32.2 / 33.3 s |
-| 64 | 2817³ | 4.98 / 4.96 / 4.98 s | 0.681 / 0.678 / 0.681 s | 32.9 / 34.5 / 36.8 s |
-| 512 | 5633³ | 4.26 / 4.23 / 4.22 s | 0.638 / 0.660 / 0.640 s | 39.4 / 44.3 / 49.8 s |
+| 64 | 2817³ | 4.97 / 4.96 / 4.98 s | 0.681 / 0.678 / 0.681 s | 32.9 / 34.5 / 36.8 s |
+| 512 | 5633³ | 4.25 / 4.23 / 4.22 s | 0.638 / 0.660 / 0.640 s | 39.4 / 44.3 / 49.8 s |
 
 - **The solve is the same in Julia and C**, on CPUs and GPUs, with either library: within 1% at every size, except the own build on 512 GPU nodes (3%, from a single repetition). All three give the same iteration counts and errors.
-- **Weak scaling:** the efficiency per iteration is 94% on 64 nodes and 77% on 512 nodes, on CPUs and GPUs alike.
+- **Weak scaling:** the efficiency per iteration is 93 to 95% on 64 nodes and 74 to 78% on 512 nodes, on CPUs and GPUs alike.
 - **Setup:** on the CPUs, PETSc.jl adds at most 0.4 s to create and 1.5 s to the setup. On the GPUs the setup with PETSc.jl grows faster with the node count than native: at most 3% more on 1 node, but 12% (own build) and 26% (`PETSc_jll`) more on 512 nodes. It is paid once per solver, not per solve.
 
 The scripts, job files and data for these runs are in [`scripts/hpc/daint`](https://github.com/JuliaParallel/PETSc.jl/tree/main/scripts/hpc/daint); its `README_weak_scaling.md` lists the job of every point.

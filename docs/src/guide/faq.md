@@ -27,7 +27,7 @@ The GC can't free parallel PETSc objects safely, because destroying one is colle
 Objects on a one-rank communicator also have a finalizer, so the garbage collector frees them if you forget. The finalizer doesn't call PETSc: Julia runs it on whichever thread triggered the collection, and PETSc isn't thread safe, so a destroy there could overlap a PETSc call on another thread. It queues the object instead. The next PETSc.jl call that creates or destroys an object, or `PETSc.finalize`, destroys the queued objects on its own thread. A program that creates many serial objects and then makes no such call for a long time keeps them in memory until it does.
 
 ## 4. Is it compatible with GPUs?
-Yes, with a PETSc built for the GPU. The `PETSc_jll` binaries are CPU-only. For NVIDIA GPUs on x86_64 Linux, `PETSc.set_library!(:cuda)` selects `PETSc_CUDA_jll`; on other machines, build PETSc yourself. See [GPU Support](gpu.md).
+Yes, with a PETSc built for the GPU. The `PETSc_jll` binaries are CPU-only. For NVIDIA GPUs on x86_64 and aarch64 Linux, `PETSc.set_library!(:cuda)` selects `PETSc_CUDA_jll`; for AMD GPUs, build PETSc yourself. See [GPU Support](gpu.md).
 
 ## 5. I really like this package!
 Thanks! A star on GitHub helps.

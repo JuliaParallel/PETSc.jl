@@ -54,7 +54,7 @@ To show the configured library: `PETSc.library_info()`.
 
 ## GPU support
 
-For NVIDIA GPUs on x86_64 Linux, `PETSc_CUDA_jll` provides a PETSc built with CUDA. It is a dependency of PETSc.jl and downloads its binaries only when selected:
+For NVIDIA GPUs on x86_64 and aarch64 Linux, `PETSc_CUDA_jll` provides a PETSc built with CUDA. It is a dependency of PETSc.jl and downloads its binaries only when selected:
 
 ```julia
 using PETSc

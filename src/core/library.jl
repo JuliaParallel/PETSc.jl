@@ -167,7 +167,7 @@ Persistently configure PETSc.jl to use the CUDA build of PETSc from
 session.
 
 That build has `PetscScalar = Float64`; `PetscInt` is `Int64` or `Int32`. It
-exists for x86_64 Linux with an NVIDIA driver, and for `MPICH_jll` or
+exists for x86_64 and aarch64 Linux with an NVIDIA driver, and for `MPICH_jll` or
 `MPIABI_jll` as MPI. On another machine this throws an `ArgumentError`.
 [`unset_library!`](@ref) reverts to `PETSc_jll`.
 

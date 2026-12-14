@@ -74,7 +74,7 @@
 
 ### Added
 
-- `PETSc.set_library!(:cuda)` uses the CUDA build of PETSc from `PETSc_CUDA_jll` (x86_64 Linux, Float64, Int64 or Int32, with `MPICH_jll` or `MPIABI_jll`), with no local PETSc build. It loads like `PETSc_jll`, including the libraries the build depends on, and follows updates of the package. `PETSc_CUDA_jll` is a new dependency; its binaries download only when selected.
+- `PETSc.set_library!(:cuda)` uses the CUDA build of PETSc from `PETSc_CUDA_jll` (x86_64 and aarch64 Linux, Float64, Int64 or Int32, with `MPICH_jll` or `MPIABI_jll`), with no local PETSc build. It loads like `PETSc_jll`, including the libraries the build depends on, and follows updates of the package. `PETSc_CUDA_jll` is a new dependency; its binaries download only when selected.
 - `A * x` for any `PetscMat` and a Julia vector `x` is one `MatMult` and returns a `Vector`. It is collective and works on any number of ranks: every rank passes the whole `x` and gets the whole product. A `MatShell` uses the same method.
 - `sum`, `maximum`, `minimum` on a PetscVec, through `VecSum`, `VecMax` and `VecMin`, and `any`, `all`, `count` and `mapreduce` (so `sum(f, v)`, `prod`, `extrema` and `reduce`) with a function. All are collective and give every rank the global answer; the function runs on the entries each rank owns, and the results of `mapreduce` combine in rank order. `similar(v, eltype(v))` returns a PetscVec, as `similar(v)` does.
 - `PETSc.equal(A, B)` and `PETSc.equal(v, w)`: PETSc's own `MatEqual` and `VecEqual`, faster than `==` but comparing what is stored (the pattern for a Mat, the bits for a Vec).

@@ -119,7 +119,8 @@ end
     copyto!(dst::AbstractPetscMat, src::AbstractPetscMat)
 
 Copy the entries of `src` into `dst` and return `dst`. The two must have the same size,
-which throws a `DimensionMismatch` otherwise; `dst` takes the nonzero pattern of `src`.
+which throws a `DimensionMismatch` otherwise. `dst` keeps its stored entries, zeroed where
+`src` has none, and gains those of `src`, so its nonzero pattern becomes the union of the two.
 Collective.
 
 # External Links

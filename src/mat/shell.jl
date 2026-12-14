@@ -94,9 +94,9 @@ first argument, as `obj` does:
   multiplies and adds. PETSc calls it as given, so a `MatScale` or `MatShift`
   on the shell does not reach it.
 
-An operation left out throws a `PetscError` when PETSc needs it.
+Without `mult_transpose` or `diagonal`, an operation that needs it throws a `PetscError`.
 
-if `comm == MPI.COMM_SELF` then the garbage connector can finalize the object,
+On a one-rank communicator the garbage collector can finalize the object,
 otherwise the user is responsible for calling [`destroy!`](@ref).
 
 $(doc_callback())

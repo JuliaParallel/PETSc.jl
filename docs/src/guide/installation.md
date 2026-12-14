@@ -52,16 +52,6 @@ To revert to the bundled binaries: `PETSc.unset_library!()`.
 
 To show the configured library: `PETSc.library_info()`.
 
-To load a library for one session only, without changing the stored preference, call the `PetscLibType` constructor:
-
-```julia
-petsclib = PETSc.LibPETSc.PetscLibType("/path/to/custom/libpetsc.so";
-                              PetscScalar=Float64, PetscInt=Int64)
-PETSc.initialize(petsclib, log_view=true)
-# ... your code ...
-PETSc.finalize(petsclib)
-```
-
 ## GPU support
 
 For NVIDIA GPUs on x86_64 Linux, `PETSc_CUDA_jll` provides a PETSc built with CUDA. It is a dependency of PETSc.jl and downloads its binaries only when selected:

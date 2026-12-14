@@ -18,6 +18,7 @@ const UnionPetscLibType = Union{PetscLibType, Type{<:PetscLibType}}
 
 """
     getlib(; PetscScalar = Float64, PetscInt = Int64)
+    getlib(::Type{<:PetscLibType})
 
 Return the `PetscLibType` with the associated parameters
 """

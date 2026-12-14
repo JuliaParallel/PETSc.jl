@@ -207,8 +207,9 @@ end
 
 Destroy a DM object and release associated resources.
 
-This function is typically called automatically via finalizers when the object
-is garbage collected, but can be called explicitly to free resources immediately.
+On a one-rank communicator the garbage collector calls it for a DM the caller
+owns; on more ranks, call it yourself. It can always be called explicitly to free
+resources immediately.
 Does nothing on a DM that only borrows its handle: see [`owns`](@ref).
 
 # External Links
@@ -428,7 +429,7 @@ function set_uniform_coordinates!(
 end
 
 """
-    local_coordinates(dm::AbstractDM)
+    local_coordinates(dm::AbstractPetscDM)
 
 The coordinates of `dm`, ghost points included, as a local `PetscVec`.
 

@@ -171,8 +171,8 @@ end
     set_snes_jacobian!(
         updateJ!::Function,
         snes::AbstractSNES,
-        J::AbstractMat,
-        P::AbstractMat = J
+        J::AbstractPetscMat,
+        P::AbstractPetscMat = J
     )
 
 Define `updateJ!` to be the function that updates the Jacobian of the `snes`.
@@ -243,7 +243,7 @@ Install a Julia closure as the `SNES` convergence test (`SNESSetConvergenceTest`
 starts at 0, before the first linear solve) and must return a `SNESConvergedReason`
 (e.g. `LibPETSc.SNES_CONVERGED_ITERATING` to continue, a positive reason to report
 convergence, or a negative reason to report divergence) — see `SNESConvergedReason`
-in `LibPETSc`. `xnorm`/`gnorm`/`fnorm` are the current iterate/scaled-step/residual
+in `LibPETSc`. `xnorm`/`gnorm`/`fnorm` are the current iterate/step/residual
 2-norms, computed by PETSc exactly as for `SNESConvergedDefault`; a custom test
 that instead needs its own residual (e.g. a normalised force residual computed
 during `FormFunction`, not `‖F‖₂`) should ignore these and read whatever state it
@@ -361,8 +361,9 @@ end
 
 Destroy a SNES (nonlinear solver) object and release associated resources.
 
-This function is typically called automatically via finalizers when the object
-is garbage collected, but can be called explicitly to free resources immediately.
+On a one-process communicator a finalizer calls it when the object is garbage
+collected; call it explicitly to free resources immediately, and always on more
+than one process.
 Does nothing on a borrowed handle, such as the one [`snes(ts)`](@ref) hands back.
 
 # External Links
@@ -392,7 +393,7 @@ end
 
 
 """
-    set_dm!(snes::AbstractSNES, dm::AbstractDM)
+    set_dm!(snes::AbstractSNES, dm::AbstractPetscDM)
 
 Set `dm` for `snes`
 

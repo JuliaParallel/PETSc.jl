@@ -260,7 +260,7 @@ end
 
 
 """
-    setup!(mat::AbstractMat)
+    setup!(mat::PetscMat)
 
 Set up the interal data for `mat`
 

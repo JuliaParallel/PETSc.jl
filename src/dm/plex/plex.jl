@@ -21,7 +21,7 @@ For an explicit box mesh, use the
 below.
 
 # External Links
-$(doc_external("DMPlex/DMPlexCreate"))
+$(doc_external("DM/DMCreate"))
 $(doc_external("DM/DMSetType"))
 $(doc_external("DM/DMSetFromOptions"))
 """

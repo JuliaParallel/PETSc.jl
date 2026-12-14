@@ -107,7 +107,8 @@ Register the pointwise exact-solution function `sol_ptr` for field `field`
 (0-based) of the `PetscDS` `ds`.  The function pointer must match PETSc's
 `PetscSimplePointFn` / `PetscErrorCode f(dim, time, x, Nc, u, ctx)` signature.
 
-This is required for `DMComputeL2Diff` and `DMComputeExactSolution` to work.
+`DMComputeExactSolution` reads it. [`l2diff`](@ref) does not: it takes its
+functions as arguments.
 
 # External Links
 $(doc_external("DT/PetscDSSetExactSolution"))
@@ -126,7 +127,7 @@ end
 """
     set_constants!(ds::PetscDS, constants)
 
-Set the named constants (accessible as `constants[i]` in pointwise functions) on the
+Set the constants (accessible as `constants[i]` in pointwise functions) on the
 `PetscDS` `ds`.  `constants` must be an `AbstractVector` whose elements are convertible
 to `PetscScalar`.
 

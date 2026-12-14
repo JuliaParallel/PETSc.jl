@@ -55,13 +55,11 @@ julia> opt = PETSc.PetscOptions(
                          pc_mg_levels = 1,
                          false_opt = false,
                      )
-#PETSc Option Table entries:
--ksp_monitor
--ksp_view
--pc_mg_levels 1
--pc_type mg
-#End of PETSc Option Table entries
-
+PETSc Options database:
+  -ksp_monitor
+  -ksp_view
+  -pc_mg_levels 1
+  -pc_type mg
 
 julia> opt["ksp_monitor"]
 ""
@@ -385,11 +383,9 @@ julia> parse_option(opt, :tup, (1, 1, 1))
 (1, 2, 3)
 
 julia> parse_option(opt, :string_tup, (1, 1, 1))
-tokens = SubString{String}["1", "2", "3"]
 (1, 2, 3)
 
 julia> parse_option(opt, :string_int, (1, 1, 1))
-tokens = SubString{String}["4"]
 (4, 4, 4)
 
 julia> parse_option(opt, :int, (1, 1, 1))

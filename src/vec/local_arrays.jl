@@ -327,8 +327,10 @@ also when `f!` throws. Returns what `f!` returns.
 
 Where each array lives is decided for the pair: with a GPU backend extension
 loaded and both Vecs on the device, `fx` and `lx` wrap the device memory. When
-`g_fx` is on the host, `fx` is a device scratch array whose contents are copied
-back into `g_fx` on return, so the kernel can run on the device either way.
+only one of them is on the device, the kernel still runs on the device: a host
+`l_x` is copied to a device array, and a host `g_fx` gets a device scratch array
+whose contents are copied back into `g_fx` on return. Both Vecs on the host give
+host arrays.
 Without a GPU extension loaded, or with `memtype = :host`, both are host arrays,
 also for device Vecs, whose data PETSc then copies to the host.
 

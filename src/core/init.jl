@@ -1,7 +1,7 @@
 """
     PetscNotInitialized(petsclib)
 
-Thrown when a PETSc object is built or used before its library is initialized.
+Thrown when a PETSc object is built before its library is initialized.
 
 Call [`initialize`](@ref) on the library first. Every PETSc call needs the
 library up, so this is reported as its own type rather than as an

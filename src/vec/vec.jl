@@ -102,7 +102,7 @@ end
 
 
 """
-    PetscVec(petsclib, v::Vector)
+    PetscVec(petsclib, v::Vector; blocksize = 1)
 
 A standard, sequentially-stored serial PETSc vector, wrapping the Julia vector
 `v`.
@@ -160,7 +160,7 @@ function set_type!(v::AbstractPetscVec{PetscLib}, type::Symbol) where {PetscLib}
 end
 
 """
-    assemble!(A::PetscVec) 
+    assemble!(A::AbstractPetscVec)
 
 Assembles a PETSc vector after setting values.
 """

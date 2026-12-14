@@ -24,16 +24,15 @@ end
 """
     PetscLibType(library_path::String; PetscScalar=Float64, PetscInt=Int64)
 
-Create a custom PETSc library instance from a user-specified shared library path.
+Create a `PetscLibType` that records `library_path` and the scalar and integer types,
+and check the library's version against the wrappers.
 
-This function allows you to use a custom-compiled PETSc library instead of the
-pre-built libraries provided by `PETSc_jll`. The custom library must be compiled as a
-shared/dynamic library (not static), built with the matching scalar type and integer
-size, and linked against the same MPI installation that `MPI.jl` uses.
-
-On HPC systems, set `JULIA_PETSC_SKIP_JLL=1` before starting Julia to prevent
-`PETSc_jll` from being precompiled (its MPI stack is typically incompatible with
-cluster MPI). Then call this function in your script to load the cluster library.
+!!! warning
+    The wrappers are bound to the libraries loaded when PETSc.jl starts. Calls
+    through the returned object go to the entry of `PETSc.petsclibs` with the same
+    `PetscScalar` and `PetscInt`, not to `library_path`, and throw a `MethodError`
+    when there is no such entry. To use a custom library, configure it with
+    [`set_library!`](@ref) and restart Julia.
 
 # Arguments
 - `library_path::String`: Path to the PETSc shared library (e.g. `"/path/to/libpetsc.so"`)
@@ -41,33 +40,6 @@ cluster MPI). Then call this function in your script to load the cluster library
   `Float32`, `Complex{Float64}`, `Complex{Float32}`. Default: `Float64`
 - `PetscInt::Type`: Integer type the library was built with. `Int32` or `Int64`.
   Default: `Int64`
-
-# Returns
-A `PetscLibType` instance for use with `initialize`, `finalize`, and all PETSc.jl functions.
-
-# Environment-variable alternative
-Instead of calling this constructor, you can configure everything before Julia starts:
-```
-JULIA_PETSC_LIBRARY=/path/to/libpetsc.so   # also suppresses PETSc_jll
-JULIA_PETSC_SCALAR=Float64                  # Float32 | ComplexFloat64 | ComplexFloat32
-JULIA_PETSC_INT=Int64                       # Int32
-```
-With these set, `PETSc.getlib(; PetscScalar=Float64, PetscInt=Int64)` returns the
-custom library directly.
-
-# Examples
-```julia
-# Double-precision real, 64-bit indices (typical HPC build)
-petsclib = PETSc.LibPETSc.PetscLibType("/path/to/libpetsc.so";
-                                       PetscScalar=Float64, PetscInt=Int64)
-PETSc.initialize(petsclib)
-# ... your code ...
-PETSc.finalize(petsclib)
-
-# Single-precision complex, 32-bit indices
-petsclib = PETSc.LibPETSc.PetscLibType("/opt/petsc/lib/libpetsc.so";
-                                       PetscScalar=Complex{Float32}, PetscInt=Int32)
-```
 
 # See Also
 - [`initialize`](@ref): Initialize a PETSc library
@@ -153,8 +125,9 @@ To revert to the default `PETSc_jll` libraries, call [`unset_library!`](@ref).
 
 # Arguments
 - `path`: path to the PETSc shared library (e.g. `"/path/to/libpetsc.so"`)
-- `PetscScalar`: scalar type the library was built with (`Float64`, `Float32`,
-  `Complex{Float64}`, `Complex{Float32}`). Default: `Float64`
+- `PetscScalar`: scalar type the library was built with, `Float64` or `Float32`.
+  Default: `Float64`. A complex library is not supported yet: the next session loads
+  it as `Float64`.
 - `PetscInt`: integer type the library was built with (`Int64` or `Int32`).
   Default: `Int64`
 
@@ -244,8 +217,10 @@ different integer ABIs, so mixing both widths in one process is unsafe on platfo
 flat dynamic-linker namespace. `PETSc.petsclibs` then holds the four scalar variants of
 that width.
 
-Takes effect on the next Julia session (Preferences.jl recompilation). Has no effect when a
-custom library is configured via [`set_library!`](@ref).
+Takes effect on the next Julia session (Preferences.jl recompilation). It writes the same
+`PetscInt` preference as [`set_library!`](@ref): after `set_library!(:cuda)` it picks the
+width of the CUDA build, and after `set_library!(path)` it overrides the width stored for
+that library.
 """
 function set_petscint!(::Type{T}) where {T<:Union{Int32,Int64}}
     @set_preferences!("PetscInt" => string(T))
@@ -266,7 +241,7 @@ Arguments
   first available `PETSc.petsclibs[1]` is used.
 
 Returns a named tuple: `(:wrappers_version, :installed_version, :match)`.
-`match` is `true` when versions are equal, `false` when they differ, and
+`match` is `true` when the major and minor versions are equal, `false` when they differ, and
 `nothing` if either side could not be determined.
 """
 function check_wrappers_version(petsclib=nothing)

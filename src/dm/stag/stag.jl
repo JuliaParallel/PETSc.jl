@@ -7,8 +7,8 @@
         dof_per_node::NTuple{1 + D, Integer};
         stencil_width::Integer = 1,
         stencil_type = :box,
-        points_per_proc::Tuple,
-        processors::Tuple,
+        points_per_proc::Union{Tuple, Nothing} = nothing,
+        processors = nothing,
         set_from_options::Bool = true,
         setup::Bool = true,
         prefix::AbstractString = "",

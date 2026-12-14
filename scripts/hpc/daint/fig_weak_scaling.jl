@@ -5,7 +5,8 @@
 # the coarsest grid must span the ranks along each direction, which changes the level count and so
 # the iteration count, and t₁/tₙ alone would mislead; (c) fastest create, setup and steady solve
 # on 1 and 512 nodes.
-# Reads weak_scaling.csv (parse_rep.jl); writes weak_scaling.{pdf,png} next to this script.
+# Reads weak_scaling.csv (parse_rep.jl); writes weak_scaling.pdf next to this script and the PNG
+# shown in the HPC manual page into docs/src/assets/img.
 # Usage: julia --project=.. fig_weak_scaling.jl
 using CairoMakie, DelimitedFiles
 
@@ -128,4 +129,4 @@ Legend(fig[3, 1:2],
 rowgap!(fig.layout, 6)
 rowsize!(fig.layout, 2, Relative(0.42))
 save(joinpath(@__DIR__, "weak_scaling.pdf"), fig; pt_per_unit = 1)
-save(joinpath(@__DIR__, "weak_scaling.png"), fig; px_per_unit = 4)
+save(joinpath(@__DIR__, "..", "..", "..", "docs", "src", "assets", "img", "weak_scaling_ex45_daint.png"), fig; px_per_unit = 4)

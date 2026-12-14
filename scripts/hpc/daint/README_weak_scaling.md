@@ -8,7 +8,7 @@
 julia --project=.. fig_weak_scaling.jl
 ```
 
-It reads `weak_scaling.csv` and writes `weak_scaling.{pdf,png}`.
+It reads `weak_scaling.csv` and writes `weak_scaling.pdf`, and the PNG of the HPC manual page to `docs/src/assets/img/weak_scaling_ex45_daint.png`.
 
 ## Rerun the measurements
 

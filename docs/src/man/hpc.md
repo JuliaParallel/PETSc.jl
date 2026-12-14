@@ -151,7 +151,7 @@ Option left: name:-mg_coarse_telescope_reduction_factor value: 256 source: comma
 
 #### Start-up time
 
-Loading Julia and PETSc.jl and compiling the code on first use adds a few seconds per run, independent of the number of ranks (about 3 to 5 s in the results below). It is paid once per run, not per solve or per time step. The MPI launch itself can cost much more on large jobs, for native PETSc and Julia alike: on some systems it grows with the number of ranks per node, to tens of seconds for a full node. Time a trivial MPI program at the job size you plan before reading wall-clock times as solver performance.
+Loading Julia and PETSc.jl and compiling the code on first use adds a few seconds per run, independent of the number of ranks. It is paid once per run, not per solve or per time step. The MPI launch itself can cost much more on large jobs, for native PETSc and Julia alike: on some systems it grows with the number of ranks per node, to tens of seconds for a full node. Time a trivial MPI program at the job size you plan before reading wall-clock times as solver performance.
 
 #### `mpiexec` from Julia inside a SLURM allocation
 
@@ -159,26 +159,29 @@ A program that starts MPI processes itself through MPI.jl's `mpiexec` with a JLL
 
 ## Performance and weak scalability
 
-The benchmark is [`ex45.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmda/ex45.jl), the 3D Poisson problem −Δu = f on the unit cube with a manufactured solution, solved with conjugate gradients and geometric multigrid: Chebyshev/Jacobi smoothing, and an LU coarse solve (SuperLU_DIST) on a 33³ grid, gathered onto 16 ranks with `PCTELESCOPE`. Each rank holds 128³ grid points, and the number of levels grows with the grid so that the coarse grid stays the same. The same problem runs three ways:
+The benchmark is [`ex45.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmda/ex45.jl), the 3D Poisson problem −Δu = f on the unit cube with a manufactured solution, solved with conjugate gradients and geometric multigrid: Chebyshev/Jacobi smoothing, and an LU coarse solve (SuperLU_DIST) gathered onto fewer ranks with `PCTELESCOPE`. Each node holds 705³ grid points, and the number of levels grows with the grid. The same problem runs three ways:
 
-- **jll**: `ex45.jl` with `PETSc_jll` through MPItrampoline (setup 2),
-- **local lib**: `ex45.jl` with a PETSc built on the cluster (setup 3),
-- **native**: [`ex45_julia.c`](https://github.com/JuliaParallel/PETSc.jl/blob/main/scripts/hpc/ex45_julia.c), the same program in C, linked against the same local PETSc.
+- **native PETSc (C)**: [`ex45_rep.c`](https://github.com/JuliaParallel/PETSc.jl/blob/main/scripts/hpc/ex45_rep.c), the same program in C, on a PETSc built on the cluster,
+- **PETSc.jl, own PETSc build**: [`ex45_rep.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/scripts/hpc/ex45_rep.jl) on that same build (setup 3),
+- **PETSc.jl, PETSc_jll**: `ex45_rep.jl` on `PETSc_jll` through MPItrampoline on the CPUs (setup 2), and on `PETSc_CUDA_jll` on the GPUs.
 
-The runs below are on CSCS Daint (GH200 nodes, CPUs only, 64 ranks per node spread over the four Grace CPUs, Cray MPICH 8.1.32, PETSc 3.25.6 with 64-bit indices). Times are the median of three runs; the spread between runs was at most 3%.
+Both programs run `ex45` several times in one process. Each repetition creates the grid and the solver, sets up the multigrid hierarchy and solves several times, and every solve must give the same iteration count and error. The times are the fastest over the repetitions, so they carry no start-up cost; the solve times leave out the first solve of each repetition, which also factors the coarse grid.
 
-The job scripts, solver options and the parser and plot for these runs are in [`scripts/hpc`](https://github.com/JuliaParallel/PETSc.jl/tree/main/scripts/hpc): `daint/run_point.sh` runs the three variants of one point in one job, and `parse_runs.jl` turns the logs into a CSV for `plot_weak_scaling.jl`.
+The runs are on CSCS Daint (GH200 nodes, Cray MPICH 8.1.32, PETSc 3.25.6): on the CPUs with 64 ranks per node spread over the four Grace CPUs, and on the GPUs with one rank per GH200 and GPU-aware MPI.
 
-| Ranks [nodes] | Grid | Iterations | KSPSolve native | local lib | jll | Total in PETSc, native / local lib / jll |
-|---|---|---|---|---|---|---|
-| 64 [1] | 513³ | 7 | 1.82 s | 1.85 s | 1.89 s | 3.5 / 6.9 / 7.1 s |
-| 512 [8] | 1025³ | 8 | 2.08 s | 2.09 s | 2.16 s | 4.1 / 7.5 / 7.7 s |
-| 4096 [64] | 2049³ | 8 | 2.24 s | 2.30 s | 2.29 s | 4.9 / 8.5 / 9.5 s |
+![Weak scaling of ex45 on Daint](../assets/img/weak_scaling_ex45_daint.png)
 
-- **The solve is the same in Julia and C.** KSPSolve with PETSc.jl is within 1 to 4% of native at every size, with either library. All three give the same iteration counts and errors.
-- **Weak scaling:** from 1 to 64 nodes the native solve time grows from 1.82 to 2.24 s, an efficiency of 81% (93% from 8 to 64 nodes). Part of the step from 1 to 8 nodes is one more iteration. The rest is on the fine levels, which are limited by memory bandwidth, and by communication between nodes once the job spans several.
-- **Julia's fixed cost:** the total time inside PETSc (from `PetscInitialize` to `PetscFinalize`) is 3.3 to 4.6 s longer with PETSc.jl, for compiling the Julia code on first use and assembling the operators in Julia. It hardly depends on the number of ranks.
+(a) Time per solve, with the CG iteration count above each point. (b) Efficiency per iteration, (t₁/k₁)/(tₙ/kₙ) for time t and iteration count k: the level count, and with it the iteration count, changes with the grid, so t₁/tₙ alone would mislead. (c) Create, setup and solve times on 1 and 512 nodes.
 
-Earlier runs on LUMI-C with SOR smoothing are shown below. The coarse-solve option in those runs was misspelled, so the coarse LU ran on all ranks, and the KSPSolve time of the `ex45.jl` used then also included assembling the multigrid operators in Julia. Both make the gap to native look larger than it is.
+| Nodes | Grid | CPU solve: native / own build / jll | GPU solve: native / own build / jll | GPU setup: native / own build / jll |
+|---|---|---|---|---|
+| 1 | 705³ | 4.21 / 4.22 / 4.22 s | 0.591 / 0.588 / 0.587 s | 30.9 / 31.0 / 31.6 s |
+| 8 | 1409³ | 4.33 / 4.33 / 4.32 s | 0.659 / 0.655 / 0.658 s | 31.6 / 32.2 / 33.3 s |
+| 64 | 2817³ | 4.98 / 4.96 / 4.98 s | 0.681 / 0.678 / 0.681 s | 32.9 / 34.5 / 36.8 s |
+| 512 | 5633³ | 4.26 / 4.23 / 4.22 s | 0.638 / 0.660 / 0.640 s | 39.4 / 44.3 / 49.8 s |
 
-![weak_scalability_LUMI](../assets/img/weak_scaling_ex45_LUMI.png)
+- **The solve is the same in Julia and C**, on CPUs and GPUs, with either library: within 1% at every size, except the own build on 512 GPU nodes (3%, from a single repetition). All three give the same iteration counts and errors.
+- **Weak scaling:** the efficiency per iteration is 94% on 64 nodes and 77% on 512 nodes, on CPUs and GPUs alike.
+- **Setup:** on the CPUs, PETSc.jl adds at most 0.4 s to create and 1.5 s to the setup. On the GPUs the setup with PETSc.jl grows faster with the node count than native: at most 3% more on 1 node, but 12% (own build) and 26% (`PETSc_jll`) more on 512 nodes. It is paid once per solver, not per solve.
+
+The scripts, job files and data for these runs are in [`scripts/hpc/daint`](https://github.com/JuliaParallel/PETSc.jl/tree/main/scripts/hpc/daint); its `README_weak_scaling.md` lists the job of every point.

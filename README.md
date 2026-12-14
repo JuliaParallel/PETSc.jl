@@ -1,6 +1,6 @@
 # PETSc.jl
 
-[![CI](https://github.com/JuliaParallel/PETSc.jl/actions/workflows/ci.yml/badge.svg)](https://github.com/JuliaParallel/PETSc.jl/actions/workflows/ci.yml)
+[![CI](https://github.com/JuliaParallel/PETSc.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JuliaParallel/PETSc.jl/actions/workflows/ci.yml)
 [![version](https://juliahub.com/docs/General/PETSc/stable/version.svg)](https://juliahub.com/ui/Packages/General/PETSc)
 [![doc stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://juliaparallel.github.io/PETSc.jl/stable/)
 [![doc dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://juliaparallel.github.io/PETSc.jl/dev/)

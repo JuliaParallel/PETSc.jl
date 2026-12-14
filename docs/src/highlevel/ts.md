@@ -1,8 +1,8 @@
 # TS
 
-The TS (Time Stepping) module integrates ordinary differential equations and differential algebraic equations in time, and is the layer PETSc builds its implicit, explicit and IMEX methods on.
+TS (time stepping) integrates ordinary differential equations and differential-algebraic equations in time, with explicit, implicit and IMEX methods.
 
-The interface described here is the high-level one. It owns the `@cfunction` trampolines, keeps your callbacks rooted for as long as the stepper lives, and frees the object for you on a sequential communicator. The [low-level TS bindings](../lowlevel/ts.md) remain available and unchanged.
+This page covers the high-level interface. It builds the C callbacks for you, keeps your Julia callbacks alive as long as the stepper, and frees the stepper on a communicator of size 1. The [low-level TS bindings](../lowlevel/ts.md) have their own page.
 
 ## Overview
 
@@ -18,16 +18,16 @@ Setting both is how an IMEX method splits a problem into the stiff part it treat
 ```julia
 ts = PETSc.TS(petsclib, MPI.COMM_WORLD)
 
-# or with options, which are applied when you call solve!
+# or with options
 ts = PETSc.TS(petsclib, MPI.COMM_WORLD;
     ts_type = "bdf",
     ts_adapt_type = "basic",
 )
 ```
 
-Options given here are held and applied inside [`PETSc.solve!`](@ref) rather than at construction, so a DM and the callbacks attached afterwards are in place before PETSc reads them. Until then the object has no type, and [`PETSc.type_name`](@ref) answers `nothing`. They are applied once, at the first `setup!`, `solve!` or `step!`; `options_at = :each_solve` applies them again on every `solve!`, and `:construction` in the constructor (see [When the options apply](@ref) in the KSP page).
+The options are applied once, at the first `setup!`, `solve!` or `step!`, so a DM and callbacks attached after the constructor are in place when PETSc reads them. Until then the stepper has no type, and [`PETSc.type_name`](@ref) returns `nothing`. `options_at = :each_solve` applies them again at every `solve!`, and `:construction` applies them in the constructor (see [When the options apply](@ref) on the KSP page).
 
-On a communicator of size 1 the garbage collector calls [`PETSc.destroy!`](@ref). On a larger one, destruction is yours to do, since collection is asynchronous and the call is collective.
+On a communicator of size 1 the garbage collector calls [`PETSc.destroy!`](@ref). On a larger one, call it yourself: `destroy!` is collective, and garbage collection does not run on all ranks at the same time.
 
 ## An explicit problem
 
@@ -54,11 +54,11 @@ PETSc.set_max_time!(ts, 1.0)
 PETSc.solve!(u, ts)
 ```
 
-The callback comes first in the argument list, so `do` block syntax works. Pass it as a plain argument, `set_rhs_function!(f!, ts)`, when it is already a value: the subject-first order v0.4 also accepted is gone, and has no shim.
+The callback comes first in the argument list, so `do` block syntax works. A named function goes in the same place: `set_rhs_function!(f!, ts)`.
 
 ## An implicit problem
 
-The same equation written as ``F(t, u, u_t) = u_t + u = 0``, stepped with backward Euler. The Jacobian asked for is $\partial F/\partial u + \sigma\, \partial F/\partial u_t$, where PETSc supplies the shift ``\sigma``:
+The same equation written as ``F(t, u, u_t) = u_t + u = 0``, stepped with backward Euler. The Jacobian asked for is ``\partial F/\partial u + \sigma\, \partial F/\partial u_t``, where PETSc supplies the shift ``\sigma``:
 
 ```julia
 ts = PETSc.TS(petsclib, MPI.COMM_SELF)
@@ -82,7 +82,7 @@ PETSc.set_ijacobian!(ts, J) do A, P, ts, t, u, u_t, shift
 end
 ```
 
-A Jacobian callback is always handed both the Jacobian `A` and the preconditioning matrix `P`. They are the same object unless you passed two, which is worth testing with `A.ptr == P.ptr` before filling `P` a second time.
+A Jacobian callback always gets both the Jacobian `A` and the preconditioning matrix `P`. They are the same matrix unless you passed two; test `A.ptr == P.ptr` before filling `P` so it isn't filled twice.
 
 ## Callback signatures
 
@@ -98,23 +98,23 @@ A Jacobian callback is always handed both the Jacobian `A` and the preconditioni
 
 A callback's return value is ignored; it reports a failure by throwing.
 
-An exception thrown in a callback never crosses into PETSc's C code. PETSc is told the callback failed, unwinds, and [`PETSc.solve!`](@ref) or [`PETSc.step!`](@ref) then rethrows the original exception.
+An exception thrown in a callback does not propagate through PETSc's C code. PETSc is told the callback failed and returns, and [`PETSc.solve!`](@ref) or [`PETSc.step!`](@ref) then rethrows the original exception.
 
 ### Precompilation
 
-Each setter builds its `@cfunction` trampoline when you call it, so nothing here is affected by precompilation, and there is nothing you need to do about it.
+Each setter builds its C function pointer when it is called, so precompilation does not affect the setters on this page.
 
-It is worth knowing where the hazard is, though, because the low-level examples show the other pattern. A `@cfunction` yields a pointer valid only for the session that evaluated it, so this at the top level of a package:
+The low-level examples build the pointer themselves with `@cfunction`, and that pointer is valid only in the Julia session that evaluated it. This line at the top level of a package:
 
 ```julia
 const MY_RHS_PTR = @cfunction(my_rhs!, PetscErrorCode, (CTS, PetscReal, CVec, CVec, Ptr{Cvoid}))
 ```
 
-captures a pointer during precompilation and hands PETSc a stale one in every later session. In a script such as `examples/ts/ex16.jl` it is fine, since the file is evaluated afresh each run. Inside a package it is not: build the pointer inside the function that registers it, or assign it from `__init__`.
+stores a pointer during precompilation and hands PETSc an invalid one in every later session. A script such as `examples/ts/ex16.jl` is evaluated again on each run, so it can use this form. In a package, build the pointer inside the function that registers it, or assign it in `__init__`.
 
 ## Passing your own data
 
-A callback is a closure, so it carries your data itself:
+A callback can be a closure that captures your data:
 
 ```julia
 params = (; viscosity = 1e-3)
@@ -124,18 +124,18 @@ PETSc.set_rhs_function!(ts) do F, ts, t, u
 end
 ```
 
-The object is held on the Julia side by `ts`, so it stays alive without any pinning of your own.
+`ts` holds the closure, so the captured data stays alive as long as `ts`.
 
 ## Watching a solve
 
 ```julia
+using Printf
 PETSc.set_monitor!(ts) do ts, step, t, u
     @printf("step %3d  t = %.4f\n", step, t)
 end
 ```
 
-The monitor runs once before the first step and once after each accepted one.
-It does not replace the monitors PETSc installs from the options database, such as `-ts_monitor`.
+The monitor runs once before the first step and once after each accepted one. It does not replace the monitors PETSc installs from the options database, such as `-ts_monitor`.
 
 ## Long runs
 
@@ -148,7 +148,7 @@ PETSc.set_post_step!(ts) do ts
 end
 ```
 
-Both run inside [`PETSc.solve!`](@ref), not [`PETSc.step!`](@ref).
+Both run inside [`PETSc.solve!`](@ref); [`PETSc.step!`](@ref) does not call them.
 
 What stops a run early, and how:
 
@@ -176,14 +176,15 @@ PETSc.solve!(u, ts)          # integrate, starting from u
 PETSc.solve!(ts)             # or from the vector already set on ts
 
 PETSc.converged_reason(ts)   # why it stopped
-PETSc.solve_time(ts)         # the time actually reached
+PETSc.solve_time(ts)         # the time reached
 PETSc.prev_time(ts)          # the time at the start of the last step
 PETSc.step_number(ts)        # steps taken
 PETSc.snes_iterations(ts)    # nonlinear iterations, summed over the steps
 ```
 
-The final step lands exactly on [`PETSc.set_max_time!`](@ref) by default. 
-This differs from PETSc, whose own default, `TS_EXACTFINALTIME_UNSPECIFIED`, integrates past the requested time without saying so; pass `exact_final_time` to the constructor or call [`PETSc.set_exact_final_time!`](@ref) to choose otherwise.
+A run that stops early throws a [`PETSc.ConvergenceError`](@ref). With `check = false`, `solve!` returns normally and `converged_reason` says why the run stopped, except that a failed step still throws a `PetscError` while [`PETSc.set_error_if_step_fails!`](@ref) is on, which is PETSc's default.
+
+By default the last step is shortened to land on the time set with [`PETSc.set_max_time!`](@ref). PETSc's own default, `TS_EXACTFINALTIME_UNSPECIFIED`, can integrate past that time without reporting it. To choose another behavior, pass `exact_final_time` to the constructor or call [`PETSc.set_exact_final_time!`](@ref).
 
 For finer control, [`PETSc.step!`](@ref) takes a single step and [`PETSc.interpolate!`](@ref) samples the solution inside the step just taken.
 
@@ -193,7 +194,7 @@ For finer control, [`PETSc.step!`](@ref) takes a single step and [`PETSc.interpo
 PETSc.destroy!(ts)
 ```
 
-Safe to call more than once, and a no-op on a handle left over from a previous initialize/finalize cycle.
+It can be called more than once, and does nothing on a handle left over from an earlier `initialize`/`finalize` cycle.
 
 ## Functions
 

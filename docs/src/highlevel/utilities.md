@@ -1,10 +1,10 @@
 # Utilities
 
-This page documents utility functions for initialization, options handling, and system information.
+Functions for initialization, object lifetime, solver errors, the options database and object information.
 
 ## Initialization
 
-The initialization functions manage PETSc's lifecycle, including MPI initialization and cleanup.
+These functions start and stop PETSc, initializing MPI if needed.
 
 ```@autodocs
 Modules = [PETSc]
@@ -40,7 +40,7 @@ Pages   = ["core/convergence.jl"]
 
 ## Options
 
-PETSc uses an options database to configure solvers and other objects at runtime. These functions provide access to the options system.
+PETSc configures solvers and other objects at runtime from its options database. These functions read and set it.
 
 ```@autodocs
 Modules = [PETSc]
@@ -48,8 +48,6 @@ Pages   = ["sys/options.jl"]
 ```
 
 ## System Utilities
-
-General system-level utilities for working with PETSc objects.
 
 ```@autodocs
 Modules = [PETSc]

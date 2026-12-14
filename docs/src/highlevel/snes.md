@@ -1,6 +1,6 @@
 # SNES
 
-The SNES (Scalable Nonlinear Equations Solvers) module provides methods for solving nonlinear systems of the form `F(x) = 0`. It builds on KSP for the linear solves within Newton-like methods.
+SNES (scalable nonlinear equations solvers) solves nonlinear systems `F(x) = 0`. Newton-type methods use a [KSP](@ref) for their linear solves.
 
 ## Overview
 
@@ -67,8 +67,7 @@ The options are applied once, at the first `setup!` or `solve!`, after the DM an
 
 ## Setting the Nonlinear Function
 
-Define the residual function `F(x)`. The callback comes first in the argument
-list, so `do` block syntax works:
+The residual callback writes `F(x)` into its first argument. It comes first in the setter's argument list, so `do` block syntax works:
 
 ```julia
 function residual!(fx, snes, x)
@@ -82,9 +81,7 @@ PETSc.set_function!(residual!, snes, f_vec)
 
 ## Setting the Jacobian
 
-Define the Jacobian `J = dF/dx`. `set_snes_jacobian!` rather than
-`set_jacobian!`, because `set_jacobian!` belongs to `PetscDS` and the callback
-occupies argument 1 here:
+The Jacobian callback fills `J = ∂F/∂x`. The setter is `set_snes_jacobian!`; `set_jacobian!` is the `PetscDS` function. With a separate preconditioner matrix `P`, the callback is called as `jacobian!(J, P, snes, x)`:
 
 ```julia
 function jacobian!(J, snes, x)
@@ -117,12 +114,11 @@ d = PETSc.dm(snes)
 # Solve with initial guess x
 PETSc.solve!(x, snes)
 
-# Get the solution vector. It is a **borrowed** handle: it belongs to `snes`,
-# and `destroy!` on it is a no-op
+# The solution vector, borrowed from `snes`: `destroy!` on it does nothing
 sol = PETSc.solution(snes)
 
 # What PETSc did
-PETSc.converged_reason(snes)     # positive when it converged
+PETSc.converged_reason(snes)     # why it stopped, e.g. SNES_CONVERGED_FNORM_RELATIVE
 PETSc.iteration_number(snes)     # Newton iterations
 PETSc.ksp_iterations(snes)       # linear iterations, summed over them
 PETSc.function_norm(snes)        # residual norm at the last iterate
@@ -131,7 +127,9 @@ PETSc.ksp(snes)                  # the linear solver, borrowed
 PETSc.destroy!(snes)
 ```
 
-An iterate the residual cannot be evaluated at (a negative density, say) is reported from inside the residual with `PETSc.set_function_domain_error!(snes)`. A few solvers then cut the step; the others stop and `converged_reason` says `SNES_DIVERGED_FUNCTION_DOMAIN`. Throwing instead stops the solve, and `solve!` rethrows the exception.
+A solve that stops without converging throws a [`PETSc.ConvergenceError`](@ref). With `solve!(x, snes; check = false)` it returns normally, and `converged_reason` says why it stopped.
+
+An iterate the residual cannot be evaluated at (a negative density, say) is reported from inside the residual with `PETSc.set_function_domain_error!(snes)`. A few solvers then cut the step; the others stop with `converged_reason` equal to `SNES_DIVERGED_FUNCTION_DOMAIN`, which `solve!` throws as a `ConvergenceError` unless `check = false`. Throwing an exception from the residual instead stops the solve, and `solve!` rethrows it.
 
 ## Common Solver Options
 
@@ -169,7 +167,6 @@ snes = SNES(petsclib, MPI.COMM_WORLD;
 
 PETSc.set_function!(residual!, snes, f)
 PETSc.set_snes_jacobian!(jacobian!, snes, J, J)
-PETSc.set_from_options!(snes)
 
 PETSc.solve!(x, snes)
 PETSc.destroy!(snes)

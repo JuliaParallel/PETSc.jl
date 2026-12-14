@@ -1,14 +1,15 @@
 # Vec
 
-PETSc vectors (`Vec`) are the fundamental building blocks for storing solution data, right-hand sides, and other distributed arrays. PETSc.jl provides a Julia-friendly interface that makes `Vec` objects behave like native Julia arrays.
+A PETSc vector (`Vec`) holds solutions, right-hand sides and other distributed arrays. In PETSc.jl a `PetscVec` is an `AbstractVector`, so it works with Julia's array functions.
 
 ## Overview
 
-PETSc vectors support:
-- **Distributed parallel storage**: Split across MPI processes
-- **Sequential storage**: For serial computations
-- **Ghost points**: For communication in stencil operations
-- **Julia array interface**: a `PetscVec` is an `AbstractVector`, with bulk indexing, broadcasting and reductions
+A PETSc vector can be:
+- distributed, split across MPI processes;
+- sequential, on one process;
+- ghosted, holding copies of entries owned by neighboring processes.
+
+A `PetscVec` supports bulk indexing, broadcasting and reductions.
 
 ## Example
 
@@ -74,7 +75,7 @@ size(v)                    # (length(v),)
 collect(v)                 # every entry, as a Vector
 ```
 
-`v[i]` and `v[i] = x` are one C call each and reach only the entries **owned by this rank**; PETSc raises an error for any other. So on one rank a vector behaves like a `Vector`, and on several ranks code that touches only its own entries works. A loop over every entry is correct but slow, since each step is a C call: use [`with_local_array!`](@ref) for the entries each rank owns, which hands you a plain Julia array.
+`v[i]` and `v[i] = x` are one C call each and reach only the entries **owned by this rank**; PETSc raises an error for any other. On one rank a vector behaves like a `Vector`; on several ranks, code that touches only its own entries works. A loop over every entry is correct but slow, since each step is a C call. [`with_local_array!`](@ref) gives each rank its owned entries as a plain Julia array:
 
 ```julia
 PETSc.with_local_array!(v) do a
@@ -103,24 +104,24 @@ z = x + y              # a new vector; so are x - y, -x, α * x and x / α
 
 ## Assembly
 
-After setting values, vectors must be assembled:
+Assemble a vector after setting values:
 
 ```julia
 v[1:2] = [1.0, 2.0]
-PETSc.assemble!(v)  # Finalize vector assembly
+PETSc.assemble!(v)
 ```
 
 `v[i] = x` and `v[r] = vals` only queue the values: call `assemble!` before a read or a reduction (`norm`, `dot`, `sum`) that must see them. This holds for a `PetscVec(petsclib, comm, n)` even on one rank, since it is an MPI-type Vec there.
 
 ## Ghost Point Updates
 
-For vectors with ghost points (from DMDA/DMStag):
+These work on a ghosted vector, such as one made with `LibPETSc.VecCreateGhost`. To fill the ghost points of a DM's local vector, use `global_to_local!` instead.
 
 ```julia
 # Update ghost values from neighboring processes
 PETSc.ghost_update!(vec; mode = PETSc.INSERT_VALUES, scatter = PETSc.SCATTER_FORWARD)
 
-# Or use begin/end for non-blocking:
+# Or split it, to overlap the communication with other work
 PETSc.ghost_update_begin!(vec; mode = PETSc.INSERT_VALUES, scatter = PETSc.SCATTER_FORWARD)
 # ... do other work ...
 PETSc.ghost_update_end!(vec; mode = PETSc.INSERT_VALUES, scatter = PETSc.SCATTER_FORWARD)

@@ -1,6 +1,6 @@
 # KSP
 
-The KSP (Krylov Subspace Methods) module provides iterative linear solvers for systems of the form `Ax = b`. PETSc offers a wide variety of Krylov methods and preconditioners.
+KSP (Krylov subspace methods) solves linear systems `Ax = b` with an iterative method and a preconditioner.
 
 ## Overview
 
@@ -89,8 +89,8 @@ While a solver runs, its options stay in PETSc's options database, so sub-solver
 ### From a Sparse Matrix
 
 ```julia
-# Directly from Julia SparseMatrixCSC
-using SparseArrays
+# From a Julia SparseMatrixCSC, which is copied
+using MPI, SparseArrays, LinearAlgebra
 S = sprand(100, 100, 0.1) + 10I
 ksp = KSP(petsclib, MPI.COMM_SELF, S)
 ```
@@ -108,28 +108,27 @@ x = ksp \ b
 
 # What PETSc did
 PETSc.type_name(ksp)         # :gmres, a Symbol
-PETSc.converged_reason(ksp)  # positive when it converged
+PETSc.converged_reason(ksp)  # why it stopped, e.g. KSP_CONVERGED_RTOL
 PETSc.iteration_number(ksp)
 
 PETSc.destroy!(ksp)
 ```
 
-`KSP` is the type, not a factory function: `ksp isa PETSc.KSP` holds, and
-`PETSc.dm(ksp)` hands back the DM it was built on as a **borrowed** handle —
-`destroy!` on it is a no-op.
+A solve that stops without converging throws a [`PETSc.ConvergenceError`](@ref). With `solve!(x, ksp, b; check = false)` it returns normally, `x` holds the last iterate, and `converged_reason` says why it stopped.
 
-Type names are `Symbol` at the Julia API: `PETSc.set_type!(ksp, :cg)` and
-`PETSc.type_name(ksp) === :cg`.
+`KSP` is a type: `ksp isa PETSc.KSP` holds. `PETSc.dm(ksp)` returns the DM the solver was built on as a borrowed handle, so `destroy!` on it does nothing.
+
+Type names are `Symbol`s: `PETSc.set_type!(ksp, :cg)` and `PETSc.type_name(ksp) === :cg`.
 
 ## A nested solver
 
-An inner solve, such as the Schur complement solve inside a preconditioner, starts from a bare `KSP` and an assembled operator. An options prefix keeps its options apart from the outer solver's:
+An inner solve, such as the Schur complement solve inside a preconditioner, can start from a bare `KSP` and an assembled operator. An options prefix keeps its options apart from the outer solver's:
 
 ```julia
 inner = LibPETSc.KSPCreate(petsclib, comm)
 PETSc.set_operators!(inner, S)              # S also builds the preconditioner; pass P to differ
 PETSc.set_options_prefix!(inner, "schur_")  # reads -schur_ksp_type, -schur_pc_type, ...
-PETSc.set_from_options!(inner)              # apply them now rather than at the first solve!
+PETSc.set_from_options!(inner)              # a bare KSP does not read them by itself
 PETSc.solve!(y, inner, r)
 PETSc.options_prefix(inner)                 # "schur_"
 ```
@@ -182,10 +181,10 @@ ksp = KSP(dm;
 
 ## The preconditioner
 
-`PETSc.pc(ksp)` hands back the preconditioner as a borrowed `LibPETSc.PC`. It takes the same `set_type!`/`type_name` pair as the solver, and is how a split preconditioner gets its index sets, which options alone cannot supply:
+`PETSc.pc(ksp)` returns the preconditioner as a borrowed `LibPETSc.PC`. It takes `set_type!` and `type_name` like the solver. A split preconditioner gets its index sets through it, since options cannot supply them:
 
 ```julia
-p = PETSc.pc(ksp)                         # not pc = pc(ksp)
+p = PETSc.pc(ksp)                         # `p`, so that `pc` stays the function
 PETSc.set_type!(p, :fieldsplit)
 PETSc.set_fieldsplit_is!(p, "u", is_u)    # rows of the first split, 0-based
 PETSc.set_fieldsplit_is!(p, "p", is_p)    # options prefix -fieldsplit_p_
@@ -207,7 +206,7 @@ PETSc.set_shell_apply!(p) do y, p, x
 end
 ```
 
-The closures are kept with the PETSc preconditioner, not with the wrapper `p`, so `p` can be dropped. An exception thrown inside either one comes out of the solve that ran it, as itself: a `DomainError` in `apply!` makes `ksp \ b` throw that `DomainError`.
+The closures are stored with the PETSc preconditioner, not with the wrapper `p`, so `p` can go out of scope. An exception thrown inside either one is rethrown by the solve that ran it: a `DomainError` in `apply!` makes `ksp \ b` throw that `DomainError`.
 
 The solvers of a `:fieldsplit`'s splits exist only once the preconditioner has been set up, inside the first solve. [`set_post_setup!`](@ref PETSc.set_post_setup!) runs a closure at the end of every setup, which is where to configure them:
 
@@ -218,9 +217,9 @@ PETSc.set_post_setup!(p) do p
 end
 ```
 
-It runs again whenever the operator changes, so write it so that a second run is harmless. With a Schur split, set the factorization type in code (`LibPETSc.PCFieldSplitSetType`) before `LibPETSc.PCFieldSplitSetSchurPre` with a user matrix: when the type comes only from the options, PETSc drops the user matrix without saying so. [`set_pre_solve!`](@ref PETSc.set_pre_solve!) is the matching hook on the `KSP`; it runs at the start of every solve, before the preconditioner is set up.
+It runs again whenever the operator changes, so a second run must be harmless. With a Schur split, set the factorization type in code (`LibPETSc.PCFieldSplitSetType`) before calling `LibPETSc.PCFieldSplitSetSchurPre` with a user matrix: when the type comes only from the options, PETSc drops the user matrix without a warning. [`set_pre_solve!`](@ref PETSc.set_pre_solve!) is the matching hook on the `KSP`; it runs at the start of every solve, before the preconditioner is set up.
 
-A `LibPETSc.PC` is also what every low-level `PC*` function takes, so anything without a high-level verb is one call away: `LibPETSc.PCFieldSplitSetType(petsclib, p, LibPETSc.PC_COMPOSITE_SCHUR)`.
+Every low-level `PC*` function takes a `LibPETSc.PC`, so a setting without a high-level function is one call away: `LibPETSc.PCFieldSplitSetType(petsclib, p, LibPETSc.PC_COMPOSITE_SCHUR)`.
 
 ## Functions
 

@@ -4,26 +4,26 @@
 CurrentModule = PETSc
 ```
 
-The DMStag (Staggered Grid DM) module provides data management for staggered grids, commonly used in finite difference/volume methods for fluid dynamics and similar applications.
+A `DMStag` manages a staggered grid, as used in finite-difference and finite-volume methods for fluid dynamics. [Stokes flow on a DMStag](../guide/dmstag_stokes.md) walks through a complete solve: residual, Jacobian, free-slip walls and a Schur fieldsplit with a velocity multigrid.
 
 ## Overview
 
-DMStag is designed for problems where:
-- Variables live at different grid locations (vertices, edges, faces, cell centers)
-- Staggered grids provide better stability for incompressible flow
-- Multiple degrees of freedom per grid location are needed
+DMStag fits problems where:
+- variables live at different grid locations (vertices, edges, faces, cell centers)
+- a staggered layout is needed for a stable discretization, as in incompressible flow
+- a grid location carries several degrees of freedom
 
 ### Staggered Grid Layout
 
-In a staggered grid, different physical quantities are stored at different locations:
+A staggered grid stores different quantities at different locations:
 
-**1D**: 
+**1D**:
 - Vertices: Scalar quantities (pressure, temperature)
 - Elements: Flux quantities
 
 **2D**:
 - Vertices: Corner values
-- Edges: Face-normal velocities (u on vertical edges, v on horizontal edges)  
+- Edges: Face-normal velocities (u on vertical edges, v on horizontal edges)
 - Elements: Cell-centered values (pressure)
 
 **3D**:
@@ -43,7 +43,7 @@ dm = DMStag(
     (nx, ny),                                          # global dimensions
     (dof_vertex, dof_edge, dof_element);               # DOF at each location
     stencil_width = 1,
-    stencil_type = PETSc.DMSTAG_STENCIL_BOX,
+    stencil_type = PETSc.DMSTAG_STENCIL_BOX,   # with diagonal neighbors; DMSTAG_STENCIL_STAR: axis-aligned only
 )
 
 dm isa PETSc.DMStag{typeof(petsclib), 2}   # true: the DM type and the dimension
@@ -68,8 +68,8 @@ dm = DMStag(
 # Get local grid extent (without ghost points)
 c = PETSc.corners(dm)
 # (; lower, upper, size, nextra). `lower` and `upper` are CartesianIndex{N},
-# `size` and `nextra` are NTuple{N,Int}: the returns are dimension-correct, so a
-# 2D DM answers with 2-tuples and `c.size[3]` is a BoundsError
+# `size` and `nextra` are NTuple{N,Int}: on a 2D DM they are 2-tuples, and
+# `c.size[3]` throws a BoundsError
 
 # Get local grid extent (with ghost points): (; lower, upper, size), no nextra
 gc = PETSc.ghost_corners(dm)
@@ -87,7 +87,7 @@ lvec = PETSc.local_vec(dm)
 PETSc.global_to_local!(lvec, dm, gvec; mode = PETSc.INSERT_VALUES)
 PETSc.local_to_global!(gvec, dm, lvec; mode = PETSc.ADD_VALUES)
 
-# Refresh the ghost points of a local vector from its neighbours, in place
+# Refresh the ghost points of a local vector from its neighbors, in place
 PETSc.local_to_local!(lvec, dm)
 ```
 
@@ -146,7 +146,7 @@ PETSc.element_location(dm)       # the element interior
 A stencil addresses one unknown: a location, the element index and a component. [`stencil`](@ref) takes the 1-based element index that `corners` and `ghost_corners` use, and PETSc's 0-based component, as [`dof_slot`](@ref) does. Indices are not bounds-checked, so ghost elements work, and the call allocates nothing:
 
 ```julia
-I = corners(dm).lower
+I = PETSc.corners(dm).lower
 row  = PETSc.stencil(dm, PETSc.face_location(dm, 1), I)
 cols = [PETSc.stencil(dm, PETSc.element_location(dm), I),
         PETSc.stencil(dm, PETSc.element_location(dm), I + CartesianIndex(1, 0))]
@@ -167,6 +167,10 @@ Under `ADD_VALUES`, repeated (row, column) entries in one call are summed. `zero
 
 A `Vector`, or a prefix view `view(buf, 1:n)` of one, is passed to PETSc without a copy, so one scratch buffer per kind can serve blocks of every size. Any other vector is copied first.
 
+`PetscMat(dm)` stores every coupling the stencil allows, as explicit zeros. To let the first assembly define the pattern instead, call `PETSc.set_matrix_preallocate_only!(dm, true)` before creating the matrix.
+
+For COO assembly, `PETSc.set_matrix_preallocate_skip!(dm, true)` makes `PetscMat(dm)` allocate no storage. Give the matrix its pattern with `set_preallocation_coo_local!(A, rows_0b, cols_0b)` (0-based local indices, ghosts included) or `set_preallocation_coo_local!(A, dm, rows, cols)` (vectors of stencils, one entry per pair), then fill and assemble it with `set_values_coo!(A, vals)`.
+
 An index set of whole fields, for a field split, takes (location, component) pairs:
 
 ```julia
@@ -185,12 +189,7 @@ PETSc.set_uniform_coordinates!(dm, (xmin,), (xmax,))                            
 PETSc.set_uniform_coordinates!(dm, (xmin, ymin), (xmax, ymax))                   # 2D
 PETSc.set_uniform_coordinates!(dm, (xmin, ymin, zmin), (xmax, ymax, zmax))       # 3D
 
-# Local coordinates as an array addressed with global indices, valid inside the block
-PETSc.with_local_coordinate_array(dm) do coords
-    coords[1, i, j]   # x of point (i, j)
-end
-
-# Read the per-axis coordinates: x[i, 1] is the lower face of element i, x[i, 2] its centre
+# Read the per-axis coordinates: x[i, 1] is the lower face of element i, x[i, 2] its center
 PETSc.with_product_coordinates(dm) do x, y
     x[i, 2], y[j, 2]
 end
@@ -206,39 +205,6 @@ dm = DMStag(petsclib, comm, bcs, (64, 64), (0, 1, 1); stag_refine_x = 1)
 ```
 
 A DMDA takes `da_refine_x`, `da_refine_y` and `da_refine_z`.
-
-## Stencil Types
-
-- `DMSTAG_STENCIL_BOX` - Full box stencil (includes diagonals)
-- `DMSTAG_STENCIL_STAR` - Star stencil (axis-aligned neighbors only)
-
-## Example: 2D Stokes Flow Setup
-
-[Stokes flow on a DMStag](../guide/dmstag_stokes.md) walks through a complete solve: residual, Jacobian, free-slip walls and a Schur fieldsplit with a velocity multigrid. The setup alone looks like this.
-
-```julia
-# Create staggered grid for Stokes: velocity on edges, pressure in cells
-dm = DMStag(
-    petsclib,
-    MPI.COMM_WORLD,
-    (PETSc.DM_BOUNDARY_GHOSTED, PETSc.DM_BOUNDARY_GHOSTED),
-    (64, 64),      # 64x64 grid
-    (0, 1, 1);     # 0 DOF at vertices, 1 at edges (velocity), 1 in elements (pressure)
-    stencil_width = 1,
-    stencil_type = PETSc.DMSTAG_STENCIL_BOX,
-)
-
-PETSc.set_uniform_coordinates!(dm, (0.0, 0.0), (1.0, 1.0))
-
-# Create vectors and matrix
-x = PETSc.global_vec(dm)
-b = PETSc.global_vec(dm)
-A = PETSc.PetscMat(dm)
-```
-
-`PetscMat(dm)` stores every coupling the stencil allows, as explicit zeros. To let the first assembly define the pattern instead, call `PETSc.set_matrix_preallocate_only!(dm, true)` before creating the matrix.
-
-For COO assembly, `PETSc.set_matrix_preallocate_skip!(dm, true)` makes `PetscMat(dm)` allocate no storage; give it its pattern with `set_preallocation_coo_local!(A, rows_0b, cols_0b)` (0-based local indices, ghosts included) or `set_preallocation_coo_local!(A, dm, rows, cols)` (vectors of stencils, one entry per pair) and fill it with `set_values_coo!(A, vals)`, which assembles it.
 
 ## Functions
 

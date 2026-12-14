@@ -1,19 +1,19 @@
 # DMPlex (Unstructured Meshes + FEM)
 
-DMPlex manages unstructured meshes and provides a complete finite element workflow: mesh creation, field discretization, residual/Jacobian assembly via pointwise callbacks, boundary conditions, VTK output, and Lagrangian mesh advection.
+DMPlex manages unstructured meshes. With PetscFE and PetscDS it covers the finite element workflow: mesh creation, field discretization, residual and Jacobian assembly from pointwise callbacks, boundary conditions, VTK output and Lagrangian mesh advection.
 
 ## Overview
 
 The typical workflow is:
 
-1. **Create a mesh**: from a Gmsh file or a built-in box (or triangular) mesh.
+1. **Create a mesh**: from a Gmsh file or as a built-in box mesh.
 2. **Set up finite elements**: velocity, pressure, auxiliary fields.
 3. **Define the PetscDS**: attach pointwise residual/Jacobian callbacks.
 4. **Set boundary conditions**: Dirichlet via `add_boundary!`.
-5. **Configure SNES**: attach the FEM assembly and null spaces to solve nonlinear problems.
+5. **Configure SNES**: attach the FEM assembly and the null spaces.
 6. **Time loop**: solve, update history fields, write VTK.
 
-A complete, worked example is in [`examples/dmplex/ex62b.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b.jl) (2D/3D Stokes with Maxwell viscoelasticity and power-law rheology); [`ex62b_sinking.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b_sinking.jl) lets its inclusion sink on a mesh that moves with the flow.
+A worked example is [`examples/dmplex/ex62b.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b.jl) (2D/3D Stokes with Maxwell viscoelasticity and power-law rheology); [`ex62b_sinking.jl`](https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmplex/ex62b_sinking.jl) lets its inclusion sink on a mesh that moves with the flow.
 
 ---
 
@@ -30,9 +30,7 @@ PETSc.initialize(petsclib)
 dm = PETSc.DMPlex(petsclib, MPI.COMM_WORLD; dm_plex_filename = "mesh.msh")
 ```
 
-Any option accepted by `DMSetFromOptions` can be passed as a keyword argument.
-Useful options include `-dm_refine N` (uniform refinement) and
-`-dm_plex_dim D` to force the mesh dimension.
+Any option `DMSetFromOptions` reads can be passed as a keyword argument, such as `dm_refine = N` (uniform refinement) or `dm_plex_dim = D` (the mesh dimension).
 
 ### Box mesh (built-in)
 
@@ -41,8 +39,7 @@ dm = PETSc.DMPlex(petsclib, MPI.COMM_WORLD, 2, true, [10, 10])
 #                                            ^dim  ^simplex  ^faces
 ```
 
-`simplex = true` produces triangles (2D) / tetrahedra (3D); `false` gives
-quads / hexahedra.
+`simplex = true` gives triangles (2D) or tetrahedra (3D); `false` gives quadrilaterals or hexahedra.
 
 ---
 
@@ -91,12 +88,11 @@ PETSc.set_name!(dm, "stokes")
 
 ## Pointwise Callbacks
 
-PETSc's FEM assembly calls user-supplied C function pointers at each quadrature point.  Four macros (`@simple_fn`, `@residual_fn`, `@jacobian_fn`, `@bd_fn`) generate the required `@cfunction` wrappers from plain Julia functions.  Their first argument is the library (or its type), which sets the C types; it is evaluated when the macro expands, so it must be a global defined before the macro call.
+PETSc's FEM assembly calls C function pointers at each quadrature point. Four macros (`@simple_fn`, `@residual_fn`, `@jacobian_fn`, `@bd_fn`) build these `@cfunction` wrappers from Julia functions. Their first argument is the library (or its type), which sets the C types; it is evaluated when the macro expands, so it must be a global defined before the macro call.
 
 ### `@simple_fn`: boundary / exact-solution functions
 
-Signature: `f(t, x, u, ctx)` where `x` is the coordinate vector and `u` is
-the output vector.
+Signature: `f(t, x, u, ctx)`, where `x` is the coordinate vector and `u` the output vector.
 
 ```julia
 function bg_vel(t, x, u, ctx)
@@ -108,10 +104,7 @@ const bg_vel_ptr = PETSc.@simple_fn(petsclib, bg_vel)
 
 ### `@residual_fn`: f0 / f1 residual and post-processing functions
 
-Signature: full PETSc pointwise signature with `dim_`, `Nf`, `NfAux`,
-`uOff`, `uOff_x`, `u`, `u_t`, `u_x`, `aOff`, `aOff_x`, `a`, `a_t`, `a_x`,
-`t`, `x`, `nC`, `cst`, `out`.  The third argument is the number of output
-components.
+Signature: the PETSc pointwise signature, `dim_`, `Nf`, `NfAux`, `uOff`, `uOff_x`, `u`, `u_t`, `u_x`, `aOff`, `aOff_x`, `a`, `a_t`, `a_x`, `t`, `x`, `nC`, `cst`, `out`. The macro's third argument is the number of output components.
 
 ```julia
 function f0_p(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
@@ -124,8 +117,7 @@ const f0_p_ptr = PETSc.@residual_fn(petsclib, f0_p, 1)
 
 ### `@jacobian_fn`: g0/g1/g2/g3 Jacobian functions
 
-Same signature as `@residual_fn` but with an extra `utShift` argument
-before `x`.
+Same signature as `@residual_fn`, with an extra `utShift` argument before `x`.
 
 ```julia
 function g1_pu(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
@@ -136,11 +128,11 @@ const g1_pu_ptr = PETSc.@jacobian_fn(petsclib, g1_pu, dim_*dim_)
 ```
 
 !!! note "Automatic differentiation"
-    Jacobian callbacks can be computed automatically using ForwardDiff:
+    A Jacobian callback can differentiate the residual's flux with ForwardDiff. The `g3_uu` of `examples/shared/inclusion_stokes.jl` (used by `ex62b.jl`) does this for a power-law Maxwell stress:
     ```julia
-    J = ForwardDiff.jacobian(g -> deviatoric_stress(strain_rate(g, dim), τ_old, c, phase), collect(u_x))
+    τ(∇u) = deviatoric_stress(strain_rate(∇u, dim), τ_old, c, phase)
+    J = ForwardDiff.jacobian(τ, [u_x[k] for k in 1:dim*dim])
     ```
-    See `examples/dmplex/ex62b.jl` for a complete example.
 
 ---
 
@@ -192,7 +184,7 @@ To give each wall of a box mesh its own boundary label, split the `"marker"` lab
 
 ## Auxiliary Fields
 
-Auxiliary fields carry per-cell data (phase, history stress, etc.) that callbacks read from the `a` / `aOff` arguments.
+Auxiliary fields carry per-cell data (a phase, a history stress) that callbacks read from the `a` and `aOff` arguments.
 
 ```julia
 # Clone the primary DM and set up DG-P0 auxiliary fields
@@ -259,7 +251,7 @@ end
 ## VTK Output
 
 ```julia
-# Write a named vector to a VTU file (merges parallel pieces automatically)
+# Write a vector to a VTU file, one file for all ranks
 PETSc.save_vtk(out_vec, "solution.vtu")
 
 # Mark tensor fields so ParaView shows them as tensors (examples/shared/vtk_tensor.jl)
@@ -267,32 +259,31 @@ include("vtk_tensor.jl")
 vtk_merge_tensor(fname, "strainrate", "tau")
 ```
 
-`save_vtk` calls `PetscViewerVTKOpen` + `DMView` / `VecView` internally and works in parallel (each rank writes its own piece; PETSc merges the XML).
-`vtk_merge_tensor` post-processes the XML header to annotate multiple tensor fields so ParaView's tensor glyph filter recognizes them. It lives in the examples, not in PETSc.jl.
+`save_vtk` opens a `PetscViewerVTK` and calls `VecView`. In parallel PETSc gathers every rank's piece into one file.
+PETSc writes a field with more than 3 components as separate scalar arrays. `vtk_merge_tensor` merges each named field back into one 9-component array and lists it as a tensor, so that ParaView shows 3 × 3 tensors. It rewrites the file, so call it on one rank only. It is part of the examples, not of PETSc.jl.
 
 ### Writing a ParaView PVD animation file
 
+A `.pvd` file lists the `.vtu` file of every step with its time, so ParaView plays them as an animation. `examples/dmplex/ex62b_sinking.jl` writes it with:
+
 ```julia
-pvd_entries = Tuple{Float64,String}[]
-for step in 1:nsteps
-    # ... solve ...
-    fname = "out_$(lpad(step, 4, '0')).vtu"
-    PETSc.save_vtk(out_vec, fname)
-    push!(pvd_entries, (t, abspath(fname)))
-    # rewrite PVD after every step so it is always playable
-    open("sim.pvd", "w") do io
+function write_pvd(file, entries)
+    dir = dirname(abspath(file))
+    open(file, "w") do io
         println(io, """<?xml version="1.0"?>""")
-        println(io, """<VTKFile type="Collection" version="0.1" byte_order="LittleEndian">""")
+        println(io, """<VTKFile type="Collection" version="0.1">""")
         println(io, "  <Collection>")
-        for (ts, vtu) in pvd_entries
-            rel = relpath(vtu, dirname(abspath("sim.pvd")))
-            println(io, """    <DataSet timestep="$ts" group="" part="0" file="$rel"/>""")
+        for (t, vtu) in entries
+            timestep = round(t; sigdigits = 10)
+            println(io, """    <DataSet timestep="$timestep" file="$(relpath(vtu, dir))"/>""")
         end
         println(io, "  </Collection>")
         println(io, "</VTKFile>")
     end
 end
 ```
+
+Call it after every step, with `entries` the `(t, path)` pairs of the files written so far, so the collection can be opened while the run goes on.
 
 ---
 
@@ -318,7 +309,7 @@ LibPETSc.DMSetCoordinatesLocal(petsclib, dm, coords)
 ```
 
 !!! warning "Mesh distortion"
-    Pure Lagrangian advection distorts the mesh over time, degrading solver convergence.  For background-deformation (`bg`) setups the mesh does not need to move at all.  A long run with large displacements, such as many steps of `ex62b_sinking.jl`, needs periodic remeshing.
+    Pure Lagrangian advection distorts the mesh over time, and the solver converges more slowly. With background deformation (`-sol bg` in `ex62b.jl`) the mesh does not need to move. A long run with large displacements, such as many steps of `ex62b_sinking.jl`, needs periodic remeshing.
 
 ---
 
@@ -344,7 +335,7 @@ mpiexec -n 4 julia --project=examples examples/dmplex/ex69.jl -cells 8
 ```
 
 The mesh size of `ex69.jl` is `-cells`: PETSc option names ignore case, so `-N` would also read SolKx's wavenumber `-n`.
-The Stokes examples default to GMRES with a full Schur-complement fieldsplit and LU on the velocity block; any `-ksp_type` or `-pc_type` on the command line replaces it.
+The Stokes examples default to GMRES with a full Schur-complement fieldsplit and LU on both blocks; any `-ksp_type` or `-pc_type` on the command line replaces it.
 `ex62.jl` shows geometric multigrid with Galerkin coarse operators on the velocity block:
 
 ```bash
@@ -393,7 +384,7 @@ For larger problems, algebraic multigrid on the velocity block:
 -ksp_type fgmres -ksp_rtol 1e-6 -snes_rtol 1e-6
 ```
 
-For large HPC runs, see [Running on HPC Systems](@ref) for MPI launch syntax on different cluster schedulers.
+For MPI launch commands on cluster schedulers, see [Running on HPC Systems](@ref).
 
 ---
 

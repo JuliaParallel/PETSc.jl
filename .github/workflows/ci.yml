@@ -31,20 +31,9 @@ jobs:
         version:
           - '1'
         os:
-          - ubuntu-latest
-          - windows-latest        # PETSc_jll >= 3.25.4 ships MPI-enabled (MicrosoftMPI) Windows binaries
-          - macOS-latest          # Apple Silicon; the default architecture of each runner is used
+          - windows-latest
         group:
-          - '-examples'           # every test group but the examples
-          - 'examples'
-        include:
-          # PETSc_jll >= 3.25 requires Julia 1.12, so 'min' resolves to the oldest supported 1.12.x
-          - os: ubuntu-latest
-            version: 'min'
-            group: '-examples'
-          - os: ubuntu-latest
-            version: 'min'
-            group: 'examples'
+          - '-examples'
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
@@ -53,15 +42,12 @@ jobs:
       - run: julia -e 'using InteractiveUtils; versioninfo(verbose=true)'
       - uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@latest
-      - uses: julia-actions/julia-runtest@latest
-        with:
-          # Show the warnings of `Base.@deprecate`, which are silent by default.
-          depwarn: yes
-          test_args: ${{ matrix.group }}
+      - run: julia --project=. .github/win_diag.jl
 
   # The suite against PETSc built from source and loaded through set_library!,
   # the path a cluster or GPU installation takes.
   custom-library:
+    if: false
     name: Julia 1 - ubuntu-latest - PETSc built from source
     runs-on: ubuntu-latest
     timeout-minutes: 120

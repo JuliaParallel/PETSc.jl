@@ -65,6 +65,7 @@
 
 - Some example scripts have new paths: `examples/dmda/Liouville_Bratu_Gelfand.jl` is `examples/dmda/bratu.jl`, `examples/dmstag/dmstag_ex1.jl` and `dmstag_ex8.jl` are `ex1.jl` and `ex8.jl`, and the helpers `gpu.jl`, `ex69_exact.jl`, `inclusion_stokes.jl`, `stokes_fe.jl` and `vtk_tensor.jl` are in `examples/shared/`. `examples/dmplex/ex62_mpi_test.jl` is removed: `ex62.jl` runs on 4 ranks in the test suite.
 - PETSc_jll and PETSc_CUDA_jll are limited to the 3.25 series (`~3.25`): the wrappers are generated from the PETSc 3.25 headers, and a later PETSc changes the API under them.
+- TetGen_jll, a dependency of PETSc_jll, is held at 1.6.1: with TetGen_jll 1.6.2, loading PETSc on Windows hangs.
 
 ### Fixed
 

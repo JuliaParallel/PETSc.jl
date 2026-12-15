@@ -24,7 +24,7 @@ authors:
     affiliation: 3
   - name: Valentin Churavy
     orcid: 0000-0002-9033-165X
-    affiliation: 1
+    affiliation: 6
   - name: Hendrik Ranocha
     orcid: 0000-0002-3456-2277
     affiliation: 1
@@ -45,6 +45,8 @@ affiliations:
     index: 4
   - name: NVIDIA, USA
     index: 5
+  - name: Saarland University
+    index: 6
 date: 6 November 2026
 bibliography: paper.bib
 ---

@@ -24,16 +24,16 @@ authors:
     affiliation: 3
   - name: Valentin Churavy
     orcid: 0000-0002-9033-165X
-    affiliation: 6
+    affiliation: 4
   - name: Hendrik Ranocha
     orcid: 0000-0002-3456-2277
     affiliation: 1
   - name: Erik Schnetter
     orcid: 0000-0002-4518-9017
-    affiliation: 4
+    affiliation: 5
   - name: Simon Byrne
     orcid: 0000-0001-8048-6810
-    affiliation: 5
+    affiliation: 6
 affiliations:
   - name: Johannes Gutenberg University Mainz, Germany
     index: 1
@@ -41,11 +41,11 @@ affiliations:
     index: 2
   - name: NextSilicon, USA
     index: 3
-  - name: Perimeter Institute, Canada
+  - name: Saarland University, Germany
     index: 4
-  - name: NVIDIA, USA
+  - name: Perimeter Institute, Canada
     index: 5
-  - name: Saarland University
+  - name: NVIDIA, USA
     index: 6
 date: 6 November 2026
 bibliography: paper.bib

@@ -16,6 +16,7 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 [weakdeps]
 AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
+TetGen_jll = "b47fdcd6-d2c1-58e9-bbba-c1cee8d8c179"
 
 [extensions]
 PETScAMDGPUExt = "AMDGPU"
@@ -36,6 +37,9 @@ PETSc_jll = "~3.25"
 Pkg = "^1.10"
 Preferences = "1"
 SparseArrays = "1.10"
+# XXX: TetGen_jll 1.6.2 makes libpetsc hang on load on Windows; drop once
+# General caps TetGen_jll for PETSc_jll 3.25
+TetGen_jll = "=1.6.1"
 julia = "^1.12"
 
 [extras]

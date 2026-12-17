@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (2026-11-06)
+## 0.6.0 (2026-12-17)
 
 ### Breaking
 
@@ -113,6 +113,13 @@
 - `show` on a `PetscOptions` writes the options to the `io` it is given, one per line and sorted. It printed PETSc's table to C's stdout instead, so `sprint(show, opts)` and a redirected `show` lost them.
 - `with_local_array!` and `with_field_views!` called through dynamic dispatch, such as from a script with non-const globals or through a field of abstract type, allocate 3 to 4 fewer objects per call (240 to 176 bytes for two Vecs). Calls from type-stable code are unchanged.
 - `mapreduce(f, op, v)` on a PetscVec, and the `sum(f, v)`, `prod`, `reduce` and `extrema` that call it, allocate 16 objects per call instead of 49 and run about 10 times faster on one rank (0.2 µs instead of 2 µs for 64 entries). `count`, `any` and `all` on a PetscVec run about 3 times faster, and `count` no longer allocates more on a longer vector.
+
+## v0.5.6
+
+### Changed
+
+- `PETSc_jll` is capped at the 3.25 series (`~3.25`). The wrappers are generated against 3.25, and the previous bound `3.25` also allowed 3.26.
+- The GPU page of the manual is rewritten: a CUDA and AMD summary, four setup steps, how to put data on the device, and one performance section.
 
 ## v0.5.5
 

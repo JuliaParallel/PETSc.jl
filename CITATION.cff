@@ -38,4 +38,4 @@ license: MIT
 repository-code: "https://github.com/JuliaParallel/PETSc.jl"
 doi: 10.5281/zenodo.18274809
 version: 0.6.0
-date-released: 2026-11-06
+date-released: 2026-12-17

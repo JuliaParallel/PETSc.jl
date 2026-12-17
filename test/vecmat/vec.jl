@@ -328,6 +328,68 @@ end
     PETSc.finalize(petsclib)
 end
 
+# The device side runs in test/gpu/host_access.jl and test/gpu/device_arrays.jl
+@testset "memtype = :host" begin
+    petsclib = PETSc.petsclibs[1]
+    PETSc.initialize(petsclib)
+    PetscScalar = petsclib.PetscScalar
+    x = PETSc.PetscVec(petsclib, PetscScalar[1, 2, 3])
+    fx = PETSc.PetscVec(petsclib, 3)
+
+    # every access mode hands the array back: a Vec still checked out for
+    # reading could not be checked out for writing in the next round
+    for (r, w) in ((true, false), (false, true), (true, true))
+        PETSc.with_local_array!(fx; read = r, write = w, memtype = :host) do f
+            @test f isa Vector{PetscScalar}
+            w && (f .= 7)
+        end
+    end
+    @test fx[:] == PetscScalar[7, 7, 7]
+    PETSc.with_local_array!(fx, x; write = (true, false), memtype = :host) do f, a
+        f .= a .+ 1
+    end
+    @test fx[:] == PetscScalar[2, 3, 4]
+    @test PETSc.with_local_arrays!(fx, x; memtype = :host) do f, a
+        f .= 2 .* a
+        f isa Vector && a isa Vector
+    end
+    @test fx[:] == PetscScalar[2, 4, 6]
+    @test PETSc.with_local_array!(sum, Vector, x; memtype = :host) == 6
+
+    # a wrong value throws before any Vec is checked out
+    @test_throws "memtype must be :native or :host, got :device" PETSc.with_local_array!(
+        a -> nothing, fx, x; memtype = :device)
+    @test_throws "memtype must be :native or :host" PETSc.with_local_arrays!(
+        (f, a) -> nothing, fx, x; memtype = :device)
+    # no GPU extension registers SYCL memory
+    sycl = Val(LibPETSc.PETSC_MEMTYPE_SYCL)
+    @test_throws ArgumentError PETSc.array_type(sycl)
+    @test_throws "no Julia array type for PetscMemType" PETSc.array_type(sycl)
+    fx .= 0
+    @test fx[:] == zeros(PetscScalar, 3)
+
+    # `:native` follows the loaded GPU extensions: host getter while none is, device
+    # getter once one is. A fake memtype stands in for an extension.
+    @testset "getter follows the loaded extensions" begin
+        fake = PETSc.LibPETSc.PETSC_MEMTYPE_SYCL
+        saved = copy(PETSc.device_memtypes)
+        try
+            empty!(PETSc.device_memtypes)
+            @test PETSc.array_getter(:native) === PETSc.acquire_host_array
+            @test PETSc.memtype(x) === Vector
+            push!(PETSc.device_memtypes, fake)
+            @test PETSc.array_getter(:native) === PETSc.acquire_native_array
+            @test PETSc.array_getter(:host) === PETSc.acquire_host_array
+        finally
+            empty!(PETSc.device_memtypes)
+            union!(PETSc.device_memtypes, saved)
+        end
+    end
+
+    foreach(PETSc.destroy!, (fx, x))
+    PETSc.finalize(petsclib)
+end
+
 @testset "with_local_array! typed (Array)" begin
     for petsclib in PETSc.petsclibs
         PETSc.initialize(petsclib)
@@ -433,20 +495,35 @@ end
     @test small == large
     @test small <= 8
 
-    # out of place gives a Vector, from the local array rather than entry by entry
+    # out of place gives a PetscVec of the layout of the first PetscVec, computed on the
+    # local arrays rather than entry by entry
     x, y, z, xv, yv = vecs(n)
-    @test 2 .* x == 2 .* xv
-    @test (2 .* x) isa Vector{PetscScalar}
-    @test x .+ y == xv .+ yv
-    @test x .* (1:n) == xv .* (1:n)
-    @test (real.(x) .> 0.5) == (real.(xv) .> 0.5)
-    out(v) = 2 .* v
-    out(x)
-    @test @allocations(out(x)) <= 8
-    big = PETSc.PetscVec(petsclib, comm, rand(RealT, 10_000))
-    out(big)
-    @test @allocations(out(big)) <= 8     # the entries cost nothing per call
-    foreach(PETSc.destroy!, (big, x, y, z))
+    w = 2 .* x
+    @test w isa PETSc.PetscVec
+    @test w !== x && w.ptr != x.ptr
+    @test w[:] == 2 .* xv
+    @test (x .+ y)[:] == xv .+ yv
+    @test (x .* (1:n))[:] == xv .* (1:n)    # a Julia array of the same length
+    @test (sin.(x) .+ 2 .* y)[:] ≈ sin.(xv) .+ 2 .* yv
+    @test (3 .+ x)[:] == 3 .+ xv            # the Vec is not the first argument
+    @test xv == x[:]                         # the arguments are unchanged
+    @test length(w) == n && PETSc.ownership_range(w) == PETSc.ownership_range(x)
+    @test_throws DimensionMismatch x .+ ones(n + 1)
+    # entries that are not numbers have no PetscVec to land in
+    @test_throws ArgumentError real.(x) .> 0.5
+    PETSc.destroy!(w)
+
+    # the entries cost nothing per call: the allocations do not grow with the length
+    function broadcast_allocations(n)
+        x = PETSc.PetscVec(petsclib, comm, rand(RealT, n))
+        out(v) = PETSc.destroy!(2 .* v)
+        out(x)
+        a = @allocations out(x)
+        PETSc.destroy!(x)
+        return a
+    end
+    @test broadcast_allocations(100) == broadcast_allocations(10_000)
+    foreach(PETSc.destroy!, (x, y, z))
 
     # a MatShell body written as a broadcast
     x, y, z, _, yv = vecs(n)

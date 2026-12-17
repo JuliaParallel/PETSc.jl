@@ -1,7 +1,9 @@
 # test/gpu/device_arrays.jl
 # PETScCUDAExt and PETScAMDGPUExt: Vecs in device memory come out of
 # with_local_array! and with_local_arrays! as CuArrays or ROCArrays, DMStag
-# field views wrap them, and what a kernel writes reaches PETSc.
+# field views wrap them, and what a kernel writes reaches PETSc. With
+# memtype = :host the same Vecs give host arrays. set_values_coo! takes the
+# values as a device array, for a device or a host matrix.
 #
 # Not part of runtests.jl: it needs a GPU and a PETSc built with CUDA or HIP.
 # Run it in an environment with PETSc.jl (dev'd), MPI.jl, KernelAbstractions.jl
@@ -13,15 +15,18 @@
 using Test
 using PETSc, MPI, KernelAbstractions
 using PETSc: LibPETSc
+using LinearAlgebra: mul!
 
 const gpu = get(ARGS, 1, "")
 # The device array type and PETSc's names for a sequential and a DM vector type
 if gpu == "cuda"
     using CUDA
     const DeviceArray, seq_type, dm_vec_type = CuArray, :seqcuda, "cuda"
+    const seq_mat_type = :seqaijcusparse
 elseif gpu == "hip"
     using AMDGPU
     const DeviceArray, seq_type, dm_vec_type = ROCArray, :seqhip, "hip"
+    const seq_mat_type = :seqaijhipsparse
 else
     error("pass the GPU backend as the argument: cuda or hip, got $gpu")
 end
@@ -62,10 +67,10 @@ end
         @test PETSc.with_local_array!(sum, DeviceArray, v) ≈ sum(2x)
         @test_throws "expected array of type Vector" PETSc.with_local_array!(sum, Vector, v)
         # plain VecGetArray: PETSc copies to the host
-        a = PETSc.unsafe_local_array(v; write = false)
+        a, cpu_arr, backend = PETSc.acquire_local_array(v; read = true, write = false, memtype = :host)
         @test a isa Vector{T}
         @test a ≈ 2x
-        finalize(a)
+        PETSc.release_local_array(cpu_arr, backend, v; read = true, write = false)
         PETSc.destroy!(v)
     end
 
@@ -88,7 +93,7 @@ end
     # with_field_views! on a DMStag with device Vecs, against the same steps on the host
     @testset "DMStag field views on the device" begin
         none = ntuple(_ -> LibPETSc.DM_BOUNDARY_NONE, 2)
-        function stag_result(vec_type)
+        function stag_result(vec_type; memtype = :native)
             dm = PETSc.DMStag(petsclib, MPI.COMM_SELF, none, (8, 6), (0, 1, 1); dm_vec_type = vec_type)
             x = PETSc.local_vec(dm)
             r = PETSc.local_vec(dm)
@@ -101,15 +106,17 @@ end
             lo = c.lower - CartesianIndex(1, 1)
             # OffsetArray broadcasts element by element whatever its parent, so
             # whole-view broadcasts go through `parent`; kernels take the views as they are
-            PETSc.with_field_views!(dm, x, r; fields = flow, write = (false, true)) do (Vx, Vy, P), (Rx, Ry, Rp)
-                vec_type == dm_vec_type && @test parent(parent(Rp)) isa DeviceArray{T}
+            PETSc.with_field_views!(dm, x, r; fields = flow, write = (false, true), memtype) do (Vx, Vy, P), (Rx, Ry, Rp)
+                if vec_type == dm_vec_type
+                    @test parent(parent(Rp)) isa (memtype === :host ? Array{T} : DeviceArray{T})
+                end
                 backend = get_backend(Rp)
                 parent(Rx) .= 3
                 divergence!(backend, 64)(Rp, Vx, Vy, lo; ndrange = Tuple(c.upper - c.lower) .+ 1)
                 KernelAbstractions.synchronize(backend)
             end
             # the whole array, indexed [I..., slot]
-            PETSc.with_field_views!(dm, r) do R
+            PETSc.with_field_views!(dm, r; memtype) do R
                 parent(R) .*= 2
             end
             result = r[1:m]
@@ -120,7 +127,69 @@ end
         end
         host = stag_result("standard")
         @test stag_result(dm_vec_type) == host
+        @test stag_result(dm_vec_type; memtype = :host) == host
         @test count(!iszero, host) > 0
+    end
+
+    @testset "memtype = :host on device Vecs" begin
+        x = rand(T, n)
+        v = vec_of_type(seq_type, x)
+        PETSc.with_local_array!(v; memtype = :host) do a
+            @test a isa Vector{T}
+            a .= 2 .* a
+        end
+        # host and device writes in turn: each checkout sees the last one
+        PETSc.with_local_array!(v) do a
+            @test a isa DeviceArray{T}
+            a .+= 1
+        end
+        @test PETSc.with_local_array!(copy, v; write = false, memtype = :host) ≈ 2x .+ 1
+        g = vec_of_type(seq_type, ones(T, n))
+        PETSc.with_local_arrays!(g, v; memtype = :host) do fx, lx
+            @test fx isa Vector{T}
+            @test lx isa Vector{T}
+            fx .+= lx
+        end
+        @test g[1:n] ≈ 2x .+ 2
+        PETSc.destroy!(g)
+        PETSc.destroy!(v)
+    end
+
+    # CUDA.jl and AMDGPU.jl refuse the host array; the Vec is checked back in unchanged
+    @testset "broadcast with a host array on a device Vec" begin
+        x = rand(T, n)
+        v = vec_of_type(seq_type, x)
+        h = ones(T, n)
+        @test_throws "cannot use a CPU array" v .= v .+ h
+        @test_throws "cannot use a CPU array" v .+ h
+        @test v[1:n] == x
+        v .= v .+ 1
+        @test v[1:n] ≈ x .+ 1
+        PETSc.destroy!(v)
+    end
+
+    # tridiag(−1, 2, −1) from device values; (A x)ᵢ = 2xᵢ − xᵢ₋₁ − xᵢ₊₁ is the oracle
+    @testset "set_values_coo! from a device array, $mat_type" for
+            (mat_type, vec_type) in ((seq_mat_type, seq_type), (:seqaij, :seq))
+        triplets = [(i, j, i == j ? 2.0 : -1.0)
+                    for i in 1:n for j in (i - 1, i, i + 1) if 1 <= j <= n]
+        rows_0b = [i - 1 for (i, _, _) in triplets]
+        cols_0b = [j - 1 for (_, j, _) in triplets]
+        vals    = DeviceArray(T[v for (_, _, v) in triplets])
+
+        A = LibPETSc.MatCreate(petsclib, MPI.COMM_SELF)
+        LibPETSc.MatSetSizes(petsclib, A, n, n, n, n)
+        PETSc.set_type!(A, mat_type)
+        PETSc.set_preallocation_coo!(A, rows_0b, cols_0b)
+        @test PETSc.set_values_coo!(A, vals) === A
+
+        x = rand(T, n)
+        xv = vec_of_type(vec_type, x)
+        yv = LibPETSc.VecDuplicate(petsclib, xv)
+        mul!(yv, A, xv)
+        neighbor(i) = 1 <= i <= n ? x[i] : zero(T)
+        @test yv[1:n] ≈ [2x[i] - neighbor(i - 1) - neighbor(i + 1) for i in 1:n]
+        foreach(PETSc.destroy!, (yv, xv, A))
     end
 
     @testset "host Vecs stay on the host" begin

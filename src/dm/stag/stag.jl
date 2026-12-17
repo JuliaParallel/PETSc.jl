@@ -1,6 +1,3 @@
-# Helper to convert points_per_proc tuples to PetscInt
-to_petscint_tuple(t::Tuple, PetscInt) = map(arr -> PetscInt.(arr), t)
-
 """
     da = DMStag(
         petsclib::PetscLib
@@ -10,8 +7,8 @@ to_petscint_tuple(t::Tuple, PetscInt) = map(arr -> PetscInt.(arr), t)
         dof_per_node::NTuple{1 + D, Integer};
         stencil_width::Integer = 1,
         stencil_type = :box,
-        points_per_proc::Tuple,
-        processors::Tuple,
+        points_per_proc::Union{Tuple, Nothing} = nothing,
+        processors = nothing,
         set_from_options::Bool = true,
         setup::Bool = true,
         prefix::AbstractString = "",
@@ -36,8 +33,9 @@ processors used in dimension `k`; ignored when `D == 1`.
 `:box`, `:star` or `:none` (or a `DMStagStencilType`).
 
 With `set_from_options = true`, [`set_from_options!`](@ref) is applied with the
-remaining keywords `options...` as the options database, under `prefix`. With
-`setup = true`, [`setup!`](@ref) is called.
+remaining keywords `options...` under `prefix`. PETSc's options database
+(`PETSc.initialize(; options)`, `PETSC_OPTIONS`) is read too and wins on a key
+both set. With `setup = true`, [`setup!`](@ref) is called.
 
 # External Links
 $(doc_external("DMStag/DMStagCreate1d"))
@@ -77,26 +75,7 @@ function DMStag(
         processors = ntuple(_ -> PETSC_DECIDE, N)
     end
 
-    ref_points_per_proc = ntuple(N) do d
-        if isnothing(points_per_proc[d]) || points_per_proc[d] == PETSC_DECIDE
-            C_NULL
-        else
-            points_per_proc[d] isa Array || throw(
-                ArgumentError(
-                    "points_per_proc[$d] must be an Array, " *
-                    "got $(typeof(points_per_proc[d]))",
-                ),
-            )
-            length(points_per_proc[d]) == MPI.Comm_size(comm) || throw(
-                DimensionMismatch(
-                    "points_per_proc[$d] has $(length(points_per_proc[d])) entries, " *
-                    "but the communicator has $(MPI.Comm_size(comm)) ranks",
-                ),
-            )
-            points_per_proc[d]
-        end
-    end
-   # ref_points_per_proc = to_petscint_tuple(ref_points_per_proc, PetscInt)  
+    ref_points_per_proc = points_per_proc_arrays(PetscLib, points_per_proc, comm)
 
     if N==1  
         da = LibPETSc.DMStagCreate1d(petsclib,
@@ -155,7 +134,7 @@ with the degrees of freedom per stratum given by `dof_per_node`. The keywords
 work as in the other `DMStag` constructor.
 
 # External Links
-$(doc_external("DMSTAG/DMStagCreateCompatibleDMStag"))
+$(doc_external("DMStag/DMStagCreateCompatibleDMStag"))
 """
 function DMStag(
     dm::DMStag{PetscLib, N},
@@ -190,12 +169,12 @@ Returns a `NamedTuple` with the global indices (excluding ghost points) of the
 `lower` and `upper` corners as well as the `size`. Also included is `nextra`,
 the number of extra partial elements in each direction.
 
-The result is dimension-correct (§12): `lower` and `upper` are
+The result is dimension-correct: `lower` and `upper` are
 `CartesianIndex{N}`, `size` and `nextra` are `NTuple{N,Int}`, with no padding
-to three entries. This is a break with no shim (§16).
+to three entries.
 
 # External Links
-$(doc_external("DMSTAG/DMStagGetCorners"))
+$(doc_external("DMStag/DMStagGetCorners"))
 """
 function corners(dm::DMStag{PetscLib, N}) where {PetscLib, N}
     x, y, z, m, n, p, nex, ney, nez = LibPETSc.DMStagGetCorners(PetscLib, dm)
@@ -218,13 +197,12 @@ Returns a `NamedTuple` with the global indices (including ghost points) of the
 `lower` and `upper` corners as well as the `size`.
 
 There is no `nextra` field: `DMStagGetGhostCorners` does not report the extra
-partial elements, and v0.4's docstring promised a field the function never
-returned. Ask [`corners`](@ref) for `nextra`.
+partial elements. Ask [`corners`](@ref) for `nextra`.
 
 Dimension-correct like [`corners`](@ref): `CartesianIndex{N}` and `NTuple{N,Int}`.
 
 # External Links
-$(doc_external("DMSTAG/DMStagGetGhostCorners"))
+$(doc_external("DMStag/DMStagGetGhostCorners"))
 """
 function ghost_corners(dm::DMStag{PetscLib, N}) where {PetscLib, N}
     x, y, z, m, n, p = LibPETSc.DMStagGetGhostCorners(PetscLib, dm)
@@ -252,8 +230,8 @@ A `NamedTuple` with:
 - `center`: `NamedTuple` of ranges keyed `x`, `y`, `z` for cell-centered indices
 - `vertex`: `NamedTuple` of ranges keyed `x`, `y`, `z` for vertex indices
 
-Both are dimension-correct (§12): a 2D `DMStag` yields `(x = …, y = …)` with no
-`z`. This is a break with no shim (§16).
+Both are dimension-correct: a 2D `DMStag` yields `(x = …, y = …)` with no
+`z`.
 
 # Note
 
@@ -298,8 +276,8 @@ A `NamedTuple` with:
 - `center`: `NamedTuple` of ranges keyed `x`, `y`, `z` for cell-centered indices
 - `vertex`: `NamedTuple` of ranges keyed `x`, `y`, `z` for vertex indices
 
-Both are dimension-correct (§12): a 2D `DMStag` yields `(x = …, y = …)` with no
-`z`. This is a break with no shim (§16).
+Both are dimension-correct: a 2D `DMStag` yields `(x = …, y = …)` with no
+`z`.
 
 # Note
 
@@ -347,7 +325,8 @@ function LibPETSc.IS(dm::DMStag{PetscLib}, pairs::AbstractVector{<:Pair}) where 
     stencils = LibPETSc.DMStagStencil[
         LibPETSc.DMStagStencil(loc, zero(T), zero(T), zero(T), T(dof)) for (loc, dof) in pairs
     ]
-    return LibPETSc.DMStagCreateISFromStencils(getlib(PetscLib), dm, T(length(stencils)), stencils)
+    is = LibPETSc.DMStagCreateISFromStencils(getlib(PetscLib), dm, T(length(stencils)), stencils)
+    return own_serial!(is, comm(dm))
 end
 
 function Base.size(dm::DMStag{PetscLib, N}) where {PetscLib, N}

@@ -14,6 +14,7 @@
 using Test
 using PETSc
 using MPI
+using LinearAlgebra
 
 MPI.Initialized() || MPI.Init()
 
@@ -80,6 +81,70 @@ for petsclib in PETSc.petsclibs
             PETSc.finalize(petsclib)
         end
 
+        # ── use after destroy! ───────────────────────────────────────────────
+        # The shipped PETSc has no debug checks, so a null handle reaching C is
+        # signal 11. `destroy!` marks the wrapper and the conversion to the C
+        # pointer throws instead.
+        @testset "use after destroy!" begin
+            PETSc.initialize(petsclib)
+            comm = MPI.COMM_SELF
+            LibPETSc = PETSc.LibPETSc
+
+            v = PETSc.PetscVec(petsclib, PetscScalar[1, 2, 3, 4])
+            m = PETSc.PetscMat(petsclib, 4, 4, 1)
+            dm = PETSc.DMDA(petsclib, comm, (PETSc.DM_BOUNDARY_NONE,), (8,), 1; stencil_width = 1)
+            ksp = PETSc.KSP(PETSc.PetscMat(petsclib, 4, 4, 1))
+            snes = PETSc.SNES(petsclib, comm)
+            ts = PETSc.TS(petsclib, comm)
+
+            used = (
+                v => () -> LibPETSc.VecGetSize(petsclib, v),
+                m => () -> LibPETSc.MatGetSize(petsclib, m),
+                dm => () -> LibPETSc.DMGetDimension(petsclib, dm),
+                ksp => () -> LibPETSc.KSPGetTolerances(petsclib, ksp),
+                snes => () -> LibPETSc.SNESGetTolerances(petsclib, snes),
+                ts => () -> LibPETSc.TSGetTime(petsclib, ts),
+            )
+            for (obj, use) in used
+                use()   # fine while alive
+                PETSc.destroy!(obj)
+                @test_throws "was destroyed" use()
+                @test PETSc.destroy!(obj) === nothing
+            end
+            @test_throws "was destroyed" LinearAlgebra.norm(v)
+
+            # A wrapper that never held an object is still a valid argument
+            # meaning "no object"; so is a borrowed one after its owner's destroy!.
+            @test PETSc.LibPETSc.VecDestroy(petsclib, PETSc.PetscVec(petsclib)) === nothing
+            # ... except where PETSc requires an object, which the optimized build doesn't check
+            @test_throws "VecScale needs a PetscVec for `x`, got one with a null pointer" LibPETSc.VecScale(petsclib, PETSc.PetscVec(petsclib), PetscScalar(2))
+            @test_throws "MatMult needs a PetscMat for `mat`" LibPETSc.MatMult(petsclib, PETSc.PetscMat(petsclib), PETSc.PetscVec(petsclib), PETSc.PetscVec(petsclib))
+            # the preconditioning matrix is optional: NULL means "the same as Amat"
+            A2 = PETSc.PetscMat(petsclib, 4, 4, 1)
+            ksp2 = PETSc.KSP(A2)
+            @test LibPETSc.KSPSetOperators(petsclib, ksp2, A2, PETSc.PetscMat(petsclib)) === nothing
+            foreach(PETSc.destroy!, (ksp2, A2))
+
+            v2 = PETSc.PetscVec(petsclib, PetscScalar[1, 2, 3, 4])
+            borrowed = PETSc.PetscVec(petsclib, v2.ptr; own = false)
+            PETSc.destroy!(borrowed)
+            @test LibPETSc.VecGetSize(petsclib, borrowed) == 4
+            PETSc.destroy!(v2)
+
+            PETSc.finalize(petsclib)
+        end
+
+        # A handle from before a finalize and initialize points into freed memory
+        @testset "stale handle is refused" begin
+            PETSc.initialize(petsclib)
+            v = PETSc.PetscVec(petsclib, PetscScalar[1, 2, 3, 4])
+            PETSc.finalize(petsclib)
+            PETSc.initialize(petsclib)
+            @test_throws "was destroyed" LinearAlgebra.norm(v)
+            @test_throws "was destroyed" LibPETSc.VecGetSize(petsclib, v)
+            PETSc.finalize(petsclib)
+        end
+
         # ── objects built empty and filled in through an out-parameter ───────
         # DMClone and friends take a pre-allocated object and write the pointer
         # into it, so the object is built by the empty constructor rather than
@@ -128,7 +193,7 @@ for petsclib in PETSc.petsclibs
 
         # ── borrowed DM handles ──────────────────────────────────────────────
         # `narrow` and every reader returning a DM hand back a second handle
-        # onto one PETSc object (docs/src/man/naming.md §3.3, §5.4). Destroying
+        # onto one PETSc object. Destroying
         # it would invalidate the owner's copy, so `destroy!` consults `own`.
         # A constructor result owns its handle and really is destroyed.
         @testset "borrowed DM handles" begin
@@ -194,8 +259,7 @@ for petsclib in PETSc.petsclibs
         end
 
         # ── what a LibPETSc Get hands back ───────────────────────────────────
-        # A `Get` returns a reference its owner keeps (docs/src/man/naming.md
-        # §18.2), so the wrapper is borrowed and `destroy!` leaves the object
+        # A `Get` returns a reference its owner keeps, so the wrapper is borrowed and `destroy!` leaves the object
         # alone. The `Get` functions listed in wrapping/generator/rules/
         # ownership.toml hand out a new reference and return an owner.
         @testset "Get results" begin

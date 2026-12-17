@@ -9,7 +9,7 @@ using PETSc
 using MPI
 using LinearAlgebra: norm, opnorm, mul!, issymmetric, ishermitian
 using SparseArrays: sparse
-using OffsetArrays: OffsetVector
+using OffsetArrays: OffsetArray, OffsetVector
 
 MPI.Initialized() || MPI.Init()
 
@@ -111,6 +111,26 @@ MPI.Initialized() || MPI.Init()
         foreach(PETSc.destroy!, (y, x, A))
     end
 
+    @testset "product with a Julia vector" begin
+        A = nonsymmetric()
+        @test A * PetscScalar[1, 2] == PetscScalar[1 2; 3 4] * PetscScalar[1, 2]
+        @test A * OffsetVector([1, 2], -1:0) == PetscScalar[5, 11]
+        @test_throws "the matrix is 2x2 but x has length 3" A * PetscScalar[1, 2, 3]
+        PETSc.destroy!(A)
+
+        # one MatMult, not a MatGetValues per entry: a per-entry path allocates at least
+        # n times. The exact count differs by a few between machines, so it is bounded.
+        function allocations(n)
+            D = PETSc.PetscMat(petsclib, sparse(1:n, 1:n, ones(PetscScalar, n)))
+            x = ones(PetscScalar, n)
+            D * x
+            a = @allocations D * x
+            PETSc.destroy!(D)
+            return a
+        end
+        @test allocations(100_000) < 100
+    end
+
     @testset "products and solves take any vector handle" begin
         A = nonsymmetric()
         x = PETSc.PetscVec(petsclib, PetscScalar[1, 1])
@@ -169,18 +189,50 @@ MPI.Initialized() || MPI.Init()
         foreach(PETSc.destroy!, (w, v))
     end
 
+    @testset "isapprox compares norms, as for Julia arrays" begin
+        RealT = real(PetscScalar)
+        # Entry by entry 1e-9 is not ≈ 0, but the difference is small next to the norms
+        xs, ys = PetscScalar[1e-9, 1], PetscScalar[0, 1]
+        x, y = PETSc.PetscVec(petsclib, xs), PETSc.PetscVec(petsclib, ys)
+        @test @test_logs isapprox(x, y)
+        @test isapprox(x, y) == isapprox(xs, ys)
+        @test isapprox(x, y; rtol = 0) == isapprox(xs, ys; rtol = 0)
+        @test !isapprox(x, y; rtol = 0)
+        @test isapprox(x, y; atol = 1e-8, rtol = 0)
+        @test isapprox(x, y; norm = v -> norm(v, Inf), rtol = 2e-9)
+        @test !isapprox(x, y; norm = v -> norm(v, Inf), rtol = 0.5e-9)
+        @test x ≈ y
+        # Not finite: entry by entry, and nans decides whether NaN ≈ NaN
+        a = PETSc.PetscVec(petsclib, PetscScalar[NaN, 1])
+        b = PETSc.PetscVec(petsclib, PetscScalar[NaN, 1])
+        @test !isapprox(a, b)
+        @test isapprox(a, b; nans = true)
+        c = PETSc.PetscVec(petsclib, PetscScalar[Inf, 1])
+        @test isapprox(c, c)
+        @test !isapprox(c, b; nans = true)
+        @test_throws DimensionMismatch isapprox(x, PETSc.PetscVec(petsclib, PetscScalar[1, 2, 3]))
+        @test xs == x[:] && ys == y[:]        # the arguments are unchanged
+        foreach(PETSc.destroy!, (x, y, a, b, c))
+    end
+
     @testset "size, axes, ndims" begin
         v = PETSc.PetscVec(petsclib, PetscScalar[1, 2, 3])
+        @test eltype(v) === PetscScalar
+        @test eltype(typeof(v)) === PetscScalar
+        @test size(v) === (3,)
+        @test length(v) === 3
+        @test axes(v) === (Base.OneTo(3),)
+        @test lastindex(v) === 3
         @test size(v, 1) === 3
         @test size(v, 2) === 1
-        @test_throws ArgumentError size(v, 0)
+        @test_throws BoundsError size(v, 0)
         @test ndims(v) == 1
 
         A = PETSc.PetscMat(petsclib, sparse(PetscScalar[1 2 3; 4 5 6]))
         @test size(A, 1) === 2
         @test size(A, 2) === 3
         @test size(A, 3) === 1
-        @test_throws ArgumentError size(A, 0)
+        @test_throws BoundsError size(A, 0)
         @test axes(A) == (Base.OneTo(2), Base.OneTo(3))
         @test axes(A, 2) == Base.OneTo(3)
         @test ndims(A) == 2
@@ -229,6 +281,82 @@ MPI.Initialized() || MPI.Init()
         PETSc.assemble!(S)
         @test S[1:2, 1:2] == reference
         foreach(PETSc.destroy!, (S, da, B, A))
+    end
+
+    @testset "set_values! with a matrix sets that block" begin
+        PetscInt = petsclib.PetscInt
+        block = PetscScalar[1 2 3; 4 5 6]
+
+        R = PETSc.PetscMat(petsclib, 3, 3, 3)
+        R[[1, 3], 1:3] = block
+        PETSc.assemble!(R)
+
+        A = PETSc.PetscMat(petsclib, 3, 3, 3)
+        @test PETSc.set_values!(A, PetscInt[0, 2], PetscInt[0, 1, 2], block) === A
+        PETSc.assemble!(A)
+        @test A[:, :] == R[:, :]
+
+        # an offset Float32 matrix, and num_rows/num_cols picking a smaller block
+        B = PETSc.PetscMat(petsclib, 3, 3, 3)
+        PETSc.set_values!(B, PetscInt[0, 2], PetscInt[0, 1, 2], OffsetArray(Float32.(block), 0:1, -1:1))
+        PETSc.set_values!(B, PetscInt[1, 0], PetscInt[1, 2, 0], PetscScalar[7 8]; num_rows = 1, num_cols = 2)
+        PETSc.assemble!(B)
+        @test B[:, :] == PetscScalar[1 2 3; 0 7 8; 4 5 6]
+
+        @test_throws "a 2x3 block needs a 2x3 matrix of values, got 3x2" PETSc.set_values!(
+            B, PetscInt[0, 2], PetscInt[0, 1, 2], permutedims(block),
+        )
+
+        # the MatStencil form, on a 1D DMDA: the x index is the third field
+        da = PETSc.DMDA(petsclib, comm, (PETSc.DM_BOUNDARY_NONE,), (3,), 1; stencil_width = 1)
+        S = PETSc.PetscMat(da)
+        stencils = [LibPETSc.MatStencil(0, 0, i, 0) for i in 0:1]
+        PETSc.set_values!(S, stencils, stencils, PetscScalar[1 2; 3 4])
+        PETSc.assemble!(S)
+        @test S[1:2, 1:2] == PetscScalar[1 2; 3 4]
+        foreach(PETSc.destroy!, (S, da, B, A, R))
+    end
+
+    # A prefix view of a reused buffer goes to PETSc without a copy; its own
+    # length, not the buffer's, is what must cover the block
+    @testset "set_values! with prefix views of a scratch buffer" begin
+        PetscInt = petsclib.PetscInt
+        A = PETSc.PetscMat(petsclib, 3, 3, 3)
+        idx = PetscInt[0, 2, 1, 1]
+        vals = PetscScalar[1, 2, 3, 4, 9, 9]
+        PETSc.set_values!(A, view(idx, 1:2), view(idx, 1:2), view(vals, 1:4))
+        PETSc.assemble!(A)
+        @test A[:, :] == PetscScalar[1 0 2; 0 0 0; 3 0 4]
+        @test_throws "needs 4 values, got 2" PETSc.set_values!(
+            A, view(idx, 1:2), view(idx, 1:2), view(vals, 1:2))
+        PETSc.destroy!(A)
+    end
+
+    @testset "PetscVec on a Julia array with a block size" begin
+        v = PETSc.PetscVec(petsclib, comm, PetscScalar[1, 2, 3, 4]; blocksize = 2)
+        @test PETSc.LibPETSc.VecGetBlockSize(petsclib, v) == 2
+        @test v[:] == PetscScalar[1, 2, 3, 4]
+        PETSc.destroy!(v)
+    end
+
+    @testset "add_index! and setindex! with grid indices" begin
+        # 2D DMDA, 2 dofs: grid point (x, y) = (2, 1), component 2 is row 2(x - 1) + 2 = 4
+        da = PETSc.DMDA(
+            petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (3, 3), 2;
+            stencil_width = 1,
+        )
+        S = PETSc.PetscMat(da)
+        p = CartesianIndex(2, 1, 1, 2)
+        # PETSc refuses to mix inserting and adding between assemblies
+        S[CartesianIndex(1, 1, 1, 1), CartesianIndex(1, 1, 1, 1)] = 7
+        PETSc.assemble!(S)
+        @test PETSc.add_index!(S, 1, p, p) === S
+        PETSc.add_index!(S, 2.5, p, p)
+        PETSc.assemble!(S)
+        @test findall(!iszero, S[:, :]) == [CartesianIndex(1, 1), CartesianIndex(4, 4)]
+        @test S[4, 4] == 3.5
+        @test S[1, 1] == 7
+        foreach(PETSc.destroy!, (S, da))
     end
 
     @testset "PetscMat from CSR arrays of any vector type" begin

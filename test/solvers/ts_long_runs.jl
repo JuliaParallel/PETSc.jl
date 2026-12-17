@@ -103,7 +103,7 @@ MPI.Initialized() || MPI.Init()
                 residual!(F, x, t)
                 PETSc.assemble!(F)
             end
-            J = LibPETSc.MatCreateSeqDense(petsclib, comm, petsclib.PetscInt(1), petsclib.PetscInt(1), zeros(PetscScalar, 1))
+            J = PETSc.PetscMat(petsclib, zeros(PetscScalar, 1, 1))
             PETSc.set_ijacobian!(ts, J) do A, _P, _t, _tt, x, _xdot, _shift
                 A[1, 1] = jacobian(x[1])
                 PETSc.assemble!(A)
@@ -124,11 +124,16 @@ MPI.Initialized() || MPI.Init()
         @test PETSc.converged_reason(ts) == LibPETSc.TS_DIVERGED_NONLINEAR_SOLVE
         @test PETSc.snes_failures(ts) == 3
 
-        # with PETSc's default, the same failure throws
+        # with PETSc's default, the same failure throws: a ConvergenceError, or
+        # the PetscError with `check = false`
         PETSc.set_error_if_step_fails!(ts, true)
         PETSc.set_time!(ts, 0.0)
-        @test_throws LibPETSc.PetscError redirect_stderr(devnull) do
+        @test_throws PETSc.ConvergenceError redirect_stderr(devnull) do
             PETSc.solve!(u, ts)
+        end
+        PETSc.set_time!(ts, 0.0)
+        @test_throws LibPETSc.PetscError redirect_stderr(devnull) do
+            PETSc.solve!(u, ts; check = false)
         end
         PETSc.destroy!(ts)
         PETSc.destroy!(J)

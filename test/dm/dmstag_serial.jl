@@ -171,7 +171,7 @@ MPI.Initialized() || MPI.Init()
         @test vg[4145] == PetscScalar(1.0)
 
         LibPETSc.DMStagVecSetValuesStencil(petsclib, dm,vg,PetscInt(2), [loc, loc2],[PetscScalar(1.0),PetscScalar(2.0)],PETSc.LibPETSc.INSERT_VALUES) 
-        @test extrema(PetscReal.(vg)) == (0.0,2.0)
+        @test extrema(real, vg) == (0.0,2.0)
 
         out = LibPETSc.DMStagVecGetValuesStencil(petsclib, dm,v, PetscInt(1), [loc])
         @test out == PetscScalar[0.0]
@@ -208,14 +208,14 @@ MPI.Initialized() || MPI.Init()
         array2D .= 1.0
         array2D[2,2] = 2.2
         LibPETSc.VecRestoreArray2d(petsclib, v1D, m, entriesEl, 0, 0, array2D)
-        @test extrema(PetscReal.(v1D)) == (PetscReal(1.0), PetscReal(2.2))
+        @test extrema(real, v1D) == (PetscReal(1.0), PetscReal(2.2))
 
         # Now lets use DMStagVecGetArray. Note that we had to do manual modifcations to that routine
         array2D_1 = LibPETSc.DMStagVecGetArray(petsclib, dm_1D, v1D) 
         array2D_1 .= 2.0
         array2D_1[2,2] = 4.2
         LibPETSc.DMStagVecRestoreArray(petsclib, dm_1D, v1D, array2D_1) 
-        @test extrema(PetscReal.(v1D)) == (PetscScalar(2.0), PetscScalar(4.2))
+        @test extrema(real, v1D) == (PetscScalar(2.0), PetscScalar(4.2))
         
         # Test product coordinates and friends 
         # Converted from old DMStagCreate3d interface to new unified DMStag constructor
@@ -401,7 +401,7 @@ end
         @test corners.upper[1] == 20
         @test corners.size[1]  == 20
         @test corners.nextra[1] == 1
-        # A 1D DMStag answers with 1-tuples (naming.md §12).
+        # A 1D DMStag answers with 1-tuples.
         @test corners.size isa NTuple{1, Int}
 
         @test ghost_corners.lower[1] == 1
@@ -445,13 +445,14 @@ end
 
         ind = PETSc.local_indices(dm_ghosted);
         @test ind.center.x[3] == 5
-        # A 1D DMStag keys `center`/`vertex` by `x` only (naming.md §12).
+        # A 1D DMStag keys `center`/`vertex` by `x` only.
         @test keys(ind.center) === (:x,)
 
     
         # simple test to retrieve the KSP object
         # NOTE: need to implement a similar SNES routine
         ksp = PETSc.KSP(dm_ghosted, ksp_type="gmres")
+        PETSc.set_from_options!(ksp)   # the constructor options apply at the first use
         @test LibPETSc.KSPGetType(petsclib, ksp)=="gmres"
 
         PETSc.destroy!(dm_ghosted)
@@ -967,4 +968,39 @@ end
         
         PETSc.finalize(petsclib)
     end
+end
+# The coordinates are real in every build; a complex library took them as complex
+@testset "DMStag set_uniform_coordinates! for every scalar type" begin
+    for petsclib in PETSc.petsclibs
+        PETSc.initialize(petsclib)
+        dm = PETSc.DMStag(petsclib, MPI.COMM_SELF, (PETSc.DM_BOUNDARY_NONE,), (4,), (1, 1))
+        @test PETSc.set_uniform_coordinates!(dm, (0.0,), (2.0,)) === dm
+        PETSc.destroy!(dm)
+    end
+end
+
+# DMDA and DMStag check `points_per_proc` the same way
+@testset "points_per_proc of the wrong element type" begin
+    petsclib = PETSc.petsclibs[1]
+    PETSc.initialize(petsclib)
+    nb = (PETSc.DM_BOUNDARY_NONE,)
+    wrong = (Int32[4],)
+    @test_throws "points_per_proc[1] must be an Array{Int64}" PETSc.DMStag(
+        petsclib, MPI.COMM_SELF, nb, (4,), (1, 1); points_per_proc = wrong)
+    @test_throws "points_per_proc[1] must be an Array{Int64}" PETSc.DMDA(
+        petsclib, MPI.COMM_SELF, nb, (4,), 1; points_per_proc = wrong)
+end
+
+# Semi-coarsening for multigrid goes through the constructor options, as the manual says
+@testset "refinement factors from constructor options" begin
+    petsclib = PETSc.petsclibs[1]
+    PETSc.initialize(petsclib)
+    none2 = (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE)
+    dm = PETSc.DMStag(petsclib, MPI.COMM_SELF, none2, (8, 8), (0, 1, 1); stag_refine_x = 1)
+    @test LibPETSc.DMStagGetRefinementFactor(petsclib, dm) == (1, 2, 2)
+    coarse = LibPETSc.DMCoarsen(petsclib, dm, MPI.COMM_SELF)
+    @test LibPETSc.DMStagGetGlobalSizes(petsclib, coarse)[1:2] == (8, 4)
+    da = PETSc.DMDA(petsclib, MPI.COMM_SELF, none2, (9, 9), 1; da_refine_y = 1)
+    @test LibPETSc.DMDAGetRefinementFactor(petsclib, da) == (2, 1, 2)
+    foreach(PETSc.destroy!, (da, coarse, dm))
 end

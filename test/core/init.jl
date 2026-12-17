@@ -1,5 +1,6 @@
 using Test
-using PETSc
+using PETSc, MPI, Libdl
+using SparseArrays: sparse
 
 @testset "init" begin
     for petsclib in PETSc.petsclibs
@@ -186,12 +187,12 @@ using PETSc
         end
     end
 
-    # naming.md §12: `library_info` returns its values as a plain NamedTuple
+    # `library_info` returns its values as a plain NamedTuple
     @testset "library_info" begin
         info = PETSc.library_info()
         @test info isa NamedTuple
         @test keys(info) === (:source, :path, :scalar, :int, :real)
-        @test info.source in (:preferences, :jll)
+        @test info.source in (:preferences, :cuda_jll, :jll)
         @test info.scalar === PETSc.petsclibs[1].PetscScalar
         @test info.int === PETSc.petsclibs[1].PetscInt
         @test info.real === real(PETSc.petsclibs[1].PetscScalar)
@@ -218,11 +219,138 @@ using PETSc
         PETSc.finalize(petsclib)
     end
 
-    # naming.md §14: user input raises `ArgumentError`, not a bare `error`.
+    # The GPU extensions' hooks get the library being initialized, so they can leave
+    # out an option the build would not read: PETSc reports unused options at exit.
+    @testset "device option hooks see the library" begin
+        petsclib = PETSc.petsclibs[1]
+        @test PETSc.has_symbol(petsclib, :VecCreate)
+        @test !PETSc.has_symbol(petsclib, :petscjl_no_such_function)
+        seen = []
+        hook(lib) = (push!(seen, lib);
+                     PETSc.has_symbol(lib, :VecCreate) ? ["-petscjl_test_device" => "3"] : Pair{String, String}[])
+        push!(PETSc.device_option_hooks, hook)
+        try
+            PETSc.isinitialized(petsclib) && PETSc.finalize(petsclib)
+            PETSc.initialize(petsclib)
+            @test seen == [petsclib]
+            global_options = PETSc.LibPETSc.PetscOptions{typeof(petsclib)}(C_NULL, petsclib.age; own = false)
+            @test PETSc.LibPETSc.PetscOptionsGetInt(petsclib, global_options, "", "-petscjl_test_device") ==
+                  (3, PETSc.LibPETSc.PETSC_TRUE)
+            PETSc.finalize(petsclib)
+        finally
+            filter!(h -> h !== hook, PETSc.device_option_hooks)
+        end
+    end
+
+    # `finalize` on a library that was never initialized does nothing; before, PETSc raised
+    # an error. It runs in a process of its own, since it finalizes every library.
+    @testset "finalize before initialize" begin
+        code = """
+        using PETSc
+        PETSc.finalize(last(PETSc.petsclibs))   # never initialized
+        PETSc.initialize(PETSc.petsclibs[1])
+        PETSc.finalize()                        # the other libraries were never initialized
+        PETSc.finalize()                        # and a second call finds all of them finalized
+        @assert all(!PETSc.isinitialized, PETSc.petsclibs)
+        """
+        cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no -e $code`
+        @test success(pipeline(cmd, stderr = stderr))
+    end
+
+    # One `atexit` hook per library, however often it is initialized
+    @testset "initialize registers one atexit hook per library" begin
+        petsclib = PETSc.petsclibs[1]
+        PETSc.initialize(petsclib)       # the hook exists from the first initialize
+        PETSc.finalize(petsclib)
+        hooks = length(Base.atexit_hooks)
+        for _ in 1:3
+            PETSc.initialize(petsclib)
+            PETSc.finalize(petsclib)
+        end
+        @test length(Base.atexit_hooks) == hooks
+    end
+
+    # PETSc 3.25 registers the KSP package's Mat and KSPGuess types once per process; the
+    # package registers them again at every initialize. Only where the constructors are
+    # exported (not on Windows).
+    @testset "Schur fieldsplit and KSPGuess types after finalize/initialize" begin
+        petsclib = PETSc.petsclibs[1]
+        handle, _ = PETSc.ensure_library_handle(petsclib)
+        if Libdl.dlsym_e(PETSc.library_ptr(handle), :MatCreate_SchurComplement) != C_NULL
+            # The saddle point [4 1 1; 1 3 1; 1 1 0] u = (1, 2, 3) has u = (1, 2, −5); ILU, the
+            # default, fails on the zero diagonal entry
+            A = sparse([4.0 1 1; 1 3 1; 1 1 0])
+            solve(; options...) = PETSc.with_destroy() do list
+                ksp = PETSc.track!(list, PETSc.KSP(petsclib, MPI.COMM_SELF, A; ksp_rtol = 1e-12, pc_type = "none", options...))
+                ksp \ [1.0, 2.0, 3.0]
+            end
+            PETSc.initialize(petsclib)
+            solve()                      # the KSP package registers its types
+            PETSc.finalize(petsclib)
+            PETSc.initialize(petsclib)
+            @test solve(; pc_type = "fieldsplit", pc_fieldsplit_type = "schur",
+                pc_fieldsplit_detect_saddle_point = nothing) ≈ [1, 2, -5]
+            @test solve(; ksp_guess_type = "fischer") ≈ [1, 2, -5]
+            PETSc.finalize(petsclib)
+        end
+    end
+
+    # user input raises `ArgumentError`, not a bare `error`.
     @testset "ArgumentError on user input" begin
         @test_throws ArgumentError PETSc.set_library!(
             joinpath(mktempdir(), "no-such-libpetsc.so"),
         )
+        @test_throws "unknown PETSc build :rocm" PETSc.set_library!(:rocm)
+        @test_throws "PetscScalar = Float64 only" PETSc.set_library!(:cuda; PetscScalar = Float32)
+        @test_throws "PetscInt must be Int32 or Int64" PETSc.set_library!(:cuda; PetscInt = Int16)
+        # Only where there is no CUDA build: elsewhere the call would set the preference
+        cuda_jll = Base.require(PETSc.PETSc_CUDA_jll_id)
+        if !Base.invokelatest(cuda_jll.is_available)
+            @test_throws "PETSc_CUDA_jll has no build for this machine" PETSc.set_library!(:cuda)
+        end
     end
 end
 
+
+@testset "signal handlers" begin
+    # What the kernel keeps of a `struct sigaction` on Linux: the handler, the 64-bit
+    # signal mask and the flags. glibc fills the rest of the 128-byte mask and
+    # `sa_restorer` with whatever its stack holds. glibc also adds SA_RESTORER to the
+    # flags on every `sigaction` call, so a signal never touched since exec differs
+    # from the same signal written back only in that flag.
+    SA_RESTORER = 0x04000000
+    flags(act) = reinterpret(UInt32, act[137:140])[1] & ~SA_RESTORER
+    kept(handlers) = [(sig, act[1:16], flags(act)) for (sig, act) in handlers]
+
+    # signal_handlers and restore_signal_handlers round-trip. SIGHUP is set to
+    # SIG_IGN in between, which is harmless while the test runs.
+    saved = PETSc.signal_handlers()
+    @test length(saved) == length(PETSc.PETSC_RESET_SIGNALS)
+    if Sys.islinux()
+        ccall(:signal, Ptr{Cvoid}, (Cint, Ptr{Cvoid}), 1, Ptr{Cvoid}(1))  # SIGHUP, SIG_IGN
+        @test kept(PETSc.signal_handlers()) != kept(saved)
+        PETSc.restore_signal_handlers(saved)
+        @test kept(PETSc.signal_handlers()) == kept(saved)
+    end
+
+    # initialize keeps the handlers, also when it sets up a CUDA or HIP device. The
+    # hook stands in for a loaded GPU extension, which makes initialize set it up.
+    hook = _ -> Pair{String, String}[]
+    push!(PETSc.device_option_hooks, hook)
+    try
+        for petsclib in PETSc.petsclibs
+            PETSc.initialize(petsclib)
+            @test PETSc.gpu_aware_mpi(petsclib) isa Bool
+            # Set up the device as the first GPU object would
+            for (fn, type) in ((:VecCreateSeqCUDA, PETSc.LibPETSc.PETSC_DEVICE_CUDA),
+                               (:VecCreateSeqHIP, PETSc.LibPETSc.PETSC_DEVICE_HIP))
+                PETSc.has_symbol(petsclib, fn) && PETSc.LibPETSc.PetscDeviceInitialize(petsclib, type)
+            end
+            @test kept(PETSc.signal_handlers()) == kept(saved)
+            PETSc.finalize(petsclib)
+            @test kept(PETSc.signal_handlers()) == kept(saved)
+        end
+    finally
+        filter!(!=(hook), PETSc.device_option_hooks)
+    end
+end

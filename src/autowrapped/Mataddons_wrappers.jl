@@ -322,6 +322,7 @@ function MatCoarsenSetAdjacency(petsclib::PetscLibType, agg::MatCoarsen, adj::Ab
 end
 
 @for_petsc function MatCoarsenSetAdjacency(petsclib::$UnionPetscLib, agg::MatCoarsen, adj::AbstractPetscMat )
+	adj.ptr == C_NULL && throw_null_handle(adj, "MatCoarsenSetAdjacency", "adj")
 
     @chk ccall(
                (:MatCoarsenSetAdjacency, $petsc_library),
@@ -736,6 +737,7 @@ function MatColoringCreate(petsclib::PetscLibType, m::AbstractPetscMat)
 end
 
 @for_petsc function MatColoringCreate(petsclib::$UnionPetscLib, m::AbstractPetscMat )
+	m.ptr == C_NULL && throw_null_handle(m, "MatColoringCreate", "m")
 	mcptr_ = Ref{MatColoring}()
 
     @chk ccall(
@@ -827,7 +829,7 @@ end
 end 
 
 """
-	degrees::PetscInt = MatColoringGetDegrees(petsclib::PetscLibType, G::AbstractPetscMat, distance::PetscInt) 
+	degrees::Vector{PetscInt} = MatColoringGetDegrees(petsclib::PetscLibType, G::AbstractPetscMat, distance::PetscInt) 
 Compute the number of vertices reachable in the graph within a given distance for each locally owned row.
 
 Collective
@@ -851,16 +853,16 @@ function MatColoringGetDegrees(petsclib::PetscLibType, G::AbstractPetscMat, dist
 end
 
 @for_petsc function MatColoringGetDegrees(petsclib::$UnionPetscLib, G::AbstractPetscMat, distance::$PetscInt )
-	degrees_ = Ref{$PetscInt}()
+	G.ptr == C_NULL && throw_null_handle(G, "MatColoringGetDegrees", "G")
+	degrees = Vector{$PetscInt}(undef, MatGetLocalSize(petsclib, G)[1])
 
     @chk ccall(
                (:MatColoringGetDegrees, $petsc_library),
                PetscErrorCode,
                (CMat, $PetscInt, Ptr{$PetscInt}),
-               G, distance, degrees_,
+               G, distance, degrees,
               )
 
-	degrees = degrees_[]
 
 	return degrees
 end 
@@ -969,6 +971,7 @@ function MatColoringPatch(petsclib::PetscLibType, mat::AbstractPetscMat, ncolors
 end
 
 @for_petsc function MatColoringPatch(petsclib::$UnionPetscLib, mat::AbstractPetscMat, ncolors::$PetscInt, n::$PetscInt, colorarray::Vector{ISColoringValue} )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatColoringPatch", "mat")
 	iscoloring_ = Ref{ISColoring}()
 
     @chk ccall(
@@ -1201,7 +1204,7 @@ end
 end 
 
 """
-	weights::PetscReal,lperm::PetscInt = MatColoringSetWeights(petsclib::PetscLibType, mc::MatColoring) 
+	MatColoringSetWeights(petsclib::PetscLibType, mc::MatColoring, weights::Vector{PetscReal}, lperm::Vector{PetscInt}) 
 Provide user weights (and optionally a permutation ordering) for a `MatColoring`.
 
 Collective
@@ -1218,25 +1221,21 @@ See also: `MatColoring`, `MatColoringCreateWeights()`, `MatColoringGetDegrees()`
 # External Links
 $(_doc_external("MatGraphOperations/MatColoringSetWeights"))
 """
-function MatColoringSetWeights(petsclib::PetscLibType, mc::MatColoring)
-    throw(MethodError(MatColoringSetWeights, (petsclib, mc)))
+function MatColoringSetWeights(petsclib::PetscLibType, mc::MatColoring, weights::AbstractVector{<:Number}, lperm::AbstractVector{<:Number})
+    throw(MethodError(MatColoringSetWeights, (petsclib, mc, weights, lperm)))
 end
 
-@for_petsc function MatColoringSetWeights(petsclib::$UnionPetscLib, mc::MatColoring )
-	weights_ = Ref{$PetscReal}()
-	lperm_ = Ref{$PetscInt}()
+@for_petsc function MatColoringSetWeights(petsclib::$UnionPetscLib, mc::MatColoring, weights::Vector{$PetscReal}, lperm::Vector{$PetscInt} )
 
     @chk ccall(
                (:MatColoringSetWeights, $petsc_library),
                PetscErrorCode,
                (MatColoring, Ptr{$PetscReal}, Ptr{$PetscInt}),
-               mc, weights_, lperm_,
+               mc, weights, lperm,
               )
 
-	weights = weights_[]
-	lperm = lperm_[]
 
-	return weights,lperm
+	return nothing
 end 
 
 """
@@ -1304,6 +1303,8 @@ function MatFDColoringApply(petsclib::PetscLibType, J::AbstractPetscMat, colorin
 end
 
 @for_petsc function MatFDColoringApply(petsclib::$UnionPetscLib, J::AbstractPetscMat, coloring::MatFDColoring, x1::AbstractPetscVec, sctx::Ptr{Cvoid} )
+	J.ptr == C_NULL && throw_null_handle(J, "MatFDColoringApply", "J")
+	x1.ptr == C_NULL && throw_null_handle(x1, "MatFDColoringApply", "x1")
 
     @chk ccall(
                (:MatFDColoringApply, $petsc_library),
@@ -1344,6 +1345,7 @@ function MatFDColoringCreate(petsclib::PetscLibType, mat::AbstractPetscMat, isco
 end
 
 @for_petsc function MatFDColoringCreate(petsclib::$UnionPetscLib, mat::AbstractPetscMat, iscoloring::ISColoring )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatFDColoringCreate", "mat")
 	color_ = Ref{MatFDColoring}()
 
     @chk ccall(
@@ -1727,6 +1729,7 @@ function MatFDColoringSetUp(petsclib::PetscLibType, mat::AbstractPetscMat, iscol
 end
 
 @for_petsc function MatFDColoringSetUp(petsclib::$UnionPetscLib, mat::AbstractPetscMat, iscoloring::ISColoring, color::MatFDColoring )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatFDColoringSetUp", "mat")
 
     @chk ccall(
                (:MatFDColoringSetUp, $petsc_library),
@@ -1763,6 +1766,7 @@ function MatFDColoringSetValues(petsclib::PetscLibType, J::AbstractPetscMat, col
 end
 
 @for_petsc function MatFDColoringSetValues(petsclib::$UnionPetscLib, J::AbstractPetscMat, coloring::MatFDColoring, y::Vector{$PetscScalar} )
+	J.ptr == C_NULL && throw_null_handle(J, "MatFDColoringSetValues", "J")
 
     @chk ccall(
                (:MatFDColoringSetValues, $petsc_library),
@@ -1869,6 +1873,8 @@ function MatMFFDCheckPositivity(petsclib::PetscLibType, dummy::Ptr{Cvoid}, U::Ab
 end
 
 @for_petsc function MatMFFDCheckPositivity(petsclib::$UnionPetscLib, dummy::Ptr{Cvoid}, U::AbstractPetscVec, a::AbstractPetscVec )
+	U.ptr == C_NULL && throw_null_handle(U, "MatMFFDCheckPositivity", "U")
+	a.ptr == C_NULL && throw_null_handle(a, "MatMFFDCheckPositivity", "a")
 	h_ = Ref{$PetscScalar}()
 
     @chk ccall(
@@ -1914,6 +1920,7 @@ function MatMFFDComputeJacobian(petsclib::PetscLibType, snes::AbstractSNES, x::A
 end
 
 @for_petsc function MatMFFDComputeJacobian(petsclib::$UnionPetscLib, snes::AbstractSNES, x::AbstractPetscVec, jac::AbstractPetscMat, B::AbstractPetscMat, dummy::Ptr{Cvoid} )
+	jac.ptr == C_NULL && throw_null_handle(jac, "MatMFFDComputeJacobian", "jac")
 
     @chk ccall(
                (:MatMFFDComputeJacobian, $petsc_library),
@@ -1948,6 +1955,7 @@ function MatMFFDDSSetUmin(petsclib::PetscLibType, A::AbstractPetscMat, umin::Rea
 end
 
 @for_petsc function MatMFFDDSSetUmin(petsclib::$UnionPetscLib, A::AbstractPetscMat, umin::$PetscReal )
+	A.ptr == C_NULL && throw_null_handle(A, "MatMFFDDSSetUmin", "A")
 
     @chk ccall(
                (:MatMFFDDSSetUmin, $petsc_library),
@@ -2013,6 +2021,7 @@ function MatMFFDGetH(petsclib::PetscLibType, mat::AbstractPetscMat)
 end
 
 @for_petsc function MatMFFDGetH(petsclib::$UnionPetscLib, mat::AbstractPetscMat )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatMFFDGetH", "mat")
 	h_ = Ref{$PetscScalar}()
 
     @chk ccall(
@@ -2112,6 +2121,7 @@ function MatMFFDResetHHistory(petsclib::PetscLibType, J::AbstractPetscMat)
 end
 
 @for_petsc function MatMFFDResetHHistory(petsclib::$UnionPetscLib, J::AbstractPetscMat )
+	J.ptr == C_NULL && throw_null_handle(J, "MatMFFDResetHHistory", "J")
 
     @chk ccall(
                (:MatMFFDResetHHistory, $petsc_library),
@@ -2148,6 +2158,8 @@ function MatMFFDSetBase(petsclib::PetscLibType, J::AbstractPetscMat, U::Abstract
 end
 
 @for_petsc function MatMFFDSetBase(petsclib::$UnionPetscLib, J::AbstractPetscMat, U::AbstractPetscVec, F::AbstractPetscVec )
+	J.ptr == C_NULL && throw_null_handle(J, "MatMFFDSetBase", "J")
+	U.ptr == C_NULL && throw_null_handle(U, "MatMFFDSetBase", "U")
 
     @chk ccall(
                (:MatMFFDSetBase, $petsc_library),
@@ -2187,6 +2199,7 @@ function MatMFFDSetCheckh(petsclib::PetscLibType, J::AbstractPetscMat, fun::Ptr{
 end
 
 @for_petsc function MatMFFDSetCheckh(petsclib::$UnionPetscLib, J::AbstractPetscMat, fun::Ptr{Cvoid}, ctx::Ptr{Cvoid} )
+	J.ptr == C_NULL && throw_null_handle(J, "MatMFFDSetCheckh", "J")
 
     @chk ccall(
                (:MatMFFDSetCheckh, $petsc_library),
@@ -2223,6 +2236,7 @@ function MatMFFDSetFunction(petsclib::PetscLibType, mat::AbstractPetscMat, func:
 end
 
 @for_petsc function MatMFFDSetFunction(petsclib::$UnionPetscLib, mat::AbstractPetscMat, func::Ptr{Cvoid}, funcctx::Ptr{Cvoid} )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatMFFDSetFunction", "mat")
 
     @chk ccall(
                (:MatMFFDSetFunction, $petsc_library),
@@ -2261,6 +2275,7 @@ function MatMFFDSetFunctionError(petsclib::PetscLibType, mat::AbstractPetscMat, 
 end
 
 @for_petsc function MatMFFDSetFunctionError(petsclib::$UnionPetscLib, mat::AbstractPetscMat, error::$PetscReal )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatMFFDSetFunctionError", "mat")
 
     @chk ccall(
                (:MatMFFDSetFunctionError, $petsc_library),
@@ -2296,6 +2311,7 @@ function MatMFFDSetFunctioni(petsclib::PetscLibType, mat::AbstractPetscMat, func
 end
 
 @for_petsc function MatMFFDSetFunctioni(petsclib::$UnionPetscLib, mat::AbstractPetscMat, funci::Ptr{Cvoid} )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatMFFDSetFunctioni", "mat")
 
     @chk ccall(
                (:MatMFFDSetFunctioni, $petsc_library),
@@ -2331,6 +2347,7 @@ function MatMFFDSetFunctioniBase(petsclib::PetscLibType, mat::AbstractPetscMat, 
 end
 
 @for_petsc function MatMFFDSetFunctioniBase(petsclib::$UnionPetscLib, mat::AbstractPetscMat, func::Ptr{Cvoid} )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatMFFDSetFunctioniBase", "mat")
 
     @chk ccall(
                (:MatMFFDSetFunctioniBase, $petsc_library),
@@ -2369,6 +2386,7 @@ function MatMFFDSetHHistory(petsclib::PetscLibType, J::AbstractPetscMat, history
 end
 
 @for_petsc function MatMFFDSetHHistory(petsclib::$UnionPetscLib, J::AbstractPetscMat, history::Vector{$PetscScalar}, nhistory::$PetscInt )
+	J.ptr == C_NULL && throw_null_handle(J, "MatMFFDSetHHistory", "J")
 
     @chk ccall(
                (:MatMFFDSetHHistory, $petsc_library),
@@ -2402,6 +2420,7 @@ function MatMFFDSetOptionsPrefix(petsclib::PetscLibType, mat::AbstractPetscMat, 
 end
 
 @for_petsc function MatMFFDSetOptionsPrefix(petsclib::$UnionPetscLib, mat::AbstractPetscMat, prefix::String )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatMFFDSetOptionsPrefix", "mat")
 
     @chk ccall(
                (:MatMFFDSetOptionsPrefix, $petsc_library),
@@ -2440,6 +2459,7 @@ function MatMFFDSetPeriod(petsclib::PetscLibType, mat::AbstractPetscMat, period:
 end
 
 @for_petsc function MatMFFDSetPeriod(petsclib::$UnionPetscLib, mat::AbstractPetscMat, period::$PetscInt )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatMFFDSetPeriod", "mat")
 
     @chk ccall(
                (:MatMFFDSetPeriod, $petsc_library),
@@ -2474,6 +2494,7 @@ function MatMFFDSetType(petsclib::PetscLibType, mat::AbstractPetscMat, ftype::St
 end
 
 @for_petsc function MatMFFDSetType(petsclib::$UnionPetscLib, mat::AbstractPetscMat, ftype::String )
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatMFFDSetType", "mat")
 
     @chk ccall(
                (:MatMFFDSetType, $petsc_library),
@@ -2512,6 +2533,7 @@ function MatMFFDWPSetComputeNormU(petsclib::PetscLibType, A::AbstractPetscMat, f
 end
 
 @for_petsc function MatMFFDWPSetComputeNormU(petsclib::$UnionPetscLib, A::AbstractPetscMat, flag::PetscBool )
+	A.ptr == C_NULL && throw_null_handle(A, "MatMFFDWPSetComputeNormU", "A")
 
     @chk ccall(
                (:MatMFFDWPSetComputeNormU, $petsc_library),
@@ -2554,16 +2576,16 @@ function MatNullSpaceCreate(petsclib::PetscLibType, comm::MPI_Comm, has_cnst::Pe
 end
 
 @for_petsc function MatNullSpaceCreate(petsclib::$UnionPetscLib, comm::MPI_Comm, has_cnst::PetscBool, n::$PetscInt, vecs::Vector{<:AbstractPetscVec} )
-	SP_ = Ref{MatNullSpace}()
+	SP_ = Ref{CMatNullSpace}()
 
     @chk ccall(
                (:MatNullSpaceCreate, $petsc_library),
                PetscErrorCode,
-               (MPI_Comm, PetscBool, $PetscInt, Ptr{CVec}, Ptr{MatNullSpace}),
+               (MPI_Comm, PetscBool, $PetscInt, Ptr{CVec}, Ptr{CMatNullSpace}),
                comm, has_cnst, n, vecs, SP_,
               )
 
-	SP = SP_[]
+	SP = MatNullSpace(SP_[], petsclib)
 
 	return SP
 end 
@@ -2592,22 +2614,23 @@ function MatNullSpaceCreateRigidBody(petsclib::PetscLibType, coords::AbstractPet
 end
 
 @for_petsc function MatNullSpaceCreateRigidBody(petsclib::$UnionPetscLib, coords::AbstractPetscVec )
-	sp_ = Ref{MatNullSpace}()
+	coords.ptr == C_NULL && throw_null_handle(coords, "MatNullSpaceCreateRigidBody", "coords")
+	sp_ = Ref{CMatNullSpace}()
 
     @chk ccall(
                (:MatNullSpaceCreateRigidBody, $petsc_library),
                PetscErrorCode,
-               (CVec, Ptr{MatNullSpace}),
+               (CVec, Ptr{CMatNullSpace}),
                coords, sp_,
               )
 
-	sp = sp_[]
+	sp = MatNullSpace(sp_[], petsclib)
 
 	return sp
 end 
 
 """
-	MatNullSpaceDestroy(petsclib::PetscLibType, sp::Union{MatNullSpace, Ref{MatNullSpace}}) 
+	MatNullSpaceDestroy(petsclib::PetscLibType, sp::AbstractMatNullSpace) 
 Destroys a data structure used to project vectors out of null spaces.
 
 Collective
@@ -2622,26 +2645,27 @@ See also: `Mat`, `MatNullSpace`, `MatNullSpaceCreate()`, `MatNullSpaceRemove()`,
 # External Links
 $(_doc_external("Mat/MatNullSpaceDestroy"))
 """
-function MatNullSpaceDestroy(petsclib::PetscLibType, sp::Union{MatNullSpace, Ref{MatNullSpace}})
+function MatNullSpaceDestroy(petsclib::PetscLibType, sp::AbstractMatNullSpace)
     throw(MethodError(MatNullSpaceDestroy, (petsclib, sp)))
 end
 
-@for_petsc function MatNullSpaceDestroy(petsclib::$UnionPetscLib, sp::Union{MatNullSpace, Ref{MatNullSpace}} )
-	sp_ = sp isa Base.RefValue ? sp : Ref{MatNullSpace}(sp)
+@for_petsc function MatNullSpaceDestroy(petsclib::$UnionPetscLib, sp::AbstractMatNullSpace )
+	sp_ = Ref(sp.ptr)
 
     @chk ccall(
                (:MatNullSpaceDestroy, $petsc_library),
                PetscErrorCode,
-               (Ptr{MatNullSpace},),
+               (Ptr{CMatNullSpace},),
                sp_,
               )
 
+	sp.ptr = C_NULL
 
 	return nothing
 end 
 
 """
-	has_const::PetscBool,n::PetscInt,vecs::Vector{PetscVec} = MatNullSpaceGetVecs(petsclib::PetscLibType, sp::MatNullSpace) 
+	has_const::PetscBool,n::PetscInt,vecs::Vector{PetscVec} = MatNullSpaceGetVecs(petsclib::PetscLibType, sp::AbstractMatNullSpace) 
 get the vectors defining the null space
 
 Not Collective
@@ -2661,11 +2685,12 @@ See also: `Mat`, `MatNullSpace`, `MatNullSpaceCreate()`, `MatGetNullSpace()`, `M
 # External Links
 $(_doc_external("Mat/MatNullSpaceGetVecs"))
 """
-function MatNullSpaceGetVecs(petsclib::PetscLibType, sp::MatNullSpace)
+function MatNullSpaceGetVecs(petsclib::PetscLibType, sp::AbstractMatNullSpace)
     throw(MethodError(MatNullSpaceGetVecs, (petsclib, sp)))
 end
 
-@for_petsc function MatNullSpaceGetVecs(petsclib::$UnionPetscLib, sp::MatNullSpace )
+@for_petsc function MatNullSpaceGetVecs(petsclib::$UnionPetscLib, sp::AbstractMatNullSpace )
+	sp.ptr == C_NULL && throw_null_handle(sp, "MatNullSpaceGetVecs", "sp")
 	has_const_ = Ref{PetscBool}()
 	n_ = Ref{$PetscInt}()
 	vecs_ = Ref{Ptr{CVec}}()
@@ -2673,19 +2698,19 @@ end
     @chk ccall(
                (:MatNullSpaceGetVecs, $petsc_library),
                PetscErrorCode,
-               (MatNullSpace, Ptr{PetscBool}, Ptr{$PetscInt}, Ptr{Ptr{CVec}}),
+               (CMatNullSpace, Ptr{PetscBool}, Ptr{$PetscInt}, Ptr{Ptr{CVec}}),
                sp, has_const_, n_, vecs_,
               )
 
 	has_const = has_const_[]
 	n = n_[]
-	vecs = vecs_[] == C_NULL ? PetscVec{$PetscLib}[] : [PetscVec(p, petsclib; own = false) for p in unsafe_wrap(Array, vecs_[], n; own = false)]
+	vecs = vecs_[] == C_NULL ? PetscVec{$PetscLib, $PetscScalar}[] : [PetscVec(p, petsclib; own = false) for p in unsafe_wrap(Array, vecs_[], n; own = false)]
 
 	return has_const,n,vecs
 end 
 
 """
-	MatNullSpaceRemove(petsclib::PetscLibType, sp::MatNullSpace, vec::AbstractPetscVec) 
+	MatNullSpaceRemove(petsclib::PetscLibType, sp::AbstractMatNullSpace, vec::AbstractPetscVec) 
 Removes all the components of a null space from a vector.
 
 Collective
@@ -2701,16 +2726,17 @@ See also: `Mat`, `MatNullSpace`, `MatNullSpaceCreate()`, `MatNullSpaceDestroy()`
 # External Links
 $(_doc_external("Mat/MatNullSpaceRemove"))
 """
-function MatNullSpaceRemove(petsclib::PetscLibType, sp::MatNullSpace, vec::AbstractPetscVec)
+function MatNullSpaceRemove(petsclib::PetscLibType, sp::AbstractMatNullSpace, vec::AbstractPetscVec)
     throw(MethodError(MatNullSpaceRemove, (petsclib, sp, vec)))
 end
 
-@for_petsc function MatNullSpaceRemove(petsclib::$UnionPetscLib, sp::MatNullSpace, vec::AbstractPetscVec )
+@for_petsc function MatNullSpaceRemove(petsclib::$UnionPetscLib, sp::AbstractMatNullSpace, vec::AbstractPetscVec )
+	vec.ptr == C_NULL && throw_null_handle(vec, "MatNullSpaceRemove", "vec")
 
     @chk ccall(
                (:MatNullSpaceRemove, $petsc_library),
                PetscErrorCode,
-               (MatNullSpace, CVec),
+               (CMatNullSpace, CVec),
                sp, vec,
               )
 
@@ -2719,7 +2745,7 @@ end
 end 
 
 """
-	MatNullSpaceSetFunction(petsclib::PetscLibType, sp::MatNullSpace, rem::Ptr{Cvoid}, ctx::Ptr{Cvoid}) 
+	MatNullSpaceSetFunction(petsclib::PetscLibType, sp::AbstractMatNullSpace, rem::Ptr{Cvoid}, ctx::Ptr{Cvoid}) 
 set a function that removes a null space from a vector
 out of null spaces.
 
@@ -2737,16 +2763,17 @@ See also: `Mat`, `MatNullSpace`, `MatNullSpaceDestroy()`, `MatNullSpaceRemove()`
 # External Links
 $(_doc_external("Mat/MatNullSpaceSetFunction"))
 """
-function MatNullSpaceSetFunction(petsclib::PetscLibType, sp::MatNullSpace, rem::Ptr{Cvoid}, ctx::Ptr{Cvoid})
+function MatNullSpaceSetFunction(petsclib::PetscLibType, sp::AbstractMatNullSpace, rem::Ptr{Cvoid}, ctx::Ptr{Cvoid})
     throw(MethodError(MatNullSpaceSetFunction, (petsclib, sp, rem, ctx)))
 end
 
-@for_petsc function MatNullSpaceSetFunction(petsclib::$UnionPetscLib, sp::MatNullSpace, rem::Ptr{Cvoid}, ctx::Ptr{Cvoid} )
+@for_petsc function MatNullSpaceSetFunction(petsclib::$UnionPetscLib, sp::AbstractMatNullSpace, rem::Ptr{Cvoid}, ctx::Ptr{Cvoid} )
+	sp.ptr == C_NULL && throw_null_handle(sp, "MatNullSpaceSetFunction", "sp")
 
     @chk ccall(
                (:MatNullSpaceSetFunction, $petsc_library),
                PetscErrorCode,
-               (MatNullSpace, Ptr{Cvoid}, Ptr{Cvoid}),
+               (CMatNullSpace, Ptr{Cvoid}, Ptr{Cvoid}),
                sp, rem, ctx,
               )
 
@@ -2755,7 +2782,7 @@ end
 end 
 
 """
-	isNull::PetscBool = MatNullSpaceTest(petsclib::PetscLibType, sp::MatNullSpace, mat::AbstractPetscMat) 
+	isNull::PetscBool = MatNullSpaceTest(petsclib::PetscLibType, sp::AbstractMatNullSpace, mat::AbstractPetscMat) 
 Tests if the claimed null space is really a null space of a matrix
 
 Collective
@@ -2774,17 +2801,19 @@ See also: `Mat`, `MatNullSpace`, `MatNullSpaceCreate()`, `MatNullSpaceDestroy()`
 # External Links
 $(_doc_external("Mat/MatNullSpaceTest"))
 """
-function MatNullSpaceTest(petsclib::PetscLibType, sp::MatNullSpace, mat::AbstractPetscMat)
+function MatNullSpaceTest(petsclib::PetscLibType, sp::AbstractMatNullSpace, mat::AbstractPetscMat)
     throw(MethodError(MatNullSpaceTest, (petsclib, sp, mat)))
 end
 
-@for_petsc function MatNullSpaceTest(petsclib::$UnionPetscLib, sp::MatNullSpace, mat::AbstractPetscMat )
+@for_petsc function MatNullSpaceTest(petsclib::$UnionPetscLib, sp::AbstractMatNullSpace, mat::AbstractPetscMat )
+	sp.ptr == C_NULL && throw_null_handle(sp, "MatNullSpaceTest", "sp")
+	mat.ptr == C_NULL && throw_null_handle(mat, "MatNullSpaceTest", "mat")
 	isNull_ = Ref{PetscBool}()
 
     @chk ccall(
                (:MatNullSpaceTest, $petsc_library),
                PetscErrorCode,
-               (MatNullSpace, CMat, Ptr{PetscBool}),
+               (CMatNullSpace, CMat, Ptr{PetscBool}),
                sp, mat, isNull_,
               )
 
@@ -2794,7 +2823,7 @@ end
 end 
 
 """
-	MatNullSpaceView(petsclib::PetscLibType, sp::MatNullSpace, viewer::PetscViewer) 
+	MatNullSpaceView(petsclib::PetscLibType, sp::AbstractMatNullSpace, viewer::PetscViewer) 
 Visualizes a null space object.
 
 Collective
@@ -2810,16 +2839,17 @@ See also: `Mat`, `MatNullSpace`, `PetscViewer`, `MatNullSpaceCreate()`, `PetscVi
 # External Links
 $(_doc_external("Mat/MatNullSpaceView"))
 """
-function MatNullSpaceView(petsclib::PetscLibType, sp::MatNullSpace, viewer::PetscViewer)
+function MatNullSpaceView(petsclib::PetscLibType, sp::AbstractMatNullSpace, viewer::PetscViewer)
     throw(MethodError(MatNullSpaceView, (petsclib, sp, viewer)))
 end
 
-@for_petsc function MatNullSpaceView(petsclib::$UnionPetscLib, sp::MatNullSpace, viewer::PetscViewer )
+@for_petsc function MatNullSpaceView(petsclib::$UnionPetscLib, sp::AbstractMatNullSpace, viewer::PetscViewer )
+	sp.ptr == C_NULL && throw_null_handle(sp, "MatNullSpaceView", "sp")
 
     @chk ccall(
                (:MatNullSpaceView, $petsc_library),
                PetscErrorCode,
-               (MatNullSpace, PetscViewer),
+               (CMatNullSpace, PetscViewer),
                sp, viewer,
               )
 
@@ -4169,6 +4199,7 @@ function MatPartitioningSetAdjacency(petsclib::PetscLibType, part::MatPartitioni
 end
 
 @for_petsc function MatPartitioningSetAdjacency(petsclib::$UnionPetscLib, part::MatPartitioning, adj::AbstractPetscMat )
+	adj.ptr == C_NULL && throw_null_handle(adj, "MatPartitioningSetAdjacency", "adj")
 
     @chk ccall(
                (:MatPartitioningSetAdjacency, $petsc_library),
@@ -4536,6 +4567,7 @@ function MatPartitioningViewImbalance(petsclib::PetscLibType, matp::MatPartition
 end
 
 @for_petsc function MatPartitioningViewImbalance(petsclib::$UnionPetscLib, matp::MatPartitioning, partitioning::AbstractIS )
+	partitioning.ptr == C_NULL && throw_null_handle(partitioning, "MatPartitioningViewImbalance", "partitioning")
 
     @chk ccall(
                (:MatPartitioningViewImbalance, $petsc_library),

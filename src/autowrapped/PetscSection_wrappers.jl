@@ -448,7 +448,7 @@ end
 end 
 
 """
-	gsection::PetscSection = PetscSectionCreateGlobalSectionLabel(petsclib::PetscLibType, s::PetscSection, sf::PetscSF, includeConstraints::PetscBool, label::DMLabel, labelValue::PetscInt) 
+	gsection::PetscSection = PetscSectionCreateGlobalSectionLabel(petsclib::PetscLibType, s::PetscSection, sf::PetscSF, includeConstraints::PetscBool, label::AbstractDMLabel, labelValue::PetscInt) 
 Create a section describing the global field layout using
 the local section and an `PetscSF` describing the section point overlap.
 
@@ -471,17 +471,18 @@ See also: `DMLabel`, `DM`, `PetscSectionCreate()`
 # External Links
 $(_doc_external("DMLabel/PetscSectionCreateGlobalSectionLabel"))
 """
-function PetscSectionCreateGlobalSectionLabel(petsclib::PetscLibType, s::PetscSection, sf::PetscSF, includeConstraints::PetscBool, label::DMLabel, labelValue::Integer)
+function PetscSectionCreateGlobalSectionLabel(petsclib::PetscLibType, s::PetscSection, sf::PetscSF, includeConstraints::PetscBool, label::AbstractDMLabel, labelValue::Integer)
     throw(MethodError(PetscSectionCreateGlobalSectionLabel, (petsclib, s, sf, includeConstraints, label, labelValue)))
 end
 
-@for_petsc function PetscSectionCreateGlobalSectionLabel(petsclib::$UnionPetscLib, s::PetscSection, sf::PetscSF, includeConstraints::PetscBool, label::DMLabel, labelValue::$PetscInt )
+@for_petsc function PetscSectionCreateGlobalSectionLabel(petsclib::$UnionPetscLib, s::PetscSection, sf::PetscSF, includeConstraints::PetscBool, label::AbstractDMLabel, labelValue::$PetscInt )
+	label.ptr == C_NULL && throw_null_handle(label, "PetscSectionCreateGlobalSectionLabel", "label")
 	gsection_ = Ref{PetscSection}()
 
     @chk ccall(
                (:PetscSectionCreateGlobalSectionLabel, $petsc_library),
                PetscErrorCode,
-               (PetscSection, PetscSF, PetscBool, DMLabel, $PetscInt, Ptr{PetscSection}),
+               (PetscSection, PetscSF, PetscBool, CDMLabel, $PetscInt, Ptr{PetscSection}),
                s, sf, includeConstraints, label, labelValue, gsection_,
               )
 
@@ -2134,6 +2135,7 @@ function PetscSectionPermute(petsclib::PetscLibType, section::PetscSection, perm
 end
 
 @for_petsc function PetscSectionPermute(petsclib::$UnionPetscLib, section::PetscSection, permutation::AbstractIS )
+	permutation.ptr == C_NULL && throw_null_handle(permutation, "PetscSectionPermute", "permutation")
 	sectionNew_ = Ref{PetscSection}()
 
     @chk ccall(
@@ -2386,6 +2388,7 @@ function PetscSectionSetClosureIndex(petsclib::PetscLibType, section::PetscSecti
 end
 
 @for_petsc function PetscSectionSetClosureIndex(petsclib::$UnionPetscLib, section::PetscSection, obj, clSection::PetscSection, clPoints::AbstractIS )
+	clPoints.ptr == C_NULL && throw_null_handle(clPoints, "PetscSectionSetClosureIndex", "clPoints")
 
     @chk ccall(
                (:PetscSectionSetClosureIndex, $petsc_library),
@@ -3242,7 +3245,7 @@ end
 end 
 
 """
-	sym::PetscSectionSym = PetscSectionSymCreateLabel(petsclib::PetscLibType, comm::MPI_Comm, label::DMLabel) 
+	sym::PetscSectionSym = PetscSectionSymCreateLabel(petsclib::PetscLibType, comm::MPI_Comm, label::AbstractDMLabel) 
 Create a section symmetry that assigns one symmetry to each stratum of a label
 
 Collective
@@ -3261,17 +3264,17 @@ See also: `DMLabel`, `DM`, `PetscSectionSymCreate()`, `PetscSectionSetSym()`, `P
 # External Links
 $(_doc_external("DMLabel/PetscSectionSymCreateLabel"))
 """
-function PetscSectionSymCreateLabel(petsclib::PetscLibType, comm::MPI_Comm, label::DMLabel)
+function PetscSectionSymCreateLabel(petsclib::PetscLibType, comm::MPI_Comm, label::AbstractDMLabel)
     throw(MethodError(PetscSectionSymCreateLabel, (petsclib, comm, label)))
 end
 
-@for_petsc function PetscSectionSymCreateLabel(petsclib::$UnionPetscLib, comm::MPI_Comm, label::DMLabel )
+@for_petsc function PetscSectionSymCreateLabel(petsclib::$UnionPetscLib, comm::MPI_Comm, label::AbstractDMLabel )
 	sym_ = Ref{PetscSectionSym}()
 
     @chk ccall(
                (:PetscSectionSymCreateLabel, $petsc_library),
                PetscErrorCode,
-               (MPI_Comm, DMLabel, Ptr{PetscSectionSym}),
+               (MPI_Comm, CDMLabel, Ptr{PetscSectionSym}),
                comm, label, sym_,
               )
 
@@ -3443,7 +3446,7 @@ end
 end 
 
 """
-	PetscSectionSymLabelSetLabel(petsclib::PetscLibType, sym::PetscSectionSym, label::DMLabel) 
+	PetscSectionSymLabelSetLabel(petsclib::PetscLibType, sym::PetscSectionSym, label::AbstractDMLabel) 
 set the label whose strata will define the points that receive symmetries
 
 Logically
@@ -3459,16 +3462,16 @@ See also: `DMLabel`, `DM`, `PetscSectionSymLabelSetStratum()`, `PetscSectionSymC
 # External Links
 $(_doc_external("DMLabel/PetscSectionSymLabelSetLabel"))
 """
-function PetscSectionSymLabelSetLabel(petsclib::PetscLibType, sym::PetscSectionSym, label::DMLabel)
+function PetscSectionSymLabelSetLabel(petsclib::PetscLibType, sym::PetscSectionSym, label::AbstractDMLabel)
     throw(MethodError(PetscSectionSymLabelSetLabel, (petsclib, sym, label)))
 end
 
-@for_petsc function PetscSectionSymLabelSetLabel(petsclib::$UnionPetscLib, sym::PetscSectionSym, label::DMLabel )
+@for_petsc function PetscSectionSymLabelSetLabel(petsclib::$UnionPetscLib, sym::PetscSectionSym, label::AbstractDMLabel )
 
     @chk ccall(
                (:PetscSectionSymLabelSetLabel, $petsc_library),
                PetscErrorCode,
-               (PetscSectionSym, DMLabel),
+               (PetscSectionSym, CDMLabel),
                sym, label,
               )
 
@@ -3643,6 +3646,7 @@ function PetscSectionVecNorm(petsclib::PetscLibType, s::PetscSection, gs::PetscS
 end
 
 @for_petsc function PetscSectionVecNorm(petsclib::$UnionPetscLib, s::PetscSection, gs::PetscSection, x::AbstractPetscVec, type::NormType, val::Vector{$PetscReal} )
+	x.ptr == C_NULL && throw_null_handle(x, "PetscSectionVecNorm", "x")
 
     @chk ccall(
                (:PetscSectionVecNorm, $petsc_library),
@@ -3678,6 +3682,7 @@ function PetscSectionVecView(petsclib::PetscLibType, s::PetscSection, v::Abstrac
 end
 
 @for_petsc function PetscSectionVecView(petsclib::$UnionPetscLib, s::PetscSection, v::AbstractPetscVec, viewer::PetscViewer )
+	v.ptr == C_NULL && throw_null_handle(v, "PetscSectionVecView", "v")
 
     @chk ccall(
                (:PetscSectionVecView, $petsc_library),

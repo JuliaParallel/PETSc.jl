@@ -1,47 +1,40 @@
 # How the LibPETSc wrappers are generated
 
-Read this before touching anything under `src/autowrapped/` or `wrapping/generator/`.
-It is written for the next person (or agent) who has to regenerate the low-level wrappers
-for a new PETSc release, or fix a wrapper that is wrong.
+Read this before touching anything under `src/autowrapped/` or `wrapping/generator/`. It covers regenerating the low-level wrappers for a new PETSc release and fixing a wrapper that is wrong.
 
 ## Who runs this
 
-Only a maintainer, once per PETSc release. Users of PETSc.jl never run the generator: the
-package ships the generated `src/autowrapped/` files and needs neither Python, nor a PETSc source
-tree, nor anything under `wrapping/` at run time. The `.github/workflows/wrappers.yml` job exists
-to catch hand edits of generated files, not to generate anything for users.
+Only a maintainer, once per PETSc release. Users of PETSc.jl never run the generator: the package ships the generated `src/autowrapped/` files and needs neither Python, nor a PETSc source tree, nor anything under `wrapping/` at run time. The `.github/workflows/wrappers.yml` job catches hand edits of generated files; it doesn't generate anything for users.
 
-## The one rule
+## Never edit `src/autowrapped/` by hand
 
-**Never edit files in `src/autowrapped/` by hand.** They are generated, and the next
-regeneration overwrites them. Every fix goes into `wrapping/generator/` (a rule, an override,
-or the generator code) and is then regenerated. The history of this package shows what happens
-otherwise: four PRs of hand fixes were silently lost the moment someone reran the old script.
+The files are generated, and the next regeneration overwrites them. Every fix goes into `wrapping/generator/` (a rule, an override, or the generator code) and is then regenerated. Hand fixes to these files have been lost this way before.
 
 ## Layout
 
 ```
 wrapping/
   WRAPPING.md            this file
+  DEVIATIONS.md          how the generated output differs from the hand-edited wrappers it replaced
   generator/             the generator (a Julia project, deps: JSON3, TOML)
     generate.jl            entry point
     getapi_dump.py         runs PETSc's getAPI.py and writes an API snapshot (JSON)
-    api/petsc-X.Y.Z.json.gz  API snapshots (gzipped, reproducible; one per PETSc version wrapped)
+    api/petsc-X.Y.Z.json.gz  API snapshot of the PETSc version wrapped (gzipped, reproducible; older ones are in git)
     rules/                 declarative rules (TOML), the place for fixes
       files.toml             class -> output file, exclusions, include order
       types.toml             type maps, handle types, keyword renames, string-enum overrides
       args.toml              per-function, per-argument overrides (hand-maintained)
-      args_mined.toml        the same, mined once from the old hand-edited wrappers (do not edit)
+      args_mined.toml        the same, mined from the hand-edited wrappers (do not edit)
+      args_required.toml     handle arguments PETSc checks for NULL (written by mine_required.jl)
       ownership.toml         the `Get` functions whose returned handles the caller owns
     overrides/NAME.jl      verbatim replacement for one wrapper (last resort)
-    prologue.jl            hand-written head of petsc_library.jl (handle structs, MPI, ...)
-    petscarray.jl          hand-written PetscArray type (copied verbatim)
-    structs.jl             hand-maintained struct_wrappers.jl (copied verbatim)
-    petscbool.jl           hand-written PetscBool primitive type (appended to typedefs)
+    templates/             hand-written code the generator copies into src/autowrapped
+      prologue.jl            head of petsc_library.jl (handle structs, MPI, ...)
+      petscarray.jl          PetscArray type (copied verbatim)
+      structs.jl             struct_wrappers.jl (copied verbatim)
+      petscbool.jl           PetscBool primitive type (appended to typedefs)
     src/                   generator code (see below)
-    golden_diff.jl         compare two autowrapped directories function by function
-    bootstrap_rules.jl     mine rules from a hand-edited autowrapped directory (one-off)
-    make_overrides.jl      copy functions from an autowrapped directory into overrides/
+    *.jl                   tools (see Tools)
 ```
 
 ## Pipeline
@@ -60,14 +53,9 @@ julia --project=wrapping/generator wrapping/generator/generate.jl \
       --petsc-dir /path/to/petsc-X.Y.Z --api wrapping/generator/api/petsc-X.Y.Z.json.gz
 ```
 
-Only the *source* tree is needed (no `configure`, no build): the 16 MB release tarball from
-`https://web.cels.anl.gov/projects/petsc/download/release-snapshots/petsc-X.Y.Z.tar.gz`.
-A full run takes a few seconds. `--out DIR` writes somewhere else than `src/autowrapped`.
+Only the source tree is needed (no `configure`, no build): the 16 MB release tarball from `https://web.cels.anl.gov/projects/petsc/download/release-snapshots/petsc-X.Y.Z.tar.gz`. A full run takes a few seconds. `--out DIR` writes somewhere other than `src/autowrapped`.
 
-`getAPI.py` lives in `config/utils/` up to PETSc 3.24 and in `lib/petsc/bin/` from 3.25; it
-needs the current directory to be the PETSc tree in both cases. `getapi_dump.py` handles both.
-The snapshot is deterministic (sorted keys), so two dumps of one tree are identical and two
-releases can be diffed.
+`getAPI.py` is in `config/utils/` up to PETSc 3.24 and in `lib/petsc/bin/` from 3.25. Both need the current directory to be the PETSc tree, and `getapi_dump.py` handles both locations. The snapshot is deterministic (sorted keys), so two dumps of one tree are identical and two releases can be diffed.
 
 ## Generator code (`generator/src/`)
 
@@ -80,20 +68,13 @@ releases can be diffed.
 | `render.jl` | writes docstring + untyped stub + `@for_petsc` method for one function |
 | `support.jl` | enums, string enums, typedefs, opaque type declarations, version file, `petsc_library.jl` |
 | `driver.jl` | file planning, overrides, and the `generate()` entry point |
-| `blocks.jl` | splits autowrapped files into named blocks and categorises differences (used by the tools) |
+| `blocks.jl` | splits autowrapped files into named blocks and sorts differences into categories (used by the tools) |
 
 ### What decides input vs output
 
-1. The manual page. If the argument is listed under `Input Parameters` it is an input; if
-   under `Output Parameters` (and it is a pointer) it is an output. This is the primary rule.
-2. Otherwise a single pointer (`T *x`) is guessed to be an output, unless the function is not a
-   `Create`/`Duplicate`/`*Type*` function and `T` is not a scalar/enum/string type, or the
-   function name contains `Restore` or `Copy` (the old generator's heuristics).
-3. `[FunctionName.arg] direction = "in" | "out" | "inout"` in `args.toml` overrides both;
-   `"inout"` is for a `T *x` scalar PETSc reads and then overwrites (`PetscSplitOwnership`,
-   `PetscSortRemoveDupsInt`, the `nmax` of `PetscOptionsGet*Array`): it is an argument and is returned.
-   A non-const `T *x` scalar is otherwise always an output, so such functions *must* have this rule
-   or PETSc reads an uninitialised value.
+1. The manual page. An argument listed under `Input Parameters` is an input; one listed under `Output Parameters` (and a pointer) is an output. This is the primary rule.
+2. Otherwise a single pointer (`T *x`) is taken to be an output, unless the function is not a `Create`/`Duplicate`/`*Type*` function and `T` is not a scalar/enum/string type, or the function name contains `Restore` or `Copy`.
+3. `[FunctionName.arg] direction = "in" | "out" | "inout"` in `args.toml` overrides both. `"inout"` is for a `T *x` scalar PETSc reads and then overwrites (`PetscSplitOwnership`, `PetscSortRemoveDupsInt`, the `nmax` of `PetscOptionsGet*Array`): it is an argument and is also returned. A non-const `T *x` scalar is otherwise always an output, so such functions need this rule, or PETSc reads an uninitialized value.
 
 ### Argument kinds (how each C shape is wrapped)
 
@@ -123,35 +104,19 @@ releases can be diffed.
 | `void *ctx` | `ctx::Ptr{Cvoid}` | `Ptr{Cvoid}` | |
 | `void **ctx` output | return `ctx::Ptr{Cvoid}` | `Ptr{Ptr{Cvoid}}` | |
 
-Every wrapper is emitted as an untyped *stub* (which carries the docstring) plus one `@for_petsc`
-method per library. The stub's scalar types are loosened (`PetscScalar` -> `Number`, `PetscInt` ->
-`Integer`, ...) so it is never more specific than a generated method, and its body **throws**. A call
-whose arguments match no library method therefore fails loudly (the old stub returned `nothing`,
-which hid e.g. `Float64` literals passed to a `Float32` library in the tests).
+Every wrapper is emitted as an untyped stub, which carries the docstring, plus one `@for_petsc` method per library. The stub's scalar types are loosened (`PetscScalar` -> `Number`, `PetscInt` -> `Integer`, ...) so it is never more specific than a generated method, and its body throws. A call whose arguments match no library method, such as a `Float64` literal passed to a `Float32` library, therefore throws an error.
 
-Input handle arguments always take the abstract type (`AbstractPetscVec`), so `VecPtr`, `MatShell`
-and the typed DM hierarchy pass; return positions use the concrete type (`PetscVec`).
-`test/lowlevel/wrapper_signatures.jl` enforces this.
+Input handle arguments always take the abstract type (`AbstractPetscVec`), so `MatShell` and the typed DM hierarchy pass; return positions use the concrete type (`PetscVec`). `test/lowlevel/wrapper_signatures.jl` enforces this.
 
 ### Rules (`generator/rules/`)
 
-`files.toml`: one `[[file]]` per output file with `classes = [...]` (or `standalone = true` for
-functions not attached to a class), optional `include = false` to generate but not include.
-`[exclude]` lists functions never wrapped, with a reason. Functions containing `_` are skipped.
+`files.toml`: one `[[file]]` per output file with `classes = [...]` (or `standalone = true` for functions not attached to a class), and optionally `include = false` to generate a file without including it. `[exclude]` lists functions never wrapped, with a reason. Functions containing `_` are skipped.
 
-`types.toml`: the C -> Julia replacements (`fix_substring_replacements` switches from the old
-substring replacement, which turned `PetscPointFn` into `PetscPoCintFn`, to word-boundary
-replacement), `[[handles]]` (C name, Julia struct, abstract type, C alias), `[rename_args]`
-(Julia keywords used as C argument names), `[senum_overrides]` (`VecType = "Cstring"`), and
-`[predeclared]` names the generator must not declare as opaque types.
+`types.toml`: the C -> Julia replacements, `[[handles]]` (C name, Julia struct, abstract type, C alias), `[rename_args]` (Julia keywords used as C argument names), `[senum_overrides]` (`VecType = "Cstring"`), and `[predeclared]`, the names the generator must not declare as opaque types. `fix_substring_replacements` makes the replacements match whole words only; plain substring replacement turns `PetscPointFn` into `PetscPoCintFn`.
 
-`ownership.toml`: `owned` lists the `Get` functions that hand the caller a new reference. A handle
-returned by any other function with `Get` in its name is built with `own = false`, so `destroy!` on
-it does nothing (naming.md §18.2); every other returned handle has `own = true`. A function goes on
-the list only when its manual page or source is clear, since a wrong entry destroys an object twice.
+`ownership.toml`: `owned` lists the `Get` functions that hand the caller a new reference. A handle returned by any other function with `Get` in its name is built with `own = false`, so `destroy!` on it does nothing (see "Ownership" in `docs/src/dev/conventions.md`); every other returned handle has `own = true`. A function goes on the list only when its manual page or source is clear, since a wrong entry destroys an object twice.
 
-`args.toml` (hand-maintained) and `args_mined.toml` (written by `bootstrap_rules.jl`, never edited;
-`args.toml` wins on conflicts): per argument, keyed `[FunctionName.argname]`:
+Per-argument rules are keyed `[FunctionName.argname]` and live in three files: `args.toml` (hand-maintained), `args_mined.toml` (mined from the hand-edited wrappers the generator replaced) and `args_required.toml` (written by `mine_required.jl`). Never edit the last two. `args.toml` wins on conflicts.
 
 | key | meaning |
 |---|---|
@@ -160,22 +125,16 @@ the list only when its manual page or source is clear, since a wrong entry destr
 | `byref = true` | opaque handle passed as `Union{X, Ref{X}}` |
 | `size = "expr"` | length or dims to `unsafe_wrap` a PETSc-owned output array; may use other arguments/outputs |
 | `prelude = "code"` | line(s) emitted before the wrap, e.g. `m, n = MatGetLocalSize(petsclib, A)` |
-| `nullinit = true` | initialise the output `Ref` with `C_NULL` |
+| `nullinit = true` | initialize the output `Ref` with `C_NULL` |
 | `len = "expr"` | length of a caller-allocated output `Vector` |
+| `check = "code"` | guard line emitted before the ccall, for an argument value the wrapper can't handle, e.g. `type == NORM_1_AND_2 && throw(ArgumentError("..."))` |
+| `required = true` | input handle PETSc checks for NULL in a debug build: the wrapper throws an `ArgumentError` for a handle with a null pointer, where the optimized build would crash |
 
-Rules and overrides that name a function or argument absent from a new snapshot are reported
-by `generator/apidiff.jl`.
+`generator/apidiff.jl` reports rules and overrides that name a function or argument absent from a new snapshot.
 
 ### Overrides (`generator/overrides/NAME.jl`)
 
-A file `NAME.jl` replaces the generated block for `NAME` verbatim (docstring, stub and
-`@for_petsc` method). Its first line records the C signature it was written against, so a
-changed signature can be flagged. Files whose name is not a function in the snapshot are
-collected into `extra_wrappers.jl` (macros such as `PETSC_VIEWER_STDOUT_WORLD`, hand-written
-helpers such as `DMProjectFunction`, and the `PetscSFBcast*`/`PetscSFReduce*`/`PetscSFFetchAndOp*`
-communication routines, which `getAPI.py` rejects because they take an `MPI_Datatype`). Use an
-override only when no rule can express the wrapper
-(multi-dimensional `PetscArray` views, `MatGetRowIJ`, `PetscOptionsGetString`, ...).
+A file `NAME.jl` replaces the generated block for `NAME` verbatim (docstring, stub and `@for_petsc` method). Its first line records the C signature it was written against, so a changed signature can be flagged. Files whose name is not a function in the snapshot are collected into `extra_wrappers.jl`: macros such as `PETSC_VIEWER_STDOUT_WORLD`, hand-written helpers such as `DMProjectFunction`, and the `PetscSFBcast*`/`PetscSFReduce*`/`PetscSFFetchAndOp*` communication routines, which `getAPI.py` rejects because they take an `MPI_Datatype`. Use an override only when no rule can express the wrapper (multi-dimensional `PetscArray` views, `MatGetRowIJ`, `PetscOptionsGetString`, ...).
 
 ## Tools
 
@@ -184,31 +143,25 @@ override only when no rule can express the wrapper
 | `generate.jl` | regenerate `src/autowrapped` |
 | `apidiff.jl OLD.json NEW.json` | new / removed / signature-changed functions between two snapshots, and rules or overrides that no longer match |
 | `golden_diff.jl A B [--categorize] [--show NAME]` | function-level comparison of two autowrapped directories |
-| `check_callers.jl [DIR]` | every `LibPETSc.X(...)` call in `src/`, `ext/`, `test/`, `examples/` whose argument count does not match the generated stub (first thing to run after a regeneration that changed conventions) |
-| `bootstrap_rules.jl GOLDEN` | one-off: mine `rules/args_mined.toml` from a hand-edited directory |
+| `check_callers.jl [DIR]` | every `LibPETSc.X(...)` call in `src/`, `ext/`, `test/`, `examples/` whose argument count does not match the generated stub (run it first after a regeneration that changed conventions) |
 | `make_overrides.jl GOLDEN NAME...` | copy hand-written blocks into `overrides/` |
+| `mine_required.jl PETSC_DIR SNAPSHOT` | write `rules/args_required.toml`: the handle arguments each function validates unconditionally (`PetscValidHeaderSpecific` at the top of its body, or in a function it forwards the argument to). Rerun for a new PETSc release |
 | `check_symbols.jl` (run with `--project=.`) | wrapped functions that are not symbols of the PETSc_jll library: header inlines and macros belong in `[exclude]`, optional-package functions are fine |
 
-`.github/workflows/wrappers.yml` regenerates from the PETSc tarball on every change to
-`src/autowrapped` or `wrapping/generator` and fails if the committed files differ.
-`test/lowlevel/wrapper_quality.jl` infers the return type of every generated method (must be concrete)
-and checks representatives of each argument kind with `@inferred` and `@allocated`.
+`.github/workflows/wrappers.yml` regenerates from the PETSc tarball on every change to `src/autowrapped` or `wrapping/generator` and fails if the committed files differ. `test/lowlevel/wrapper_quality.jl` infers the return type of every generated method (it must be concrete) and checks representatives of each argument kind with `@inferred` and `@allocated`.
 
 ## Checking a regeneration
 
-`golden_diff.jl` compares two autowrapped directories block by block, independent of the order of
-functions in a file:
+`golden_diff.jl` compares two autowrapped directories block by block, independent of the order of functions in a file:
 
 ```sh
 julia --project=wrapping/generator wrapping/generator/golden_diff.jl OLD_DIR NEW_DIR --categorize
 julia --project=wrapping/generator wrapping/generator/golden_diff.jl OLD_DIR NEW_DIR --show VecGetArray
 ```
 
-`--categorize` buckets every differing wrapper (docs-only, voidptr-fix, writeback-fix, ...) and
-writes the lists to `cat_*.txt` in `$GOLDEN_DIFF_OUT` (default: temp dir). The categories that
-represent deliberate differences from the old hand-edited files are listed in `DEVIATIONS.md`.
+`--categorize` sorts every differing wrapper into a category (docs-only, voidptr-fix, writeback-fix, ...) and writes the lists to `cat_*.txt` in `$GOLDEN_DIFF_OUT` (default: a temp dir). `DEVIATIONS.md` lists the categories that are intended differences from the hand-edited wrappers.
 
-After regenerating, always run
+After regenerating, always run:
 
 ```sh
 grep -rn "isa Ref ?" src/autowrapped/                    # must be empty (Ptr{T} <: Ref{T})
@@ -216,59 +169,31 @@ grep -rn "VecGetLocalSize(petsclib, x)" src/autowrapped/ # placeholder sizes: mu
 julia --project=. -e 'using Pkg; Pkg.test()'             # includes test/lowlevel/wrapper_signatures.jl
 ```
 
-## Moving to a new PETSc release (what happened for 3.24 -> 3.25)
+## Moving to a new PETSc release
+
+The examples are from the move from 3.24 to 3.25.
 
 1. Fetch the tarball, dump the snapshot, run `apidiff.jl OLD NEW` and read the report.
-2. Generate into a scratch directory; the generator warns about **classes not assigned to any
-   file** (3.25 added `PetscDA` and `TaoTerm`: add them to `rules/files.toml`) and about typedefs
-   it skips (a typedef whose value is unknown, e.g. `PetscComplex = __complex128`, is declared as an
-   opaque type instead; typedefs the prologue already defines, `PetscInt`, `PetscScalar`, ... are
-   excluded automatically).
-3. New C idioms may need a classifier rule: 3.25 introduced `typedef void *PetscCtx` /
-   `PetscCtxRt`, which the classifier treats as `void *`.
-4. `getAPI.py` mis-parses a few declarations (`unsigned char R[]` -> type `unsigned`, name `char`;
-   `int (*cmp)(...)` -> name `int cmp`); the loader sanitises names and `types.toml` maps
-   `unsigned` to `Cuchar`. Check the generator's "type names used but not defined" warning.
-5. Load the package (`using PETSc`), run `check_callers.jl`, then the test suite with the matching
-   `PETSc_jll` (bump its compat in `Project.toml`).
+2. Generate into a scratch directory. The generator warns about classes not assigned to any file (3.25 added `PetscDA` and `TaoTerm`: add them to `rules/files.toml`) and about typedefs it skips. A typedef whose value is unknown, such as `PetscComplex = __complex128`, is declared as an opaque type instead; typedefs the prologue already defines (`PetscInt`, `PetscScalar`, ...) are excluded automatically.
+3. New C idioms may need a classifier rule: 3.25 introduced `typedef void *PetscCtx` and `PetscCtxRt`, which the classifier treats as `void *`.
+4. `getAPI.py` mis-parses a few declarations (`unsigned char R[]` -> type `unsigned`, name `char`; `int (*cmp)(...)` -> name `int cmp`). The loader cleans up the names and `types.toml` maps `unsigned` to `Cuchar`. Check the generator's "type names used but not defined" warning.
+5. Load the package (`using PETSc`), run `check_callers.jl`, then the test suite with the matching `PETSc_jll` (bump its compat in `Project.toml`).
 
 ## Things that bite
 
-- The manual page of a PETSc function sometimes ends with `*/` instead of `@*/`; the indexer
-  stops a block at `*/` or at the next `/*@` so the following page is not swallowed.
-- The first docstring line is the text after the first `-` of `Name - description`; a
-  description containing `-` is truncated (`Normalizes a vector by its 2` for `2-norm`). This
-  reproduces the old output; fix it in `docs.jl` (`_finish_block`) if you want.
-- `getAPI.py` gives `void (*f0)(...)` arguments the type name `void(f0` and an empty name; the
-  classifier turns these into `f0::Ptr{Cvoid}`.
+- The manual page of a PETSc function sometimes ends with `*/` instead of `@*/`. The indexer ends a block at `*/` or at the next `/*@`, so it doesn't run into the next page.
+- The first docstring line is the text after the first `-` of `Name - description`, so a description containing `-` is cut short (`Normalizes a vector by its 2` for `2-norm`). TODO: fix in `docs.jl` (`_finish_block`).
+- `getAPI.py` gives `void (*f0)(...)` arguments the type name `void(f0` and an empty name; the classifier turns these into `f0::Ptr{Cvoid}`.
 - C++ scoped names (`moab::Range`, `std::size_t`) become `moab_Range`, `Csize_t`.
-- Argument names that are Julia keywords (`begin`, `end`, `function`, `global`, `local`, ...)
-  get a trailing underscore or a short alias (see `[rename_args]`).
-- `@for_petsc` bodies get `$PetscScalar`, `$PetscReal`, `$PetscInt`, `$PetscComplex` by plain
-  substring replacement (`dispatch_types`), exactly like the old generator.
-- `struct_wrappers.jl` is hand-maintained (`generator/structs.jl`): field order must match the
-  C struct. Check `api/petsc-X.Y.Z.json` (`structs`) when moving to a new release.
-- `PetscBool` (`generator/petscbool.jl`) is an 8-bit primitive because PETSc >= 3.24 defines
-  `typedef bool PetscBool`; it was a 4-byte enum before. Check `typedefs.PetscBool` in the
-  snapshot when moving to a new release: the width decides outputs, arrays and struct layouts.
-- The prologue (`generator/prologue.jl`) is the only copy of the handle structs. Never declare a
-  PETSc handle there as an empty `mutable struct X end`: `Ref{X}()` is then an undefined reference
-  and a ccall passes a Julia object pointer. Leave it to `opaque_types.jl` (`const X = Ptr{_n_X}`).
-- `getAPI.py` lists some `static inline` header functions (`PetscStrcmp`, `PetscTime`, `VecSetValue`,
-  `MatSetValue`) and macros (`PetscOptionsBegin`): they have no symbol in `libpetsc`, so they are in
-  `[exclude]`. Run `check_symbols.jl` after moving to a new release.
-- `getAPI.py` drops every function with an `MPI_Datatype` argument (`rejects` list), so the
-  `PetscSF` communication routines are overrides.
-- PETSc's manual pages are not always right about directions: `PetscObjectGetName` lists its
-  output under Input Parameters, `PCMGSetLevels`' optional `comms` is a `MPI_Comm *` that would be
-  taken as an output. Both are fixed in `args.toml`.
+- Argument names that are Julia keywords (`begin`, `end`, `function`, `global`, `local`, ...) get a trailing underscore or a short alias (see `[rename_args]`).
+- `@for_petsc` bodies get `$PetscScalar`, `$PetscReal`, `$PetscInt`, `$PetscComplex` by plain substring replacement (`dispatch_types`).
+- `struct_wrappers.jl` is hand-maintained (`generator/templates/structs.jl`): field order must match the C struct. Check `api/petsc-X.Y.Z.json` (`structs`) when moving to a new release.
+- `PetscBool` (`generator/templates/petscbool.jl`) is an 8-bit primitive because PETSc >= 3.24 defines `typedef bool PetscBool` (a 4-byte enum before 3.24). Check `typedefs.PetscBool` in the snapshot when moving to a new release: its width decides outputs, arrays and struct layouts.
+- The prologue (`generator/templates/prologue.jl`) is the only copy of the handle structs. Never declare a PETSc handle there as an empty `mutable struct X end`: `Ref{X}()` is then an undefined reference and a ccall passes a Julia object pointer. Leave it to `opaque_types.jl` (`const X = Ptr{_n_X}`).
+- `getAPI.py` lists some `static inline` header functions (`PetscStrcmp`, `PetscTime`, `VecSetValue`, `MatSetValue`) and macros (`PetscOptionsBegin`). They have no symbol in `libpetsc`, so they are in `[exclude]`. Run `check_symbols.jl` after moving to a new release.
+- `getAPI.py` drops every function with an `MPI_Datatype` argument (its `rejects` list), so the `PetscSF` communication routines are overrides.
+- PETSc's manual pages are not always right about directions: `PetscObjectGetName` lists its output under Input Parameters, and `PCMGSetLevels`' optional `comms` is a `MPI_Comm *` that would be taken as an output. Both are fixed in `args.toml`.
 
-## History
+## Before the generator
 
-The wrappers were first produced (PETSc 3.23/3.24) by a PythonCall-based script,
-`wrapping/generatejuliabindings.jl`, whose output was then fixed by hand in `src/autowrapped/`
-over several PRs (#254, #257, #258, #259, #261, #263). Those fixes were lost on every rerun, which
-is why the generator was rewritten in September 2026 (see `DEVIATIONS.md` for what changed in
-the output; the analysis and plan of the rewrite are in the git history as `REWRITE_PLAN.md`). The old script, its helper files and the
-`REGENERATING.md` notes that accompanied PR #263 were removed afterwards; they remain in the git
-history before commit `0d58b5f`.
+PETSc 3.23 and 3.24 were first wrapped by a PythonCall-based script, `wrapping/generatejuliabindings.jl`, whose output was then fixed by hand in `src/autowrapped/` over PRs #254, #257, #258, #259, #261 and #263. Every rerun of the script lost those fixes, which is why this generator replaced it. `DEVIATIONS.md` lists how its output differs. The old script and its notes were removed in commit 0927b88a.

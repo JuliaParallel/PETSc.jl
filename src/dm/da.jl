@@ -1,4 +1,21 @@
-# `stencil_type` is a PETSc enum (§3.1's enum rule), and naming.md also spells
+# The `points_per_proc` keyword of the DMDA and DMStag constructors as the
+# creators take it: per dimension `C_NULL` (let PETSc decide) or an
+# `Array{PetscInt}` with one entry per rank
+function points_per_proc_arrays(::Type{PetscLib}, points_per_proc, comm) where {PetscLib}
+    PetscInt = inttype(PetscLib)
+    return ntuple(length(points_per_proc)) do d
+        p = points_per_proc[d]
+        (isnothing(p) || p == PETSC_DECIDE) && return C_NULL
+        p isa Array{PetscInt} || throw(ArgumentError(
+            "points_per_proc[$d] must be an Array{$PetscInt}, got $(typeof(p))"))
+        length(p) == MPI.Comm_size(comm) || throw(DimensionMismatch(
+            "points_per_proc[$d] has $(length(p)) entries, " *
+            "but the communicator has $(MPI.Comm_size(comm)) ranks"))
+        return p
+    end
+end
+
+# `stencil_type` is a PETSc enum, and the docs also spell
 # it as a `Symbol` in the constructor examples. Both work: the Symbol is mapped
 # here, the enum passes through.
 stencil_type_enum(::Type{DMDAStencilType}, t::DMDAStencilType) = t
@@ -28,8 +45,8 @@ end
         dof_per_node::Integer;
         stencil_width::Integer = 1,
         stencil_type = :box,
-        points_per_proc::Tuple,
-        processors::Tuple,
+        points_per_proc::Union{Tuple, Nothing} = nothing,
+        processors = nothing,
         set_from_options::Bool = true,
         setup::Bool = true,
         prefix::AbstractString = "",
@@ -49,8 +66,9 @@ If keyword argument `processors[k] isa Integer` then this specifies the number o
 processors used in dimension `k`; ignored when `D == 1`.
 
 With `set_from_options = true`, [`set_from_options!`](@ref) is applied with the
-remaining keywords `options...` as the options database, under `prefix`. With
-`setup = true`, [`setup!`](@ref) is called.
+remaining keywords `options...` under `prefix`. PETSc's options database
+(`PETSc.initialize(; options)`, `PETSC_OPTIONS`) is read too and wins on a key
+both set. With `setup = true`, [`setup!`](@ref) is called.
 
 # External Links
 $(doc_external("DMDA/DMDACreate1d"))
@@ -84,25 +102,7 @@ function DMDA(
         processors = ntuple(_ -> PETSC_DECIDE, N)
     end
 
-    ref_points_per_proc = ntuple(N) do d
-        if isnothing(points_per_proc[d]) || points_per_proc[d] == PETSC_DECIDE
-            C_NULL
-        else
-            points_per_proc[d] isa Array{PetscLib.PetscInt} || throw(
-                ArgumentError(
-                    "points_per_proc[$d] must be an Array{$(PetscLib.PetscInt)}, " *
-                    "got $(typeof(points_per_proc[d]))",
-                ),
-            )
-            length(points_per_proc[d]) == MPI.Comm_size(comm) || throw(
-                DimensionMismatch(
-                    "points_per_proc[$d] has $(length(points_per_proc[d])) entries, " *
-                    "but the communicator has $(MPI.Comm_size(comm)) ranks",
-                ),
-            )
-            points_per_proc[d]
-        end
-    end
+    ref_points_per_proc = points_per_proc_arrays(PetscLib, points_per_proc, comm)
     
     if N==1  
         da = LibPETSc.DMDACreate1d(petsclib,
@@ -148,19 +148,12 @@ end
 """
     ndofs(da::DMDA)
 
-Return the number of dofs in for `da`
+Return the number of dofs per grid point of `da`.
 
 # External Links
 $(doc_external("DMDA/DMDAGetDof"))
 """
-function ndofs(da::DMDA{PetscLib}) where PetscLib
-    PetscInt = PetscLib.PetscInt
-    ndof = [PetscInt(0)]
-
-    # number of DOF that the DMDA has
-    ndof = LibPETSc.DMDAGetDof(PetscLib, da)
-    return @inbounds ndof[1]
-end
+ndofs(da::DMDA{PetscLib}) where {PetscLib} = LibPETSc.DMDAGetDof(PetscLib, da)
 
 
 """
@@ -168,6 +161,8 @@ end
 
 Returns an array with the same data as `Arr` but reshaped as an array that can
 be addressed with global indexing.
+
+`ndof` has a default only for a `DMDA`; pass it for a `DMStag`.
 """
 function reshape_local_array(
     Arr,
@@ -185,9 +180,7 @@ function reshape_local_array(
         ),
     )
 
-    # `N + 1` axes: the dof axis, then one axis per dimension of the DM. v0.4
-    # always built four axes, which only worked because everything was padded
-    # to three dimensions (§12).
+    # `N + 1` axes: the dof axis, then one axis per dimension of the DM.
     return OffsetArray(
         reshape(Arr, Int64(ndof), ntuple(i -> Int64(c.size[i]), Val(N))...),
         1:Int64(ndof),
@@ -223,9 +216,11 @@ end
 Build all data needed for manual FD coloring of a **2-D** DMDA with a STAR
 stencil, using `IS_COLORING_LOCAL` and ghost-local COO indexing.
 
-`petsclib` is not an argument: the `DMDA` carries it as a type parameter
-(docs/src/man/naming.md §8). A DMDA of another dimension, or with a BOX
-stencil, throws an `ArgumentError`: the coloring would leave out entries.
+`petsclib` is not an argument: the `DMDA` carries it as a type parameter.
+A DMDA of another dimension, or with a BOX
+stencil, throws an `ArgumentError`: the coloring would leave out entries. So does a
+`DM_BOUNDARY_MIRROR` axis. A periodic axis works when its two ends are on different
+ranks; on one rank PETSc's `DMCreateColoring` refuses it.
 
 Specifically, this function:
 1. Creates an `IS_COLORING_LOCAL` `ISColoring` via `DMCreateColoring` and
@@ -235,8 +230,8 @@ Specifically, this function:
 3. Builds per-color index arrays (`perturb_cols_1b`, `coo_idxs_1b`, `local_rows_1b`)
    ready for use in an FD coloring Newton loop.
 
-Returns a `NamedTuple`. The index vectors carry the base they use in their name
-(§12.1), because this function returns both: the COO arrays go straight to
+Returns a `NamedTuple`. The index vectors carry the base they use in their name,
+because this function returns both: the COO arrays go straight to
 `LibPETSc.MatSetPreallocationCOOLocal` and keep PETSc's base, while the rest
 index Julia arrays and are 1-based.
 - `n_colors`         — number of colors
@@ -250,6 +245,9 @@ index Julia arrays and are 1-based.
 - `local_rows_1b`    — `local_rows_1b[c]`: corresponding 1-based owned-local
                        residual-row indices; used to read `(f1-f0)/h`.
 
+The three `_1b` fields are `Vector{Vector{Int}}`, like any Julia index. A GPU
+kernel that wants narrower indices converts them itself.
+
 !!! note "2-D DMDA STAR stencil only"
     Neighbor enumeration covers only `±x` and `±y` directions.  The ghost-local
     flat-index formula is `d + ix*dof + iy*dof*nx_g`.  For a 3-D DMDA:
@@ -262,6 +260,10 @@ function star_fd_coloring(da::DMDA{PetscLib, N}) where {PetscLib, N}
     N == 2 || throw(ArgumentError("star_fd_coloring needs a 2-D DMDA, got a $N-D one"))
     info(da).stencil_type == LibPETSc.DMDA_STENCIL_STAR || throw(ArgumentError(
         "star_fd_coloring needs a DMDA with a STAR stencil, got a BOX stencil"))
+    # A mirrored ghost stands for an interior point, which the ghost-local
+    # indices below cannot express
+    any(==(LibPETSc.DM_BOUNDARY_MIRROR), info(da).boundary_type) && throw(ArgumentError(
+        "star_fd_coloring does not support DM_BOUNDARY_MIRROR"))
     petsclib = getlib(PetscLib)
     CPetscInt = petsclib.PetscInt
 
@@ -291,6 +293,10 @@ function star_fd_coloring(da::DMDA{PetscLib, N}) where {PetscLib, N}
     ox_coo  = xs_da  - xsg_da   # ghost offset in x (grid nodes)
     oy_coo  = ys_da  - ysg_da   # ghost offset in y (grid nodes)
     n_local_dofs = nx_own * ny_own * dof_per_node
+    # On a periodic axis the ghost layout holds the wrapped neighbors, so a node
+    # at the edge of the domain has all four
+    px = da_info.boundary_type[1] == LibPETSc.DM_BOUNDARY_PERIODIC
+    py = da_info.boundary_type[2] == LibPETSc.DM_BOUNDARY_PERIODIC
 
     # col_colors_mat[d+1, ix_ghost+1, iy_ghost+1] → color of that ghost DOF
     col_colors_mat = reshape(col_colors_local, dof_per_node, nx_g_da, ny_g_da)
@@ -303,10 +309,10 @@ function star_fd_coloring(da::DMDA{PetscLib, N}) where {PetscLib, N}
     # by index rather than growing via push! (avoids O(nnz) realloc+copy work).
     # Each owned node contributes dof² entries per STAR neighbor it has.
     # Interior nodes have 5 neighbors (self + 4); boundary nodes have fewer.
-    nbr_left   = xs_da == 1  ? nx_own - 1 : nx_own   # columns with a left neighbor
-    nbr_right  = xe_da == mx ? nx_own - 1 : nx_own   # columns with a right neighbor
-    nbr_bottom = ys_da == 1  ? ny_own - 1 : ny_own   # rows with a bottom neighbor
-    nbr_top    = ye_da == my ? ny_own - 1 : ny_own   # rows with a top neighbor
+    nbr_left   = xs_da == 1  && !px ? nx_own - 1 : nx_own   # columns with a left neighbor
+    nbr_right  = xe_da == mx && !px ? nx_own - 1 : nx_own   # columns with a right neighbor
+    nbr_bottom = ys_da == 1  && !py ? ny_own - 1 : ny_own   # rows with a bottom neighbor
+    nbr_top    = ye_da == my && !py ? ny_own - 1 : ny_own   # rows with a top neighbor
     total_nbr_pairs = nx_own * ny_own +               # self
                       nbr_left   * ny_own +
                       nbr_right  * ny_own +
@@ -351,13 +357,13 @@ function star_fd_coloring(da::DMDA{PetscLib, N}) where {PetscLib, N}
         # self
         k = fill_nbr!(k, ix_gh, iy_gh, ix_ow, iy_ow, ix_gh, iy_gh)
         # left
-        ii > 1  && (k = fill_nbr!(k, ix_gh, iy_gh, ix_ow, iy_ow, ix_gh - 1, iy_gh))
+        (ii > 1  || px) && (k = fill_nbr!(k, ix_gh, iy_gh, ix_ow, iy_ow, ix_gh - 1, iy_gh))
         # right
-        ii < mx && (k = fill_nbr!(k, ix_gh, iy_gh, ix_ow, iy_ow, ix_gh + 1, iy_gh))
+        (ii < mx || px) && (k = fill_nbr!(k, ix_gh, iy_gh, ix_ow, iy_ow, ix_gh + 1, iy_gh))
         # bottom
-        jj > 1  && (k = fill_nbr!(k, ix_gh, iy_gh, ix_ow, iy_ow, ix_gh, iy_gh - 1))
+        (jj > 1  || py) && (k = fill_nbr!(k, ix_gh, iy_gh, ix_ow, iy_ow, ix_gh, iy_gh - 1))
         # top
-        jj < my && (k = fill_nbr!(k, ix_gh, iy_gh, ix_ow, iy_ow, ix_gh, iy_gh + 1))
+        (jj < my || py) && (k = fill_nbr!(k, ix_gh, iy_gh, ix_ow, iy_ow, ix_gh, iy_gh + 1))
     end
 
     # ── Per-color index arrays ────────────────────────────────────────────────
@@ -366,7 +372,7 @@ function star_fd_coloring(da::DMDA{PetscLib, N}) where {PetscLib, N}
     # owned DOFs re-indexed 1..n_local_dofs.  We convert owned-local → ghost-local
     # before looking up the color.
     hint_cols = max(1, n_local_dofs ÷ n_colors)
-    perturb_cols_1b = [sizehint!(Int32[], hint_cols) for _ in 1:n_colors]
+    perturb_cols_1b = [sizehint!(Int[], hint_cols) for _ in 1:n_colors]
     for p_local in 1:n_local_dofs
         p0      = p_local - 1
         d       = p0 % dof_per_node
@@ -375,16 +381,16 @@ function star_fd_coloring(da::DMDA{PetscLib, N}) where {PetscLib, N}
         k_ghost = d + (x_owned + ox_coo) * dof_per_node +
                       (y_owned + oy_coo) * dof_per_node * nx_g_da + 1
         c = Int(col_colors_local[k_ghost]) + 1
-        push!(perturb_cols_1b[c], Int32(p_local))
+        push!(perturb_cols_1b[c], p_local)
     end
 
     hint_coo = max(1, nnz_coo ÷ n_colors)
-    coo_idxs_1b   = [sizehint!(Int32[], hint_coo) for _ in 1:n_colors]
-    local_rows_1b = [sizehint!(Int32[], hint_coo) for _ in 1:n_colors]
+    coo_idxs_1b   = [sizehint!(Int[], hint_coo) for _ in 1:n_colors]
+    local_rows_1b = [sizehint!(Int[], hint_coo) for _ in 1:n_colors]
     for k in 1:nnz_coo
         c = Int(color_per_coo[k]) + 1
-        push!(coo_idxs_1b[c],   Int32(k))
-        push!(local_rows_1b[c], Int32(local_row_per_coo[k] + 1))
+        push!(coo_idxs_1b[c],   k)
+        push!(local_rows_1b[c], Int(local_row_per_coo[k]) + 1)
     end
 
     return (;
@@ -408,8 +414,8 @@ Get information about a DMDA.
 
 # Returns
 
-A `NamedTuple` with the following fields, all of them `N`-dimensional for an
-`N`-dimensional `DMDA` (docs/src/man/naming.md §12):
+A `NamedTuple` with the following fields; the tuple fields have `N` entries for
+an `N`-dimensional `DMDA`:
 - `dim`: Dimension of the `DMDA` (1, 2, or 3)
 - `global_size`: `NTuple{N,Int}` with the global dimensions in each direction
 - `procs`: `NTuple{N,Int}` with the number of MPI processes in each direction
@@ -417,10 +423,6 @@ A `NamedTuple` with the following fields, all of them `N`-dimensional for an
 - `stencil_width`: Width of the stencil
 - `boundary_type`: `NTuple{N,DMBoundaryType}` with the boundary type per direction
 - `stencil_type`: Stencil type, either `DMDA_STENCIL_STAR` or `DMDA_STENCIL_BOX`
-
-v0.4 reported the stencil width twice, as `s` and as `stencil_width`, spelled
-the dof count `dof` and the process grid `mpi_proc_size`, and padded every
-tuple to three entries. All four are gone; this is a break with no shim (§16).
 
 # External Links
 $(doc_external("DMDA/DMDAGetInfo"))
@@ -449,9 +451,9 @@ end
 Returns a `NamedTuple` with the global indices (excluding ghost points) of the
 `lower` and `upper` corners as well as the `size`.
 
-The result is dimension-correct (§12): `lower` and `upper` are
+The result is dimension-correct: `lower` and `upper` are
 `CartesianIndex{N}` and `size` is an `NTuple{N,Int}`, with no padding to three
-entries. This is a break with no shim (§16).
+entries.
 
 # External Links
 $(doc_external("DMDA/DMDAGetCorners"))
@@ -498,12 +500,11 @@ end
 
 Return the global size of the DM as an `NTuple{N,Int}`.
 
-v0.4 returned `(M, N, P)` with the unused dimensions padded to `1`; the result
-is now dimension-correct (§12), which is a break with no shim (§16).
+The result is dimension-correct: there is no padding to three entries.
 
 # External Links
 $(doc_external("DMDA/DMDAGetInfo"))
-$(doc_external("DMSTAG/DMStagGetGlobalSizes"))
+$(doc_external("DMStag/DMStagGetGlobalSizes"))
 """
 function Base.size(dm::DMDA{PetscLib, N}) where {PetscLib, N}
     _, M, Ny, P, _ = LibPETSc.DMDAGetInfo(PetscLib, dm)

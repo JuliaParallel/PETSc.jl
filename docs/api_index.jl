@@ -1,4 +1,4 @@
-# The C-name-to-Julia-name index page (docs/src/man/naming.md §15).
+# The C-name-to-Julia-name index page (docs/src/dev/conventions.md, "Docstrings").
 #
 # Renaming a thin wrapper costs discoverability: someone who knows
 # `PetscFECopyQuadrature` cannot grep for it once it is `copy_quadrature!`. Every
@@ -6,23 +6,18 @@
 # and this page is built from those entries at docs build time, so the lookup
 # table maintains itself and cannot drift from the docstrings.
 #
-# The page is generated, and `docs/src/man/api_index.md` is ignored by git.
+# The page is generated, and `docs/src/lowlevel/api_index.md` is ignored by git.
 
-const HIGH_LEVEL_SOURCES = [
-    "init.jl",
-    "vec.jl",
-    "mat.jl",
-    "options.jl",
-    "ts.jl",
-    "ksp.jl",
-    "snes.jl",
-    "dm.jl",
-    "sys.jl",
-    "dmda.jl",
-    "dmstag.jl",
-    "dmplex.jl",
-    "audit.jl",
-]
+# Every hand-written source file; `autowrapped/` is the generated layer, whose
+# docstrings name their own C function
+function high_level_sources(srcdir::AbstractString)
+    files = String[]
+    for (dir, _, names) in walkdir(srcdir)
+        "autowrapped" in splitpath(relpath(dir, srcdir)) && continue
+        append!(files, joinpath(dir, n) for n in names if endswith(n, ".jl"))
+    end
+    return sort!(files)
+end
 
 # `doc_external("DMSTAG/DMStagGetCorners")`, and the `_doc_external` alias the
 # generated layer uses.
@@ -42,9 +37,7 @@ follows it.
 """
 function collect_doc_external(srcdir::AbstractString)
     index = Dict{String, Vector{String}}()
-    for file in HIGH_LEVEL_SOURCES
-        path = joinpath(srcdir, file)
-        isfile(path) || continue
+    for path in high_level_sources(srcdir)
         lines = readlines(path)
         pending = String[]
         i = 1
@@ -115,6 +108,7 @@ function write_api_index(
     srcdir::AbstractString = normpath(joinpath(@__DIR__, "..", "src")),
 )
     index = collect_doc_external(srcdir)
+    isempty(index) && error("no `doc_external` entries found under $srcdir")
     rows = sort!(collect(index); by = p -> lowercase(last(split(first(p), '/'))))
 
     open(path, "w") do io
@@ -124,7 +118,7 @@ function write_api_index(
             io,
             """
             The high-level interface renames PETSc's C functions to Julia
-            conventions (see [the naming conventions](naming.md)), which costs
+            conventions (see the [API conventions](../dev/conventions.md)), which costs
             discoverability: someone who knows `PetscFECopyQuadrature` cannot
             grep for it once it is `copy_quadrature!`. This page is the lookup
             table in the other direction.

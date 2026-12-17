@@ -14,73 +14,42 @@ function Base.show(io::IO, v::AbstractPetscMat{PetscLib}) where {PetscLib}
     return nothing
 end
 
-"""
-    MatPtr(petsclib, ptr::CMat; own::Bool = false)
+# The REPL shows the handle, not the entries, which are one C call each
+Base.show(io::IO, ::MIME"text/plain", A::AbstractPetscMat) = show(io, A)
 
-Container type for a PETSc Mat that is just a raw pointer.
-
-If `own` is `true` a finalizer is set on the matrix, but only on a serial
-communicator, since `MatDestroy` is collective and a GC finalizer runs at an
-arbitrary point. If `own` is `false`, the default, the handle belongs to PETSc and `destroy!`
-is a no-op, leaving the wrapper usable.
-
-Calling `MatPtr` is deprecated and goes in v0.6: wrap a raw handle with
-[`PetscMat(petsclib, ptr; own)`](@ref LibPETSc.PetscMat(::PetscLibType, ::CMat)).
-"""
-mutable struct MatPtr{PetscLib} <:
-               AbstractPetscMat{PetscLib}
-    ptr::CMat
-    age::Int
-    own::Bool
-end
-function MatPtr(petsclib::PetscLibType, ptr::CMat; own::Bool = false)
-    @warn "MatPtr goes in v0.6: wrap a raw Mat with PetscMat(petsclib, ptr; own)" maxlog = 1
-    return mat_from_ptr(petsclib, ptr, own)
-end
+# `==` on matrices compares entries, which can change
+Base.hash(::AbstractPetscMat, ::UInt) = throw(ArgumentError(
+    "a PETSc matrix has no hash: `==` compares its entries, which can change. " *
+    "Key a Dict by the handle with an IdDict instead."
+))
 
 function mat_from_ptr(petsclib::PetscLib, ptr::CMat, own::Bool) where {PetscLib <: PetscLibType}
-    m = MatPtr{PetscLib}(ptr, petsclib.age, own)
+    m = LibPETSc.PetscMat{PetscLib}(ptr, petsclib.age; own)
     # Short-circuits on a borrowed handle, which is the hot path: callbacks wrap
     # PETSc-owned matrices on every invocation and never need the communicator.
-    if own && MPI.Comm_size(LibPETSc.PetscObjectGetComm(getlib(PetscLib), m)) == 1
-        finalizer(destroy!, m)
-    end
+    own && finalize_if_serial!(m)
     return m
 end
-MatPtr(::Type{PetscLib}, x...; kwargs...) where {PetscLib <: PetscLibType} =
-    MatPtr(getlib(PetscLib), x...; kwargs...)
-
 """
     PetscMat(petsclib, ptr::CMat; own::Bool = false)
 
 Wrap a raw PETSc `Mat` handle.
 
-`own = false` is the borrowed case of docs/src/man/naming.md §3.3: no finalizer
-is attached and `destroy!` is a no-op. The result is a [`MatPtr`](@ref), the
-wrapper type that carries the ownership flag.
+`own = false`, the default, borrows the handle: no
+finalizer is attached and `destroy!` is a no-op. With `own = true` a finalizer
+is attached, but only on a serial communicator, since `MatDestroy` is collective
+and a GC finalizer runs at an arbitrary point.
 """
 LibPETSc.PetscMat(petsclib::PetscLibType, ptr::CMat; own::Bool = false) =
     mat_from_ptr(petsclib, ptr, own)
 
-Base.size(m::AbstractPetscMat{PetscLib}) where {PetscLib} = LibPETSc.MatGetSize(PetscLib,m)
-Base.length(m::AbstractPetscMat{PetscLib}) where {PetscLib} = prod(size(m))
-Base.ndims(::Type{<:AbstractPetscMat}) = 2
-Base.ndims(m::AbstractPetscMat) = ndims(typeof(m))
-
-# As for any matrix: the global size along dimensions 1 and 2, and 1 beyond them
-function Base.size(m::AbstractPetscMat, d::Integer)
-    d >= 1 || throw(ArgumentError("dimension must be ≥ 1, got $d"))
-    return d <= 2 ? Int(size(m)[d]) : 1
-end
-Base.axes(m::AbstractPetscMat) = map(Base.OneTo, size(m))
-Base.axes(m::AbstractPetscMat, d::Integer) = Base.OneTo(size(m, d))
+# Global size, as `Int`s, like any `AbstractMatrix`
+Base.size(m::AbstractPetscMat{PetscLib}) where {PetscLib} = map(Int, LibPETSc.MatGetSize(PetscLib, m))
 """
     type_name(A::AbstractPetscMat)
 
 The name PETSc knows this matrix's implementation by, as a `Symbol`
-(`:seqaij`, `:mpiaij`, …), or `nothing` when the matrix has no type yet
-(docs/src/man/naming.md §3.1). v0.4 answered with a `String`, using the
-sentinel `"(not set)"`; that is a break with no shim (§16).
+(`:seqaij`, `:mpiaij`, …), or `nothing` when the matrix has no type yet.
 
 # External Links
 $(doc_external("Mat/MatGetType"))
@@ -110,12 +79,8 @@ format. `comm` defaults to `MPI.COMM_SELF`.
 
 By default the entries are copied into storage PETSc allocates. With
 `with_arrays = true` the CSR arrays converted from `S` are handed to PETSc and
-borrowed rather than copied, which is what v0.4's `MatSeqAIJWithArrays` did; the
+borrowed rather than copied; the
 arrays are kept alive for as long as the matrix.
-
-Replaces v0.4's `MatCreateSeqAIJ`: construction goes through the type
-(docs/src/man/naming.md §5.1). The unrelated `MatSeqAIJ`, which allocated from
-sizes, is now `PetscMat(petsclib, m, n, nnz)`.
 
 # External Links
 $(doc_external("Mat/MatCreateSeqAIJ"))
@@ -135,33 +100,13 @@ function LibPETSc.PetscMat(
     with_arrays && return mat_seqaij_with_arrays(petsclib, comm, S)
 
     PetscInt = petsclib.PetscInt
-
-    # Set values from sparse matrix into PETSc Mat
     m, n = size(S)
-    
-    # Calculate non-zeros per row
-    nnz = zeros(PetscInt, m)
-
-    for r in S.rowval
-        nnz[r] += 1
-    end
-    M = LibPETSc.MatCreateSeqAIJ(petsclib, comm, 
-                PetscInt(m), 
-                PetscInt(n), 
-                PetscInt(0), nnz)
-
-    for j in 1:n
-        for ii in S.colptr[j]:(S.colptr[j + 1] - 1)
-            i = S.rowval[ii]
-            M[i, j] = S.nzval[ii]
-        end
-    end
+    rowptr, colval, nzval = csr_from_csc(petsclib, S)
+    M = LibPETSc.MatCreateSeqAIJ(petsclib, comm, PetscInt(m), PetscInt(n), PetscInt(0), diff(rowptr))
+    # One call copies the pattern and the values
+    LibPETSc.MatSeqAIJSetPreallocationCSR(petsclib, M, rowptr, colval, nzval)
     assemble!(M)
-    # The garbage collector can only destroy it when no other rank takes part
-    if MPI.Comm_size(comm) == 1
-        finalizer(destroy!, M)
-    end
-    return M
+    return own_serial!(M, comm)
 end
 
 """
@@ -212,9 +157,7 @@ function LibPETSc.PetscMat(
                 PetscInt(0), PetscInt.(nonzeros))    
     end
 
-    finalizer(destroy!, mat)
-
-    return mat
+    return own_serial!(mat, comm)
 end
 
 """
@@ -225,9 +168,6 @@ PETSc dense array. This wraps a Julia `Matrix{PetscScalar}` object.
 PETSc uses the memory of `A` as its storage, so `A` must be a `Matrix` of exactly the
 library's scalar type; anything else throws an `ArgumentError`. To start from another
 array, convert it first: `PetscMat(petsclib, Matrix{PetscScalar}(B))`.
-
-Replaces v0.4's `MatSeqDense`: construction goes through the type
-(docs/src/man/naming.md §5.1).
 
 # External Links
 $(doc_external("Mat/MatCreateSeqDense"))
@@ -251,9 +191,7 @@ function LibPETSc.PetscMat(
     data = vec(A)
     mat = LibPETSc.MatCreateSeqDense(petsclib, comm, PetscInt(size(A, 1)), PetscInt(size(A, 2)), data)
     keep_alive!(mat, data)
-
-    finalizer(destroy!, mat)
-    return mat
+    return own_serial!(mat, comm)
 end
 
 """
@@ -261,11 +199,11 @@ end
 
 An empty PETSc matrix of the given size.
 
-`type` is the PETSc implementation name as a `Symbol`
-(docs/src/man/naming.md §3.1): `:seqaij` (the default) preallocates nothing,
-`:seqdense` (spelled `:dense` as well) allocates the dense storage. Flavour is a
+`type` is the PETSc implementation name as a `Symbol`:
+`:seqaij` (the default) preallocates nothing,
+`:seqdense` (spelled `:dense` as well) allocates the dense storage. The type is a
 keyword rather than a type parameter because it only affects construction, and
-every variant returns a `PetscMat` (§9).
+every variant returns a `PetscMat`.
 
 # External Links
 $(doc_external("Mat/MatCreateSeqAIJ"))
@@ -289,8 +227,7 @@ function LibPETSc.PetscMat(
             PetscInt(num_cols),
             C_NULL,
         )
-        finalizer(destroy!, mat)
-        return mat
+        return own_serial!(mat, comm)
     elseif type === :seqaij || type === :aij
         return LibPETSc.PetscMat(petsclib, num_rows, num_cols, 0)
     else
@@ -323,7 +260,7 @@ end
 
 
 """
-    setup!(mat::AbstractMat)
+    setup!(mat::PetscMat)
 
 Set up the interal data for `mat`
 
@@ -395,15 +332,12 @@ Arrays that are already `Vector`s of the library's integer and scalar types are
 borrowed rather than copied; 
 any other vector (another element type, a view, an offset array) is copied once.
 
-`rowptr` and `colval` are 0-based, PETSc's own base for bulk index arrays
-(docs/src/man/naming.md §12.1). The number of rows is `length(rowptr) - 1`;
+`rowptr` and `colval` are 0-based, PETSc's own base for bulk index arrays.
+The number of rows is `length(rowptr) - 1`;
 `ncols` defaults to one past the largest column index.
 
 The matrix keeps the arrays alive for as long as it exists, including when a
 solver still holds it after `destroy!` on this handle.
-
-Replaces v0.4's `MatSeqAIJWithArrays`, which took a `SparseMatrixCSC` and so
-could not be told apart from `MatCreateSeqAIJ` (docs/src/man/naming.md §6).
 
 # External Links
 $(doc_external("Mat/MatCreateSeqAIJWithArrays"))
@@ -413,17 +347,9 @@ function LibPETSc.PetscMat(
     rowptr::AbstractVector{<:Integer},
     colval::AbstractVector{<:Integer},
     nzval::AbstractVector;
-    comm = nothing,
     kwargs...,
 )
-    # TODO: remove the `comm` keyword in v0.6 with the other 0.5 deprecations.
-    if comm === nothing
-        comm = MPI.COMM_SELF
-    else
-        @warn "PetscMat(petsclib, rowptr, colval, nzval; comm) is deprecated, " *
-              "use PetscMat(petsclib, comm, rowptr, colval, nzval)" maxlog = 1
-    end
-    return LibPETSc.PetscMat(petsclib, comm, rowptr, colval, nzval; kwargs...)
+    return LibPETSc.PetscMat(petsclib, MPI.COMM_SELF, rowptr, colval, nzval; kwargs...)
 end
 
 function LibPETSc.PetscMat(
@@ -453,18 +379,14 @@ function LibPETSc.PetscMat(
     )
 
     keep_alive!(mat, (row_ptr, col_idx, values))
-    # The garbage collector can only destroy it when no other rank takes part
-    if MPI.Comm_size(comm) == 1
-        finalizer(destroy!, mat)
-    end
-    return mat
+    return own_serial!(mat, comm)
 end
 
 """
     mat_seqaij_with_arrays(petsclib, comm, A::SparseMatrixCSC)
 
-The v0.4 `MatSeqAIJWithArrays` body, kept for its deprecation shim: converts
-`A` to CSR and hands the arrays to the `PetscMat` constructor.
+Convert `A` to CSR and hand the arrays to the CSR `PetscMat` constructor, which
+borrows them. The body of `PetscMat(petsclib, comm, A; with_arrays = true)`.
 """
 function mat_seqaij_with_arrays(petsclib::PetscLibType, comm, A::SparseMatrixCSC)
     rowptr, colval, nzval = csr_from_csc(petsclib, A)
@@ -493,10 +415,7 @@ The range of row indices owned by this processor, assuming that the `mat` is
 laid out with the first `n1` rows on the first processor, next `n2` rows on the
 second, etc. For certain parallel layouts this range may not be well defined.
 
-The range is **1-based**, always: an index into Julia data is 1-based
-(docs/src/man/naming.md §12.1). v0.4 took `base_one::Bool` positionally and
-made the convention a runtime choice; `ownership_range(A, false)` warns in
-v0.5 and is a `MethodError` in v0.6.
+The range is **1-based**, always: an index into Julia data is 1-based.
 
 !!! note
 
@@ -506,7 +425,7 @@ v0.5 and is a `MethodError` in v0.6.
 $(doc_external("Mat/MatGetOwnershipRange"))
 """
 function ownership_range(mat::AbstractPetscMat{PetscLib}) where {PetscLib}
-    PetscInt = PetscLib.PetscInt
+    PetscInt = inttype(PetscLib)
     # The wrapper returns two plain integers, not `Ref`s.
     r_lo, r_hi = LibPETSc.MatGetOwnershipRange(PetscLib, mat)
     return (r_lo + PetscInt(1)):r_hi

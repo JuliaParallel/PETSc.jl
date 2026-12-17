@@ -1,5 +1,4 @@
-# these are julia-specific PETSc functions, which makes PETSc a bit easier to use
-# a (nearly) full wrapper is in wrapping/
+# The generated wrappers are in src/autowrapped/.
 
 # Custom display for REPL
 function Base.show(io::IO, v::AbstractPetscVec{PetscLib}) where {PetscLib}
@@ -24,51 +23,26 @@ function Base.show(io::IO, v::AbstractPetscVec{PetscLib}) where {PetscLib}
     return nothing
 end
 
-"""
-    VecPtr(petsclib, ptr::CVec; own::Bool = false)
-
-Container type for a PETSc Vec that is just a raw pointer.
-
-If `own` is `true` a finalizer is set on the vector, but only on a serial
-communicator, since `VecDestroy` is collective and a GC finalizer runs at an
-arbitrary point. If `own` is `false`, the default, the handle belongs to PETSc and `destroy!`
-is a no-op, leaving the wrapper usable.
-
-Calling `VecPtr` is deprecated and goes in v0.6: wrap a raw handle with
-[`PetscVec(petsclib, ptr; own)`](@ref LibPETSc.PetscVec(::PetscLibType, ::CVec)).
-"""
-mutable struct VecPtr{PetscLib} <:
-               AbstractPetscVec{PetscLib}
-    ptr::CVec
-    age::Int
-    own::Bool
-end
-function VecPtr(petsclib::PetscLibType, ptr::CVec; own::Bool = false)
-    @warn "VecPtr goes in v0.6: wrap a raw Vec with PetscVec(petsclib, ptr; own)" maxlog = 1
-    return vec_from_ptr(petsclib, ptr, own)
-end
+# The REPL shows the handle, not the entries, which are one C call each
+Base.show(io::IO, ::MIME"text/plain", v::AbstractPetscVec) = show(io, v)
 
 function vec_from_ptr(petsclib::PetscLib, ptr::CVec, own::Bool) where {PetscLib <: PetscLibType}
-    v = VecPtr{PetscLib}(ptr, petsclib.age, own)
+    v = LibPETSc.PetscVec{PetscLib}(ptr, petsclib.age; own)
     # Short-circuits on a borrowed handle, which is the hot path: callbacks wrap
     # PETSc-owned vectors on every invocation and never need the communicator.
-    if own && MPI.Comm_size(LibPETSc.PetscObjectGetComm(getlib(PetscLib), v)) == 1
-        finalizer(destroy!, v)
-    end
+    own && finalize_if_serial!(v)
     return v
 end
-VecPtr(::Type{PetscLib}, x...; kwargs...) where {PetscLib <: PetscLibType} =
-    VecPtr(getlib(PetscLib), x...; kwargs...)
-
 
 """
     PetscVec(petsclib, ptr::CVec; own::Bool = false)
 
 Wrap a raw PETSc `Vec` handle.
 
-`own = false` is the borrowed case of docs/src/man/naming.md §3.3: no finalizer
-is attached and `destroy!` is a no-op. The result is a [`VecPtr`](@ref), the
-wrapper type that carries the ownership flag.
+`own = false`, the default, borrows the handle: no
+finalizer is attached and `destroy!` is a no-op. With `own = true` a finalizer
+is attached, but only on a serial communicator, since `VecDestroy` is collective
+and a GC finalizer runs at an arbitrary point.
 """
 LibPETSc.PetscVec(petsclib::PetscLibType, ptr::CVec; own::Bool = false) =
     vec_from_ptr(petsclib, ptr, own)
@@ -80,7 +54,7 @@ The plain `PetscVec` handle behind any high-level vector wrapper, borrowed from
 `v`: `destroy!` on it does nothing (see [`owns`](@ref)).
 
 The autowrapped `*AndMemType` routines are typed `x::PetscVec`, while
-`AbstractPetscVec` also covers [`VecPtr`](@ref); this converts transparently.
+`AbstractPetscVec` covers every wrapper; this converts transparently.
 """
 LibPETSc.PetscVec(v::AbstractPetscVec{PetscLib}) where {PetscLib} =
     LibPETSc.PetscVec{PetscLib}(v.ptr, v.age; own = false)
@@ -91,9 +65,6 @@ LibPETSc.PetscVec(v::AbstractPetscVec{PetscLib}) where {PetscLib} =
 A standard, sequentially-stored serial PETSc vector for `petsclib.PetscScalar`
 of length `n`.
 
-Replaces v0.4's `VecSeq`: construction goes through the type
-(docs/src/man/naming.md §5.1).
-
 # External Links
 $(doc_external("Vec/VecCreateSeq"))
 """
@@ -102,8 +73,7 @@ function LibPETSc.PetscVec(petsclib::PetscLib, n::Integer) where {PetscLib <: Pe
     check_initialized(petsclib)
     PetscInt = petsclib.PetscInt
     v = LibPETSc.VecCreateSeq(petsclib, comm, PetscInt(n))
-    finalizer(destroy!, v)
-    return v
+    return own_serial!(v, comm)
 end
 
 """
@@ -127,15 +97,12 @@ function LibPETSc.PetscVec(
     check_initialized(petsclib)
     PetscInt = petsclib.PetscInt
     v = LibPETSc.VecCreateMPI(petsclib, comm, PetscInt(local_size), PetscInt(n))
-    if MPI.Comm_size(comm) == 1
-        finalizer(destroy!, v)
-    end
-    return v
+    return own_serial!(v, comm)
 end
 
 
 """
-    PetscVec(petsclib, v::Vector)
+    PetscVec(petsclib, v::Vector; blocksize = 1)
 
 A standard, sequentially-stored serial PETSc vector, wrapping the Julia vector
 `v`.
@@ -153,25 +120,8 @@ performed automatically
 # External Links
 $(doc_external("Vec/VecCreateSeqWithArray"))
 """
-function LibPETSc.PetscVec(
-    petsclib::PetscLib,
-    array::Vector{PetscScalar};
-    blocksize = 1,
-) where {PetscLib <: PetscLibType, PetscScalar}
-    comm = MPI.COMM_SELF
-    check_initialized(petsclib)
-    PetscScalar === petsclib.PetscScalar || throw(
-        ArgumentError(
-            "array has element type $PetscScalar, " *
-            "but the library uses $(petsclib.PetscScalar)",
-        ),
-    )
-    PetscInt = petsclib.PetscInt
-    v = seq_vec_with_array(petsclib, comm, PetscInt(blocksize), PetscInt(length(array)), array)
-    keep_alive!(v, array)
-    finalizer(destroy!, v)
-    return v
-end
+LibPETSc.PetscVec(petsclib::PetscLibType, array::Vector; blocksize = 1) =
+    LibPETSc.PetscVec(petsclib, MPI.COMM_SELF, array; blocksize)
 
 
 # A sequential Vec on the Julia array `array`, without a copy. PETSc starts it at
@@ -188,8 +138,7 @@ end
     type_name(v::AbstractPetscVec)
 
 The name PETSc knows this vector's implementation by, as a `Symbol` (`:seq`,
-`:mpi`, …), or `nothing` when no type has been set yet (docs/src/man/naming.md
-§3.1). v0.4 answered with a `String`; that is a break with no shim (§16).
+`:mpi`, …), or `nothing` when no type has been set yet.
 
 # External Links
 $(doc_external("Vec/VecGetType"))
@@ -211,7 +160,7 @@ function set_type!(v::AbstractPetscVec{PetscLib}, type::Symbol) where {PetscLib}
 end
 
 """
-    assemble!(A::PetscVec) 
+    assemble!(A::AbstractPetscVec)
 
 Assembles a PETSc vector after setting values.
 """
@@ -239,29 +188,30 @@ destroy!(m::AbstractPetscVec{PetscLib}) where {PetscLib} =
     destroy_handle!(LibPETSc.VecDestroy, m, PetscLib)
 
 """
-    v = PetscVec(petsclib, comm, array::Vector)
+    v = PetscVec(petsclib, comm, array::Vector; blocksize = 1)
 
-Creates a sequential PETSc vector on the communicator `comm` that uses `array` as its
+Creates a sequential PETSc vector on the communicator `comm`, which must have one
+rank, that uses `array` as its
 storage and keeps it alive. The element type of `array` must be the library's scalar
 type, which throws an `ArgumentError` otherwise: PETSc reads the memory as it is.
 
 # External Links
 $(doc_external("Vec/VecCreateSeqWithArray"))
 """
-function LibPETSc.PetscVec(petsclib::PetscLib, comm, x::Vector) where {PetscLib <: PetscLibType}
+function LibPETSc.PetscVec(petsclib::PetscLibType, comm::MPI.Comm, x::Vector; blocksize = 1)
     check_initialized(petsclib)
     eltype(x) === petsclib.PetscScalar || throw(
         ArgumentError(
             "array has element type $(eltype(x)), but the library uses $(petsclib.PetscScalar)",
         ),
     )
+    MPI.Comm_size(comm) == 1 || throw(ArgumentError(
+        "a PetscVec on a Julia array is sequential: its communicator must have one rank, " *
+        "this one has $(MPI.Comm_size(comm))"))
     PetscInt = petsclib.PetscInt
-
-    v = seq_vec_with_array(petsclib, comm, PetscInt(1), PetscInt(length(x)), x)
+    v = seq_vec_with_array(petsclib, comm, PetscInt(blocksize), PetscInt(length(x)), x)
     keep_alive!(v, x)
-    finalizer(destroy!, v)
-
-    return v
+    return own_serial!(v, comm)
 end
 
 
@@ -274,10 +224,7 @@ out with the first `n1` elements on the first processor, next `n2` elements on
 the second, etc. For certain parallel layouts this range may not be well
 defined.
 
-The range is **1-based**, always: an index into Julia data is 1-based
-(docs/src/man/naming.md §12.1). v0.4 took `base_one::Bool` positionally and
-made the convention a runtime choice; `ownership_range(v, false)` warns in
-v0.5 and is a `MethodError` in v0.6.
+The range is **1-based**, always: an index into Julia data is 1-based.
 
 !!! note
 
@@ -287,7 +234,7 @@ v0.5 and is a `MethodError` in v0.6.
 $(doc_external("Vec/VecGetOwnershipRange"))
 """
 function ownership_range(vec::AbstractPetscVec{PetscLib}) where {PetscLib}
-    PetscInt = PetscLib.PetscInt
+    PetscInt = inttype(PetscLib)
     # The wrapper returns two plain integers, not `Ref`s.
     r_lo, r_hi = LibPETSc.VecGetOwnershipRange(PetscLib, vec)
     return (r_lo + PetscInt(1)):r_hi

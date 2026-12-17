@@ -32,9 +32,9 @@ function set_values!(
     T = inttype(PetscLib)
     LibPETSc.DMStagMatSetValuesStencil(
         getlib(PetscLib), dm, J,
-        T(length(rows)), stencil_vector(rows),
-        T(length(cols)), stencil_vector(cols),
-        value_vector(PetscLib, vals), mode,
+        T(length(rows)), c_prefix(LibPETSc.DMStagStencil, rows),
+        T(length(cols)), c_prefix(LibPETSc.DMStagStencil, cols),
+        c_prefix(scalartype(PetscLib), vals), mode,
     )
     return J
 end
@@ -61,7 +61,7 @@ function set_values!(
     )
     LibPETSc.DMStagVecSetValuesStencil(
         getlib(PetscLib), dm, v, inttype(PetscLib)(length(positions)),
-        stencil_vector(positions), value_vector(PetscLib, vals), mode,
+        c_prefix(LibPETSc.DMStagStencil, positions), c_prefix(scalartype(PetscLib), vals), mode,
     )
     return v
 end
@@ -77,33 +77,46 @@ $(doc_external("DMStag/DMStagStencilToIndexLocal"))
 """
 function zero_rows_local!(
     J::AbstractPetscMat{PetscLib},
-    dm::DMStag{PetscLib, N},
+    dm::DMStag{PetscLib},
     rows::AbstractVector{LibPETSc.DMStagStencil};
     diag = 1,
     x = nothing,
     b = nothing,
-) where {PetscLib, N}
-    T = inttype(PetscLib)
-    rows_0b = LibPETSc.DMStagStencilToIndexLocal(
-        getlib(PetscLib), dm, T(N), T(length(rows)), stencil_vector(rows),
-    )
-    return zero_rows_local!(J, rows_0b; diag, x, b)
+) where {PetscLib}
+    return zero_rows_local!(J, stencil_local_0b(dm, rows); diag, x, b)
 end
 
-# The C calls take a `Vector` and a count, so a `Vector` passes as it is, and so does
-# the parent of a prefix view `view(buf, 1:n)`, the count being `n`. Any other vector
-# is copied into one.
-const PrefixView{T} = SubArray{T, 1, Vector{T}, Tuple{UnitRange{Int}}, true}
+"""
+    set_preallocation_coo_local!(A::AbstractPetscMat, dm::DMStag, rows, cols)
 
-stencil_vector(v::Vector{LibPETSc.DMStagStencil}) = v
-stencil_vector(v::PrefixView{LibPETSc.DMStagStencil}) =
-    first(parentindices(v)[1]) == 1 ? parent(v) : collect(v)
-stencil_vector(v::AbstractVector{LibPETSc.DMStagStencil}) = collect(v)
+[`set_preallocation_coo_local!`](@ref) with the entries given as stencils of `dm`,
+which `A` was created from: entry `k` is at row `rows[k]` and column `cols[k]`.
+Fill it with [`set_values_coo!`](@ref). Collective. Returns `A`.
 
-value_vector(::Type{PetscLib}, v::Vector) where {PetscLib} =
-    eltype(v) === scalartype(PetscLib) ? v : Vector{scalartype(PetscLib)}(v)
-value_vector(::Type{PetscLib}, v::PrefixView) where {PetscLib} =
-    eltype(v) === scalartype(PetscLib) && first(parentindices(v)[1]) == 1 ? parent(v) :
-    Vector{scalartype(PetscLib)}(v)
-value_vector(::Type{PetscLib}, v::AbstractVector) where {PetscLib} =
-    Vector{scalartype(PetscLib)}(v)
+# External Links
+$(doc_external("DMStag/DMStagStencilToIndexLocal"))
+$(doc_external("Mat/MatSetPreallocationCOOLocal"))
+"""
+function set_preallocation_coo_local!(
+    A::AbstractPetscMat{PetscLib},
+    dm::DMStag{PetscLib},
+    rows::AbstractVector{LibPETSc.DMStagStencil},
+    cols::AbstractVector{LibPETSc.DMStagStencil},
+) where {PetscLib}
+    length(rows) == length(cols) || throw(DimensionMismatch(
+        "COO preallocation needs as many column stencils as row stencils, " *
+        "got $(length(rows)) rows and $(length(cols)) columns",
+    ))
+    return set_preallocation_coo_local!(A, stencil_local_0b(dm, rows), stencil_local_0b(dm, cols))
+end
+
+# The 0-based local (ghosted) indices of the stencils of `dm`
+function stencil_local_0b(
+    dm::DMStag{PetscLib, N}, stencils::AbstractVector{LibPETSc.DMStagStencil},
+) where {PetscLib, N}
+    T = inttype(PetscLib)
+    return LibPETSc.DMStagStencilToIndexLocal(
+        getlib(PetscLib), dm, T(N), T(length(stencils)),
+        c_prefix(LibPETSc.DMStagStencil, stencils),
+    )
+end

@@ -31,7 +31,8 @@ function doc_borrowed()
 !!! note "Borrowed handle"
     The returned object is owned by the object it was asked of, not by the
     caller: it carries no finalizer and must not be destroyed. `destroy!` on it
-    is a no-op ([`owns`](@ref)).
+    is a no-op ([`owns`](@ref)). It dies with its owner, so keep a reference to
+    the owner for as long as you use the returned object.
 """
 end
 
@@ -44,7 +45,7 @@ lives, what its return value means and where an exception comes out.
 """
 function doc_callback(returns::AbstractString = "")
     ret = isempty(returns) ?
-        "its return value is ignored, except that a nonzero `Integer` still fails the call and warns until v0.6" :
+        "its return value is ignored" :
         returns
 """
 !!! note "Callback"
@@ -56,8 +57,8 @@ function doc_callback(returns::AbstractString = "")
 end
 
 # `_doc_external` is interpolated into several thousand docstrings in
-# src/autowrapped/, which the generator in wrapping/ emits verbatim. Keeping the
-# old spelling as an alias leaves those files untouched by the rename.
+# src/autowrapped/, which the generator in wrapping/ emits verbatim. The alias
+# keeps that spelling working without regenerating them.
 const _doc_external = doc_external
 
 include("LibPETSc.jl")
@@ -76,11 +77,9 @@ import .LibPETSc: AbstractPC, CPC, PC
 import .LibPETSc: AbstractSNES, CSNES, SNES
 import .LibPETSc: AbstractTS, CTS, TS
 
-# Only types, construction entry points and `petsclibs` are exported (§13); every
-# verb and accessor stays qualified. The v0.4 list exported twelve functions and
-# no types at all; those names are still reachable qualified (`PETSc.set_library!`)
-# and, where they were renamed, through the shims in src/deprecations.jl. The rest
-# of the API is marked with `public` in src/public_names.jl (§13.1).
+# Only types, construction entry points and `petsclibs` are exported; every
+# verb and accessor stays qualified (`PETSc.set_library!`). The rest of the API is
+# marked with `public` in src/public_names.jl.
 export LibPETSc
 export DMDA, DMStag, DMPlex
 export PetscVec, PetscMat, PetscOptions
@@ -144,15 +143,12 @@ include("ksp/ksp.jl")
 include("ksp/pc.jl")
 include("snes/snes.jl")
 include("ts/ts.jl")
+include("ts/callbacks.jl")
 include("tao/tao.jl")
 
 # After the solvers, whose imports it dispatches on
 include("core/convergence.jl")    # ConvergenceError and the `check` keyword of solve!
 
-include("audit_names.jl")   # generated from scripts/renames.jl
-include("audit.jl")
-
-include("deprecations.jl")  # generated from scripts/renames.jl
 include("public_names.jl")  # generated from scripts/renames.jl
 
 end

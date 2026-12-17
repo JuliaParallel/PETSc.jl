@@ -49,40 +49,62 @@ PetscReal = Float64
 mutable struct _n_ISColoring end
 const ISColoring = Ptr{_n_ISColoring}
 
+# `destroy!` sets `age = -1`. Handing a destroyed handle to C would pass PETSc a
+# null pointer, and the shipped PETSc has no debug checks, so that crashes with
+# signal 11. A null handle that was never destroyed (`age >= 0`) is still a valid
+# argument meaning "no object". A handle made before the last initialize or
+# finalize of its library (`age` differs from the library's) holds a pointer into
+# freed memory, so it is refused the same way.
+@noinline throw_destroyed(v) =
+    throw(ArgumentError("this $(nameof(typeof(v))) was destroyed, or made before the last initialize or finalize; it cannot be passed to PETSc"))
+# A null handle that was never destroyed is refused where PETSc requires an object
+# (rules/args_required.toml): the optimized PETSc_jll would crash on it.
+@noinline throw_null_handle(v, f, arg) = v.age < 0 ? throw_destroyed(v) :
+    throw(ArgumentError("$f needs a $(nameof(typeof(v))) for `$arg`, got one with a null pointer (never created, or an empty handle)"))
+@inline library_age(::Type{T}) where {T} = getlib(T.parameters[1]).age
+@inline live_ptr(v) = (v.age < 0 || (v.ptr != C_NULL && v.age != library_age(typeof(v)))) ? throw_destroyed(v) : v.ptr
+
 # ----- Custom Julia struct for PETSc Vec -----
 const CVec = Ptr{Cvoid}
-abstract type AbstractPetscVec{T} end
-mutable struct PetscVec{PetscLib} <: AbstractPetscVec{PetscLib}
+# A Vec is an `AbstractVector` of its library's scalar type. That type is a second
+# parameter because a supertype can't be computed from `PetscLib`; the constructor
+# fills it in, so it always matches.
+abstract type AbstractPetscVec{PetscLib, T} <: AbstractVector{T} end
+mutable struct PetscVec{PetscLib, T} <: AbstractPetscVec{PetscLib, T}
     ptr::CVec
     age::Int
     own::Bool
 
-    PetscVec{PetscLib}(ptr::CVec = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    PetscVec{PetscLib}(ptr::CVec = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} =
+        new{PetscLib, scalartype(PetscLib)}(ptr, age, own)
 end
 
 # Convenience constructor from petsclib instance
 PetscVec(lib::PetscLib) where {PetscLib} = PetscVec{PetscLib}(C_NULL, lib.age)
 PetscVec(ptr::CVec, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = PetscVec{PetscLib}(ptr, age; own)
-Base.convert(::Type{CVec}, v::AbstractPetscVec) = v.ptr
-Base.unsafe_convert(::Type{CVec}, v::AbstractPetscVec) = v.ptr
+Base.convert(::Type{CVec}, v::AbstractPetscVec) = live_ptr(v)
+Base.unsafe_convert(::Type{CVec}, v::AbstractPetscVec) = live_ptr(v)
 # ------------------------------------------------------
 
 # ----- Custom Julia struct for PETSc Mat -----
 const CMat = Ptr{Cvoid}
-abstract type AbstractPetscMat{T} end
-mutable struct PetscMat{PetscLib} <: AbstractPetscMat{PetscLib}
+# A Mat is an `AbstractMatrix` of its library's scalar type; the second parameter
+# is filled in by the constructor, as for a Vec
+abstract type AbstractPetscMat{PetscLib, T} <: AbstractMatrix{T} end
+mutable struct PetscMat{PetscLib, T} <: AbstractPetscMat{PetscLib, T}
     ptr::CMat
     age::Int
     own::Bool
 
-    PetscMat{PetscLib}(ptr::CMat = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    PetscMat{PetscLib}(ptr::CMat = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} =
+        new{PetscLib, scalartype(PetscLib)}(ptr, age, own)
 end
 
 # Convenience constructor from petsclib instance
 PetscMat(lib::PetscLib) where {PetscLib} = PetscMat{PetscLib}(C_NULL, lib.age)
 PetscMat(ptr::CMat, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = PetscMat{PetscLib}(ptr, age; own)
-Base.convert(::Type{CMat}, v::AbstractPetscMat) = v.ptr
-Base.unsafe_convert(::Type{CMat}, v::AbstractPetscMat) = v.ptr
+Base.convert(::Type{CMat}, v::AbstractPetscMat) = live_ptr(v)
+Base.unsafe_convert(::Type{CMat}, v::AbstractPetscMat) = live_ptr(v)
 # ------------------------------------------------------
 
 # ----- Custom Julia struct for PETSc KSP -----
@@ -95,14 +117,14 @@ mutable struct KSP{PetscLib} <: AbstractKSP{PetscLib}
     age::Int
     own::Bool
 
-    KSP{PetscLib}(ptr::CKSP = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    KSP{PetscLib}(ptr::CKSP = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
 end
 
 # Convenience constructor from petsclib instance
 KSP(lib::PetscLib) where {PetscLib} = KSP{PetscLib}(C_NULL, lib.age)
 KSP(ptr::CKSP, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = KSP{PetscLib}(ptr, age; own)
-Base.convert(::Type{CKSP}, v::AbstractKSP) = v.ptr
-Base.unsafe_convert(::Type{CKSP}, v::AbstractKSP) = v.ptr
+Base.convert(::Type{CKSP}, v::AbstractKSP) = live_ptr(v)
+Base.unsafe_convert(::Type{CKSP}, v::AbstractKSP) = live_ptr(v)
 # ------------------------------------------------------
 
 # ----- Custom Julia struct for PETSc PC -----
@@ -113,13 +135,13 @@ mutable struct PC{PetscLib} <: AbstractPC{PetscLib}
     age::Int
     own::Bool
 
-    PC{PetscLib}(ptr::CPC = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    PC{PetscLib}(ptr::CPC = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
 end
 
 PC(lib::PetscLib) where {PetscLib} = PC{PetscLib}(C_NULL, lib.age)
 PC(ptr::CPC, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = PC{PetscLib}(ptr, age; own)
-Base.convert(::Type{CPC}, v::AbstractPC) = v.ptr
-Base.unsafe_convert(::Type{CPC}, v::AbstractPC) = v.ptr
+Base.convert(::Type{CPC}, v::AbstractPC) = live_ptr(v)
+Base.unsafe_convert(::Type{CPC}, v::AbstractPC) = live_ptr(v)
 # ------------------------------------------------------
 
 # ----- Custom Julia struct for PETSc SNES -----
@@ -130,14 +152,14 @@ mutable struct SNES{PetscLib} <: AbstractSNES{PetscLib}
     age::Int
     own::Bool
 
-    SNES{PetscLib}(ptr::CSNES = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    SNES{PetscLib}(ptr::CSNES = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
 end
 
 # Convenience constructor from petsclib instance
 SNES(lib::PetscLib) where {PetscLib} = SNES{PetscLib}(C_NULL, lib.age)
 SNES(ptr::Ptr, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = SNES{PetscLib}(ptr, age; own)
-Base.convert(::Type{CSNES}, v::AbstractSNES) = v.ptr
-Base.unsafe_convert(::Type{CSNES}, v::AbstractSNES) = v.ptr
+Base.convert(::Type{CSNES}, v::AbstractSNES) = live_ptr(v)
+Base.unsafe_convert(::Type{CSNES}, v::AbstractSNES) = live_ptr(v)
 # ------------------------------------------------------
 
 # ----- Custom Julia struct for PETSc DM -----
@@ -148,14 +170,14 @@ mutable struct PetscDM{PetscLib} <: AbstractPetscDM{PetscLib}
     age::Int
     own::Bool
 
-    PetscDM{PetscLib}(ptr::CDM = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    PetscDM{PetscLib}(ptr::CDM = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
 end
 
 # Convenience constructor from petsclib instance
 PetscDM(lib::PetscLib) where {PetscLib} = PetscDM{PetscLib}(C_NULL, lib.age)
 PetscDM(ptr::CDM, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = PetscDM{PetscLib}(ptr, age; own)
-Base.convert(::Type{CDM}, v::AbstractPetscDM) = v.ptr
-Base.unsafe_convert(::Type{CDM}, v::AbstractPetscDM) = v.ptr
+Base.convert(::Type{CDM}, v::AbstractPetscDM) = live_ptr(v)
+Base.unsafe_convert(::Type{CDM}, v::AbstractPetscDM) = live_ptr(v)
 # ------------------------------------------------------
 
 # ------------------------------------------------------
@@ -168,7 +190,7 @@ mutable struct PetscOptions{PetscLib} <: AbstractPetscOptions{PetscLib}
     age::Int
     own::Bool
 
-    PetscOptions{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    PetscOptions{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
 end
 
 # Convenience constructors
@@ -176,8 +198,8 @@ PetscOptions(lib::PetscLib) where {PetscLib} = PetscOptions{PetscLib}(C_NULL, li
 PetscOptions(ptr::Ptr{Cvoid}, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = PetscOptions{PetscLib}(ptr, age; own)
 
 # Conversion methods
-Base.convert(::Type{Ptr{Cvoid}}, v::AbstractPetscOptions) = v.ptr
-Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractPetscOptions) = v.ptr
+Base.convert(::Type{Ptr{Cvoid}}, v::AbstractPetscOptions) = live_ptr(v)
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractPetscOptions) = live_ptr(v)
 # ------------------------------------------------------
 
 # ------------------------------------------------------
@@ -190,7 +212,7 @@ mutable struct IS{PetscLib} <: AbstractIS{PetscLib}
     age::Int
     own::Bool
 
-    IS{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    IS{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
 end
 
 # Convenience constructors
@@ -198,8 +220,8 @@ IS(lib::PetscLib) where {PetscLib} = IS{PetscLib}(C_NULL, lib.age)
 IS(ptr::Ptr{Cvoid}, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = IS{PetscLib}(ptr, age; own)
 
 # Conversion methods
-Base.convert(::Type{Ptr{Cvoid}}, v::AbstractIS) = v.ptr
-Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractIS) = v.ptr
+Base.convert(::Type{Ptr{Cvoid}}, v::AbstractIS) = live_ptr(v)
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractIS) = live_ptr(v)
 # Allows a mutable IS to be passed as Ptr{CIS} (= Ptr{Ptr{Cvoid}}) to C
 # functions that write the IS handle into the pointed-to slot, e.g.
 # DMGetStratumIS. Julia passes pointer_from_objref(v), which is the address of
@@ -217,7 +239,7 @@ mutable struct PF{PetscLib} <: AbstractPF{PetscLib}
     age::Int
     own::Bool
 
-    PF{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    PF{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
 end
 
 # Convenience constructors
@@ -225,8 +247,8 @@ PF(lib::PetscLib) where {PetscLib} = PF{PetscLib}(C_NULL, lib.age)
 PF(ptr::Ptr{Cvoid}, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = PF{PetscLib}(ptr, age; own)
 
 # Conversion methods
-Base.convert(::Type{Ptr{Cvoid}}, v::AbstractPF) = v.ptr
-Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractPF) = v.ptr
+Base.convert(::Type{Ptr{Cvoid}}, v::AbstractPF) = live_ptr(v)
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractPF) = live_ptr(v)
 # ------------------------------------------------------
 
 # ------------------------------------------------------
@@ -239,7 +261,7 @@ mutable struct TS{PetscLib} <: AbstractTS{PetscLib}
     age::Int
     own::Bool
 
-    TS{PetscLib}(ptr::CTS = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    TS{PetscLib}(ptr::CTS = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
 end
 
 # Convenience constructors
@@ -248,8 +270,8 @@ TS(ptr::CTS, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLi
     TS{PetscLib}(ptr, age; own)
 
 # Conversion methods
-Base.convert(::Type{Ptr{Cvoid}}, v::AbstractTS) = v.ptr
-Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractTS) = v.ptr
+Base.convert(::Type{Ptr{Cvoid}}, v::AbstractTS) = live_ptr(v)
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractTS) = live_ptr(v)
 # ------------------------------------------------------
 
 # ------------------------------------------------------
@@ -262,7 +284,7 @@ mutable struct Tao{PetscLib} <: AbstractTao{PetscLib}
     age::Int
     own::Bool
 
-    Tao{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    Tao{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
 end
 
 # Convenience constructors
@@ -270,8 +292,8 @@ Tao(lib::PetscLib) where {PetscLib} = Tao{PetscLib}(C_NULL, lib.age)
 Tao(ptr::Ptr{Cvoid}, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = Tao{PetscLib}(ptr, age; own)
 
 # Conversion methods
-Base.convert(::Type{Ptr{Cvoid}}, v::AbstractTao) = v.ptr
-Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractTao) = v.ptr
+Base.convert(::Type{Ptr{Cvoid}}, v::AbstractTao) = live_ptr(v)
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractTao) = live_ptr(v)
 # ------------------------------------------------------
 
 # ------------------------------------------------------
@@ -284,7 +306,7 @@ mutable struct AO{PetscLib} <: AbstractAO{PetscLib}
     age::Int
     own::Bool
 
-    AO{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = 0; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+    AO{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
 end
 
 # Convenience constructors
@@ -292,24 +314,82 @@ AO(lib::PetscLib) where {PetscLib} = AO{PetscLib}(C_NULL, lib.age)
 AO(ptr::Ptr{Cvoid}, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = AO{PetscLib}(ptr, age; own)
 
 # Conversion methods
-Base.convert(::Type{Ptr{Cvoid}}, v::AbstractAO) = v.ptr
-Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractAO) = v.ptr
+Base.convert(::Type{Ptr{Cvoid}}, v::AbstractAO) = live_ptr(v)
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractAO) = live_ptr(v)
+# ------------------------------------------------------
+
+# ------------------------------------------------------
+# PetscFE
+const CPetscFE = Ptr{Cvoid} 
+abstract type AbstractPetscFE{T} end
+
+mutable struct PetscFE{PetscLib} <: AbstractPetscFE{PetscLib}
+    ptr::Ptr{Cvoid}
+    age::Int
+    own::Bool
+
+    PetscFE{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+end
+
+# Convenience constructors
+PetscFE(lib::PetscLib) where {PetscLib} = PetscFE{PetscLib}(C_NULL, lib.age)
+PetscFE(ptr::Ptr{Cvoid}, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = PetscFE{PetscLib}(ptr, age; own)
+
+# Conversion methods
+Base.convert(::Type{Ptr{Cvoid}}, v::AbstractPetscFE) = live_ptr(v)
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractPetscFE) = live_ptr(v)
+# ------------------------------------------------------
+
+# ------------------------------------------------------
+# DMLabel
+const CDMLabel = Ptr{Cvoid} 
+abstract type AbstractDMLabel{T} end
+
+mutable struct DMLabel{PetscLib} <: AbstractDMLabel{PetscLib}
+    ptr::Ptr{Cvoid}
+    age::Int
+    own::Bool
+
+    DMLabel{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+end
+
+# Convenience constructors
+DMLabel(lib::PetscLib) where {PetscLib} = DMLabel{PetscLib}(C_NULL, lib.age)
+DMLabel(ptr::Ptr{Cvoid}, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = DMLabel{PetscLib}(ptr, age; own)
+
+# Conversion methods
+Base.convert(::Type{Ptr{Cvoid}}, v::AbstractDMLabel) = live_ptr(v)
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractDMLabel) = live_ptr(v)
+# ------------------------------------------------------
+
+# ------------------------------------------------------
+# MatNullSpace
+const CMatNullSpace = Ptr{Cvoid} 
+abstract type AbstractMatNullSpace{T} end
+
+mutable struct MatNullSpace{PetscLib} <: AbstractMatNullSpace{PetscLib}
+    ptr::Ptr{Cvoid}
+    age::Int
+    own::Bool
+
+    MatNullSpace{PetscLib}(ptr::Ptr{Cvoid} = C_NULL, age::Int = getlib(PetscLib).age; own::Bool = true) where {PetscLib} = new{PetscLib}(ptr, age, own)
+end
+
+# Convenience constructors
+MatNullSpace(lib::PetscLib) where {PetscLib} = MatNullSpace{PetscLib}(C_NULL, lib.age)
+MatNullSpace(ptr::Ptr{Cvoid}, lib::PetscLib, age::Int = lib.age; own::Bool = true) where {PetscLib} = MatNullSpace{PetscLib}(ptr, age; own)
+
+# Conversion methods
+Base.convert(::Type{Ptr{Cvoid}}, v::AbstractMatNullSpace) = live_ptr(v)
+Base.unsafe_convert(::Type{Ptr{Cvoid}}, v::AbstractMatNullSpace) = live_ptr(v)
 # ------------------------------------------------------
 
 # ------------------------------------------------------
 # Constructors taking the library *type* (wrappers are called with either the petsclib instance
 # or its type, see @for_petsc): look the instance up to get the current age.
-for T in (:PetscVec, :PetscMat, :KSP, :PC, :SNES, :PetscDM, :TS, :PetscOptions, :IS, :PF, :Tao, :AO)
+for T in (:PetscVec, :PetscMat, :KSP, :PC, :SNES, :PetscDM, :TS, :PetscOptions, :IS, :PF, :Tao, :AO, :PetscFE, :DMLabel, :MatNullSpace)
     @eval $T(ptr::Ptr{Cvoid}, ::Type{PetscLib}; own::Bool = true) where {PetscLib} = $T(ptr, getlib(PetscLib); own)
 end
-# ------------------------------------------------------
-
-# ------------------------------------------------------
-# Deprecated names (v0.4), kept as aliases for one minor cycle: remove in v0.6
-const PetscKSP = KSP
-const PetscSNES = SNES
-const AbstractPetscKSP = AbstractKSP
-const AbstractPetscSNES = AbstractSNES
 # ------------------------------------------------------
 
 # Stuff that I don't really want to define by hand, but seem to not be part of the petsc python interface?
@@ -323,7 +403,6 @@ const char = Cchar
 
 # PetscDraw and TSMonitorLGCtx are opaque pointer handles declared by the generator (opaque_types.jl);
 # the former `mutable struct PetscDraw end` placeholders made `Ref{PetscDraw}()` an undefined reference.
-const DMLabel = Ptr{Cvoid}  # C typedef struct _n_DMLabel *DMLabel (pointer type)
 mutable struct PetscCtxDestroyFn end
 mutable struct PetscErrorCodeFn end
 

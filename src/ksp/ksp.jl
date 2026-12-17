@@ -9,11 +9,11 @@ mutable struct KSPState <: ObjectState
     alive::Bool
 end
 KSPState() = KSPState(
-    x -> error("computerhs! not defined"),
-    x -> error("computeops! not defined"),
     nothing,
     nothing,
-    :construction,
+    nothing,
+    nothing,
+    :never,
     false,
     true,
 )
@@ -31,22 +31,6 @@ end
 Base.propertynames(ksp::KSP, private::Bool = false) = forward_propertynames(typeof(ksp))
 
 
-# positional constructor taking callbacks: the callbacks go to the state
-function LibPETSc.KSP{PetscLib}(
-    ptr::CKSP,
-    age::Int,
-    computerhs!::Function,
-    computeops!::Function = x -> error("computeops! not defined"),
-    opts = nothing,
-) where {PetscLib}
-    ptr == C_NULL && throw(ArgumentError("callbacks need a PETSc object; got a null pointer"))
-    ksp = KSP{PetscLib}(ptr, age)
-    ksp.computerhs! = computerhs!
-    ksp.computeops! = computeops!
-    ksp.opts = opts
-    return ksp
-end
-
 # Custom display for REPL
 function Base.show(io::IO, v::AbstractKSP{PetscLib}) where {PetscLib}
     if v.ptr == C_NULL
@@ -60,23 +44,15 @@ end
 
 
 """
-    KSP(A::AbstractPetscMat, P::AbstractPetscMat = A; prefix = "", options_at = :construction, options...)
+    KSP(A::AbstractPetscMat, P::AbstractPetscMat = A; prefix = "", options_at = :first_solve, options...)
 
 Create a `KSP` using the matrix `A` and preconditioner construction matrix `P`
 with optional `prefix` and `options`.
 
-`options_at` decides when the options are applied, through `KSPSetFromOptions`:
-
-- `:construction` (the default): here, once. A setting made in code afterwards,
-  such as [`set_tolerances!`](@ref), overrides them.
-- `:each_solve`: at the start of every [`solve!`](@ref), so they override a
-  setting made in code for the same option.
-- `:first_solve`: once, at the first [`setup!`](@ref) or `solve!`, after the DM
-  and callbacks are attached.
-
-The options stay pushed during `solve!`, and during `setup!` too unless
-`options_at = :each_solve`, so the sub-solvers PETSc creates during setup read
-them (see [`with_options`](@ref)).
+`options_at` says when the options are applied, through `KSPSetFromOptions`: at the first
+`setup!` or `solve!` (`:first_solve`, the default), at every `solve!`
+(`:each_solve`) or in the constructor (`:construction`). PETSc's options database
+wins on a key both set. See [When the options apply](@ref) for the details.
 
 The communicator is obtained from `A` and if it has size `1` then the garbage
 collector is set, otherwise the user is responsible for calling
@@ -91,48 +67,29 @@ function KSP(
     A::AbstractPetscMat{PetscLib},
     P::AbstractPetscMat{PetscLib} = A;
     prefix::AbstractString = "",
-    options_at::Symbol = :construction,
+    options_at::Symbol = :first_solve,
     options...
 ) where {PetscLib}
     check_initialized(getlib(PetscLib))
 
     petsclib = getlib(PetscLib)
     c = comm(A)
-    ksp = LibPETSc.KSPCreate(petsclib, c)
-    
-    LibPETSc.KSPSetOperators(petsclib, ksp, A, P)
-    
-    if !isempty(prefix)
-        LibPETSc.KSPSetOptionsPrefix(petsclib, ksp, String(prefix))
+    return own_solver!(LibPETSc.KSPCreate(petsclib, c), c) do ksp
+        LibPETSc.KSPSetOperators(petsclib, ksp, A, P)
+        isempty(prefix) || LibPETSc.KSPSetOptionsPrefix(petsclib, ksp, String(prefix))
+        store_options!(ksp, options_at, options)
     end
-    
-    store_options!(ksp, petsclib, options_at, options)
-
-    # The garbage collector can only destroy it when no other rank takes part
-    if MPI.Comm_size(c) == 1
-        finalizer(destroy!, ksp)
-    end
-
-    return ksp
 end
 
 """
-    KSP(dm::AbstractPetscDM; prefix = "", options_at = :construction, options...)
+    KSP(dm::AbstractPetscDM; prefix = "", options_at = :first_solve, options...)
 
 Create a `KSP` associated with the `dm` with optional `prefix` and `options`.
 
-`options_at` decides when the options are applied, through `KSPSetFromOptions`:
-
-- `:construction` (the default): here, once. A setting made in code afterwards,
-  such as [`set_tolerances!`](@ref), overrides them.
-- `:each_solve`: at the start of every [`solve!`](@ref), so they override a
-  setting made in code for the same option.
-- `:first_solve`: once, at the first [`setup!`](@ref) or `solve!`, after the DM
-  and callbacks are attached.
-
-The options stay pushed during `solve!`, and during `setup!` too unless
-`options_at = :each_solve`, so the sub-solvers PETSc creates during setup read
-them (see [`with_options`](@ref)).
+`options_at` says when the options are applied, through `KSPSetFromOptions`: at the first
+`setup!` or `solve!` (`:first_solve`, the default), at every `solve!`
+(`:each_solve`) or in the constructor (`:construction`). PETSc's options database
+wins on a key both set. See [When the options apply](@ref) for the details.
 
 The communicator is obtained from `dm`. The KSP can be used with geometric
 multigrid when the DM provides grid hierarchy information.
@@ -150,38 +107,27 @@ $(doc_external("KSP/KSPSetFromOptions"))
 """
 function KSP(dm::AbstractPetscDM{PetscLib};
     prefix::AbstractString = "",
-    options_at::Symbol = :construction,
+    options_at::Symbol = :first_solve,
     options...
 ) where {PetscLib}
     check_initialized(getlib(PetscLib))
     petsclib = getlib(PetscLib)
     c = comm(dm)
-    ksp = LibPETSc.KSPCreate(petsclib, c)
-    
-    if !isempty(prefix)
-        LibPETSc.KSPSetOptionsPrefix(petsclib, ksp, String(prefix))
+    return own_solver!(LibPETSc.KSPCreate(petsclib, c), c) do ksp
+        isempty(prefix) || LibPETSc.KSPSetOptionsPrefix(petsclib, ksp, String(prefix))
+        LibPETSc.KSPSetDM(petsclib, ksp, dm)
+        store_options!(ksp, options_at, options)
     end
-    
-    LibPETSc.KSPSetDM(petsclib, ksp, dm)
-
-    store_options!(ksp, petsclib, options_at, options)
-
-    # The garbage collector can only destroy it when no other rank takes part
-    if MPI.Comm_size(c) == 1
-        finalizer(destroy!, ksp)
-    end
-
-    return ksp
 end
 
 
 
 """
-    KSP(petsclib, comm::MPI.Comm, A::SparseMatrixCSC; options...)
+    KSP(petsclib, comm::MPI.Comm, S::SparseMatrixCSC; options...)
 
-Create a [`KSP`](@ref) for the sparse matrix `A`, on `comm`, using the library
-`petsclib`. `A` is copied into a new PETSc matrix that the solver owns, so changing
-`A` afterwards does not change the solver. The keyword arguments are PETSc options,
+Create a [`KSP`](@ref) for the sparse matrix `S`, on `comm`, using the library
+`petsclib`. `S` is copied into a new PETSc matrix that the solver owns, so changing
+`S` afterwards does not change the solver. The keyword arguments are PETSc options,
 as for `KSP(A::AbstractPetscMat; options...)`.
 """
 KSP(petsclib, comm, S::SparseMatrixCSC; kwargs...) 
@@ -195,8 +141,8 @@ end
 
 
 """
-    solve!(x::AbstractPetscVec, ksp::AbstractKSP, b::AbstractPetscVec; check = nothing)
-    solve!(ksp::KSP; check = nothing)
+    solve!(x::AbstractPetscVec, ksp::AbstractKSP, b::AbstractPetscVec; check = true)
+    solve!(ksp::KSP; check = true)
 
 Solve the linear system of `ksp` for the right-hand side `b` into `x`, and return
 `x`. The second form uses the vectors set on `ksp` (for example by
@@ -206,10 +152,8 @@ The initial guess is zero unless `-ksp_initial_guess_nonzero` is set.
 PETSc does not report a failed solve: `x` holds the last iterate and
 [`converged_reason`](@ref) says why it stopped. `check` decides what happens then:
 
-- `check = true` throws a [`ConvergenceError`](@ref).
+- `check = true` (the default) throws a [`ConvergenceError`](@ref).
 - `check = false` returns normally, and the caller reads `converged_reason`.
-- Not passed, it returns normally and warns once per call site that from v0.6 a
-  failed solve throws.
 
 # External Links
 $(doc_external("KSP/KSPSolve"))
@@ -219,7 +163,7 @@ function solve!(
     x::AbstractPetscVec{PetscLib},
     ksp::AbstractKSP{PetscLib},
     b::AbstractPetscVec{PetscLib};
-    check::Union{Nothing, Bool} = nothing,
+    check::Bool = true,
 ) where {PetscLib}
     with_solver_options(ksp; solving = true) do
         with_convergence_check(ksp, check) do
@@ -233,7 +177,7 @@ end
 
 function solve!(
     ksp::AbstractKSP{PetscLib};
-    check::Union{Nothing, Bool} = nothing,
+    check::Bool = true,
 ) where {PetscLib}
     with_solver_options(ksp; solving = true) do
         with_convergence_check(ksp, check) do
@@ -255,7 +199,7 @@ Set up `ksp` and its preconditioner, as [`solve!`](@ref) does before its first
 solve, and return `ksp`. Call it to build the preconditioner at a controlled
 point, for example to time it, or to reach the sub-solvers of a fieldsplit
 before the first solve. Unless `options_at = :each_solve`, the constructor options
-are pushed meanwhile, and under `:first_solve` applied first (see [`KSP`](@ref)).
+are in effect meanwhile, and under `:first_solve` applied first (see [`KSP`](@ref)).
 
 # External Links
 $(doc_external("KSP/KSPSetUp"))
@@ -278,7 +222,7 @@ It runs before the preconditioner is set up for that solve, so the parts of a
 composite preconditioner aren't configured yet. To change those, use
 [`set_post_setup!`](@ref) on the preconditioner.
 
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax works.
+The callback comes first, so `do` block syntax works.
 
 $(doc_callback())
 
@@ -318,9 +262,18 @@ end
 
 function Base.:\(ksp::AbstractKSP{PetscLib}, b::AbstractPetscVec{PetscLib}) where {PetscLib}
     x = similar(b)
-    ldiv!(x, ksp, b)
+    try
+        ldiv!(x, ksp, b)
+    catch
+        destroy!(x)
+        rethrow()
+    end
     return x
 end
+
+# A PETSc vector takes the PETSc path, not the Julia-array one below
+Base.:\(ksp::KSP{PetscLib}, b::AbstractPetscVec{PetscLib}) where {PetscLib} =
+    invoke(\, Tuple{AbstractKSP{PetscLib}, AbstractPetscVec{PetscLib}}, ksp, b)
 
 # Solves into a copy of `b` in the library's scalar type, so any vector works, 
 # and returns `x` with the axes of `b`
@@ -332,21 +285,16 @@ function Base.:\(ksp::KSP{PetscLib}, b::AbstractVector) where {PetscLib}
             "but its communicator spans $(MPI.Comm_size(c)) ranks",
         ),
     )
-    PetscInt = PetscLib.PetscInt
-    PetscScalar = PetscLib.PetscScalar
+    PetscInt = inttype(PetscLib)
+    PetscScalar = scalartype(PetscLib)
 
     # PETSc works on this copy of `b` in place, so it must outlive the solve
     b_copy = copyto!(Vector{PetscScalar}(undef, length(b)), b)
-    x = GC.@preserve b_copy begin
-        petsc_b = seq_vec_with_array(getlib(PetscLib), c, PetscInt(1), PetscInt(length(b)), b_copy)
-        petsc_x = ksp \ petsc_b
-        x = copyto!(similar(b, PetscScalar), petsc_x[:])
-        destroy!(petsc_b)
-        destroy!(petsc_x)
-        x
+    return GC.@preserve b_copy with_destroy() do list
+        petsc_b = track!(list, seq_vec_with_array(getlib(PetscLib), c, PetscInt(1), PetscInt(length(b)), b_copy))
+        petsc_x = track!(list, ksp \ petsc_b)
+        copyto!(similar(b, PetscScalar), petsc_x[:])
     end
-
-    return x
 end
 
 
@@ -369,7 +317,7 @@ end
 """
     dm(ksp::AbstractKSP)
 
-The DM attached to `ksp`, [`narrow`](@ref)ed to its flavour.
+The DM attached to `ksp`, [`narrow`](@ref)ed to its DM type.
 
 $(doc_borrowed())
 
@@ -388,10 +336,10 @@ function (w::KSPComputeRHSFn{PetscLib, PetscInt})(
     cb::CVec,
     ksp_ptr::Ptr{Cvoid},
 ) where {PetscLib, PetscInt}
-    new_ksp = KSP{PetscLib}(new_ksp_ptr, getlib(PetscLib).age; own = false)
-    b = PetscVec{PetscLib}(cb, getlib(PetscLib).age; own = false)
-    ksp = unsafe_pointer_to_objref(ksp_ptr)::KSPState
     return run_callback("right-hand side rhs!") do
+        new_ksp = KSP{PetscLib}(new_ksp_ptr, getlib(PetscLib).age; own = false)
+        b = PetscVec{PetscLib}(cb, getlib(PetscLib).age; own = false)
+        ksp = unsafe_pointer_to_objref(ksp_ptr)::KSPState
         ksp.computerhs!(b, new_ksp)
     end
 end
@@ -413,9 +361,7 @@ $(doc_callback())
 # External Links
 $(doc_external("KSP/KSPSetComputeRHS"))
 
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works. v0.4 also accepted the subject-first order; that method is gone in
-v0.5, and there is no shim for it (§16).
+The callback comes first, so `do` block syntax works.
 """
 function set_compute_rhs! end
 # We have to use the macro here because of the @cfunction
@@ -440,11 +386,11 @@ function (w::KSPComputeOperatorsFn{PetscLib, PetscInt})(
     cP::CMat,
     ksp_ptr::Ptr{Cvoid},
 ) where {PetscLib, PetscInt}
-    new_ksp = KSP{PetscLib}(new_ksp_ptr, getlib(PetscLib).age; own = false)
-    A = PetscMat{PetscLib}(cA, getlib(PetscLib).age; own = false)
-    P = PetscMat{PetscLib}(cP, getlib(PetscLib).age; own = false)
-    ksp = unsafe_pointer_to_objref(ksp_ptr)::KSPState
     return run_callback("operators ops!") do
+        new_ksp = KSP{PetscLib}(new_ksp_ptr, getlib(PetscLib).age; own = false)
+        A = PetscMat{PetscLib}(cA, getlib(PetscLib).age; own = false)
+        P = PetscMat{PetscLib}(cP, getlib(PetscLib).age; own = false)
+        ksp = unsafe_pointer_to_objref(ksp_ptr)::KSPState
         ksp.computeops!(A, P, new_ksp)
     end
 end
@@ -466,9 +412,7 @@ $(doc_callback())
 # External Links
 $(doc_external("KSP/KSPSetComputeOperators"))
 
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works. v0.4 also accepted the subject-first order; that method is gone in
-v0.5, and there is no shim for it (§16).
+The callback comes first, so `do` block syntax works.
 """
 function set_compute_operators! end
 # We have to use the macro here because of the @cfunction
@@ -503,8 +447,7 @@ solution(ksp::AbstractKSP{PetscLib}) where {PetscLib} =
     type_name(ksp::AbstractKSP)
 
 The name PETSc knows this solver by, as a `Symbol` (`:gmres`, `:cg`, …), or
-`nothing` when no type has been set yet (docs/src/man/naming.md §3.1). v0.4
-answered with a `String`; that is a break with no shim (§16).
+`nothing` when no type has been set yet.
 
 # External Links
 $(doc_external("KSP/KSPGetType"))
@@ -570,7 +513,7 @@ Set the convergence tolerances of `ksp`, named as [`tolerances`](@ref) returns t
 A keyword left at `nothing` keeps the value `ksp` has. Returns `ksp`.
 
 An option for the same tolerance (`ksp_rtol = 1e-8` to the constructor, or
-`-ksp_rtol` on the command line) is applied when the constructor's `options_at`
+`-ksp_rtol` in `PETSC_OPTIONS`) is applied when the constructor's `options_at`
 says, and overrides this setting if that comes later.
 
 # External Links
@@ -588,10 +531,10 @@ function set_tolerances!(
     LibPETSc.KSPSetTolerances(
         petsclib,
         ksp,
-        PetscLib.PetscReal(something(rtol, cur.rtol)),
-        PetscLib.PetscReal(something(atol, cur.atol)),
-        PetscLib.PetscReal(something(divtol, cur.divtol)),
-        PetscLib.PetscInt(something(max_it, cur.max_it)),
+        realtype(PetscLib)(something(rtol, cur.rtol)),
+        realtype(PetscLib)(something(atol, cur.atol)),
+        realtype(PetscLib)(something(divtol, cur.divtol)),
+        inttype(PetscLib)(something(max_it, cur.max_it)),
     )
     return ksp
 end

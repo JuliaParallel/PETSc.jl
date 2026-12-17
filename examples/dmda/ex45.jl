@@ -1,251 +1,220 @@
 # INCLUDE IN MPI TEST
-# Translation of PETSc's ex45.c to PETSc.jl
-using PETSc, MPI, Printf
-
-# boundary data and forcing  
-exact(x, y, z) = sin(2π * x) * sin(2π * y) * sin(2π * z)
-# The discrete operator is -∇², so forcing = -∇²(exact)
-# For exact(x,y,z) = sin(2πx)sin(2πy)sin(2πz), we have ∇²u = -3(2π)²sin(2πx)sin(2πy)sin(2πz)
-# So forcing = -∇²u = 12π²sin(2πx)sin(2πy)sin(2πz)
-forcing(x, y, z) = 12 * π^2 * sin(2π * x) * sin(2π * y) * sin(2π * z)
-
-# Get the PETSc lib with our chosen `PetscScalar` type
-petsclib = PETSc.getlib(; PetscScalar = Float64)
-
-# If we want to use a custom PETSc library, we can set it with `PETSc.set_library!` before calling `PETSc.getlib`. For example:
 #=
-using PETSc
-PETSc.set_library!(
-    "/path/to/custom/libpetsc.so";
-    PetscScalar = Float64,
-    PetscInt    = Int64,
-)
-# Restart Julia — PETSc_jll is not loaded and your library is used automatically.
+  ex45.jl: −∇²u = f on the unit cube with CG and geometric multigrid
+  Port of PETSc ksp/tutorials/ex45.c
+
+  Usage (from the examples/ directory):
+    mpiexec -n 4 julia --project dmda/ex45.jl -N 33 -ksp_type cg -pc_type mg \
+        -pc_mg_levels 3 -log_view
+
+    # One GPU per rank: PETSc built with CUDA (e.g. PETSc.set_library!(:cuda)) and
+    # CUDA.jl, or `-gpu hip` with HIP and AMDGPU.jl. Smoothers must run on the GPU.
+    julia --project dmda/ex45.jl -gpu cuda -N 129 -ksp_type cg -pc_type mg \
+        -pc_mg_levels 5 -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi
+
+  `Setup time` covers assembling every multigrid level and the multigrid setup,
+  `Solve time` only the CG iterations.
 =#
-# This creates a LocalPreferences.toml file. 
-#petsclib = PETSc.getlib(; PetscScalar = Float64, PetscInt = Int64)
+using PETSc, MPI, Printf, OffsetArrays
+using LinearAlgebra: norm, axpy!
+using PETSc: LibPETSc
 
+# ============================================================================
+#   Physics
+# ============================================================================
+# Exact solution, and the forcing that gives it: −∇²u = 3(2π)² u = 12π² u
+u_exact(x, y, z) = sin(2π * x) * sin(2π * y) * sin(2π * z)
+forcing(x, y, z) = 12π^2 * u_exact(x, y, z)
 
-# Initialize PETSc
-PETSc.initialize(petsclib)
+# 7-point finite differences with spacings hx, hy, hz, multiplied by the cell
+# volume V = hx hy hz so that the matrix entries are O(h) on every multigrid
+# level instead of O(1/h²). With wx = V/hx² (and wy, wz alike), row (i, j, k) is
+#   wx (2u[i,j,k] − u[i-1,j,k] − u[i+1,j,k]) + (same along j and k) = V f[i,j,k]
+# Boundary rows are the identity, with u_exact on the right-hand side.
+rhs(x, y, z, on_boundary, V) = on_boundary ? u_exact(x, y, z) : V * forcing(x, y, z)
 
-function solve_ex45(N=7; da_grid_x=7, da_grid_y=7, da_grid_z=7, kwargs...)
-    comm = MPI.COMM_WORLD
+# ============================================================================
+#   Discretization on the DMDA
+# ============================================================================
+# Grid index i (1-based, global) of an N-point grid on the unit cube
+on_boundary(i, N) = any(i .== 1) || any(i .== N)
+coordinates(i, N) = (i .- 1) ./ (N .- 1)
 
-    cli_opts = PETSc.parse_options(ARGS)
-    cli = Dict{Symbol,Any}()
-    for (k, v) in pairs(cli_opts)
-        cli[k] = v
-    end
-    for (k, v) in pairs(kwargs)
-        cli[k] = v
-    end
+# Global matrix row (0-based) of every point in this rank's ghosted box,
+# indexed by grid index, so row[i, j, k] also finds neighbors on other ranks
+function global_rows(dm)
+    ghost = PETSc.ghost_corners(dm)
+    ltog = LibPETSc.DMGetLocalToGlobalMapping(petsclib, dm)
+    indices = LibPETSc.ISLocalToGlobalMappingGetIndices(petsclib, ltog)
+    rows = OffsetArray(reshape(copy(indices), ghost.size), Tuple(ghost.lower) .- 1)
+    LibPETSc.ISLocalToGlobalMappingRestoreIndices(petsclib, ltog, indices)
+    return rows
+end
 
-    function _as_int(x, default)
-        if x === nothing
-            return default
-        elseif x isa Integer
-            return Int(x)
+# The Laplacian rows this rank owns, as CSR arrays (0-based row offsets and
+# column indices)
+function laplacian_csr(dm)
+    own = PETSc.corners(dm)
+    N = PETSc.info(dm).global_size
+    hx, hy, hz = 1 ./ (N .- 1)
+    V = hx * hy * hz
+    wx, wy, wz = V / hx^2, V / hy^2, V / hz^2
+    row = global_rows(dm)
+    PetscInt = petsclib.PetscInt
+    n = prod(own.size)
+    rowptr = sizehint!(PetscInt[0], n + 1)
+    cols = sizehint!(PetscInt[], 7n)
+    vals = sizehint!(Float64[], 7n)
+    entries = Vector{Pair{PetscInt, Float64}}(undef, 7)     # one row, reused
+    for I in own.lower:own.upper
+        i, j, k = Tuple(I)
+        if on_boundary((i, j, k), N)
+            entries[1] = row[i, j, k] => 1.0
+            m = 1
         else
-            return parse(Int, string(x))
+            entries .= (
+                row[i, j, k] => 2 * (wx + wy + wz),
+                row[i-1, j, k] => -wx, row[i+1, j, k] => -wx,
+                row[i, j-1, k] => -wy, row[i, j+1, k] => -wy,
+                row[i, j, k-1] => -wz, row[i, j, k+1] => -wz,
+            )
+            m = 7
         end
+        # PETSc's CSR input wants the columns of a row in increasing order. A
+        # neighbor owned by another rank can number below this rank's own rows.
+        for (col, val) in sort!(view(entries, 1:m))
+            push!(cols, col); push!(vals, val)
+        end
+        push!(rowptr, length(cols))
     end
+    return rowptr, cols, vals
+end
 
-    N   = _as_int(get(cli, :N,   N),   N)
-    dim = _as_int(get(cli, :dim, 3),   3)
-    Nx  = _as_int(get(cli, :Nx,  N),   N)
-    Ny  = _as_int(get(cli, :Ny,  N),   N)
-    Nz  = _as_int(get(cli, :Nz,  N),   N)
-
-    opts = (; [(k => cli[k]) for k in keys(cli)]...)
-
-    boundary    = Tuple(fill(PETSc.DM_BOUNDARY_NONE, dim))
-    stencil     = PETSc.DMDA_STENCIL_STAR
-    global_size = dim == 3 ? (Nx, Ny, Nz) : (Nx, Ny, 1)
-    da = PETSc.DMDA(petsclib, comm, boundary, global_size, 1; stencil_width = 1, stencil_type = stencil, opts...)
-
-    final_grid = PETSc.info(da).global_size
-    if MPI.Comm_rank(comm) == 0
-        @printf("Solving on %d × %d × %d grid\n", final_grid[1], final_grid[2], final_grid[3])
+# Fill the global vector v of the DMDA dm with f(x, y, z, on_boundary) at
+# this rank's grid points
+function fill_grid!(v, dm, f)
+    own = PETSc.corners(dm)
+    N = PETSc.info(dm).global_size
+    function value_at(I)                    # I: global grid index of a point
+        i = Tuple(I)
+        x, y, z = coordinates(i, N)
+        return f(x, y, z, on_boundary(i, N))
     end
+    PETSc.with_local_array!(v; read = false) do v_array
+        # A broadcast over this rank's points, so for a device Vec it runs on the GPU
+        reshape(v_array, own.size) .= value_at.(own.lower:own.upper)
+    end
+    return v
+end
 
+# ============================================================================
+#   GPU selection (-gpu cuda or -gpu hip)
+# ============================================================================
+# Rank number within its node, to give each rank of a node its own GPU
+function node_rank()
+    MPI.Initialized() || MPI.Init()
+    node = MPI.Comm_split_type(MPI.COMM_WORLD, MPI.COMM_TYPE_SHARED, 0)
+    r = MPI.Comm_rank(node)
+    MPI.free(node)
+    return r
+end
+
+const gpu = get(PETSc.parse_options(ARGS), :gpu, "none")
+if gpu == "cuda"
+    using CUDA
+elseif gpu == "hip"
+    using AMDGPU
+elseif gpu != "none"
+    error("-gpu takes cuda or hip, got $gpu")
+end
+
+# Each rank picks a GPU, and the DM gets GPU Vec and Mat types, which every
+# multigrid level inherits. PETSc uses the GPU selected here, so this comes
+# before PETSc.initialize. (A separate block from the `using` above, so that
+# the functions of CUDA.jl or AMDGPU.jl are available.)
+if gpu == "cuda"
+    CUDA.device!(node_rank() % length(CUDA.devices()))
+    const gpu_options = (; dm_vec_type = "cuda", dm_mat_type = "aijcusparse")
+elseif gpu == "hip"
+    AMDGPU.device!(AMDGPU.devices()[node_rank() % length(AMDGPU.devices()) + 1])
+    const gpu_options = (; dm_vec_type = "hip", dm_mat_type = "aijhipsparse")
+else
+    const gpu_options = (;)
+end
+
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+# The command line goes into the options database, so -log_view and the like apply
+PETSc.initialize(petsclib; options = isinteractive() ? String[] : collect(String, ARGS))
+
+# ============================================================================
+#   Solve
+# ============================================================================
+toint(n) = n isa Integer ? Int(n) : parse(Int, n)
+
+"""
+    solve_ex45(N = 7; Nx = N, Ny = N, Nz = N, opts...)
+
+Solve the Poisson problem on an `Nx × Ny × Nz` grid; `opts` are PETSc options
+for the DMDA and the KSP. Sizes may be given as strings, as on the command line.
+Returns `(; norm, final_grid, niter, setup_time, solve_time, L2, global_max)`.
+"""
+function solve_ex45(N = 7; Nx = N, Ny = N, Nz = N, opts...)
+    comm = MPI.COMM_WORLD
+    opts = (; opts..., gpu_options...)
+    da = PETSc.DMDA(
+        petsclib, comm, ntuple(_ -> PETSc.DM_BOUNDARY_NONE, 3), toint.((Nx, Ny, Nz)), 1;
+        stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR, opts...,
+    )
+    # The CSR call below sets every entry, so the DM only preallocates the
+    # matrix and skips filling its stencil with zeros first
+    PETSc.set_matrix_preallocate_only!(da, true)
     ksp = PETSc.KSP(da; opts...)
 
-    PETSc.set_compute_operators!(ksp) do J, jac, ksp
-        dm      = PETSc.dm(ksp)
-        corners = PETSc.corners(dm)
-        info    = PETSc.info(dm)
-        N       = info.global_size
-
-        # Grid spacings (uniform)
-        Hx, Hy, Hz = 1.0 ./ (N .- 1)
-
-        # Scale entire system by Hx*Hy*Hz (= h³ for uniform grid) so that
-        # matrix entries are O(h) ~ O(1/N) rather than O(1/h²) ~ O(N²).
-        # This keeps MG smoothers well-conditioned regardless of resolution.
-        #
-        # Scaled operator: (Hx*Hy*Hz) * (-∇²_h)
-        # For uniform h: scaled diagonal  = 6h³/h² = 6h
-        #                scaled off-diag  = -h³/h² = -h
-        # All entries O(h) → matrix is well-scaled for MG.
-        scale = Hx * Hy * Hz
-
-        # Scaled coefficients
-        cx = scale / (Hx * Hx)   # = Hy*Hz/Hx
-        cy = scale / (Hy * Hy)   # = Hx*Hz/Hy
-        cz = scale / (Hz * Hz)   # = Hx*Hy/Hz
-        diag3d = 2.0 * (cx + cy + cz)
-        diag2d = 2.0 * (cx + cy)
-
-        for k in corners.lower[3]:corners.upper[3]
-            for j in corners.lower[2]:corners.upper[2]
-                for i in corners.lower[1]:corners.upper[1]
-                    idx = CartesianIndex(i, j, k)
-                    is_boundary = (i == 1 || j == 1 || k == 1 ||
-                                   i == N[1] || j == N[2] || k == N[3])
-                    if dim == 3
-                        if is_boundary
-                            jac[idx, idx] = 1.0
-                        else
-                            jac[idx, idx + CartesianIndex(-1,  0,  0)] = -cx
-                            jac[idx, idx + CartesianIndex( 1,  0,  0)] = -cx
-                            jac[idx, idx + CartesianIndex( 0, -1,  0)] = -cy
-                            jac[idx, idx + CartesianIndex( 0,  1,  0)] = -cy
-                            jac[idx, idx + CartesianIndex( 0,  0, -1)] = -cz
-                            jac[idx, idx + CartesianIndex( 0,  0,  1)] = -cz
-                            jac[idx, idx]                               =  diag3d
-                        end
-                    elseif dim == 2
-                        if is_boundary
-                            jac[idx, idx] = 1.0
-                        else
-                            jac[idx, idx + CartesianIndex(-1, 0, 0)] = -cx
-                            jac[idx, idx + CartesianIndex( 1, 0, 0)] = -cx
-                            jac[idx, idx + CartesianIndex( 0,-1, 0)] = -cy
-                            jac[idx, idx + CartesianIndex( 0, 1, 0)] = -cy
-                            jac[idx, idx]                             =  diag2d
-                        end
-                    end
-                end
-            end
-        end
-        PETSc.assemble!(jac)
+    # Called once per multigrid level, with that level's DM. Of the two CSR
+    # calls, only the one matching the matrix (one rank or several) acts.
+    PETSc.set_compute_operators!(ksp) do _, jac, ksp
+        rowptr, cols, vals = laplacian_csr(PETSc.dm(ksp))
+        LibPETSc.MatSeqAIJSetPreallocationCSR(petsclib, jac, rowptr, cols, vals)
+        LibPETSc.MatMPIAIJSetPreallocationCSR(petsclib, jac, rowptr, cols, vals)
         return 0
     end
 
-    PETSc.set_compute_rhs!(ksp) do b_vec, ksp
-        dm      = PETSc.dm(ksp)
-        corners = PETSc.corners(dm)
-        info    = PETSc.info(dm)
-        N       = info.global_size
-
-        Hx, Hy, Hz = 1.0 ./ (N .- 1)
-        scale = Hx * Hy * Hz   # same scaling as matrix
-
-        g_x = range(0, length = N[1], stop = 1)
-        g_y = range(0, length = N[2], stop = 1)
-        g_z = range(0, length = N[3], stop = 1)
-
-        l_x = g_x[(corners.lower[1]):(corners.upper[1])]
-        l_y = g_y[(corners.lower[2]):(corners.upper[2])]
-        l_z = g_z[(corners.lower[3]):(corners.upper[3])]
-
-        PETSc.with_local_array!(b_vec; read=false) do b
-            sz = corners.size
-
-            if dim == 3
-                b3 = reshape(b, sz...)
-                for kk = 1:sz[3], jj = 1:sz[2], ii = 1:sz[1]
-                    x, y, z = l_x[ii], l_y[jj], l_z[kk]
-                    gi = corners.lower[1] + (ii - 1)
-                    gj = corners.lower[2] + (jj - 1)
-                    gk = corners.lower[3] + (kk - 1)
-                    if gi == 1 || gj == 1 || gk == 1 ||
-                       gi == N[1] || gj == N[2] || gk == N[3]
-                        # Dirichlet BC: identity row in matrix → RHS = exact value
-                        b3[ii, jj, kk] = exact(x, y, z)
-                    else
-                        # Scale forcing by same factor as matrix
-                        b3[ii, jj, kk] = forcing(x, y, z) * scale
-                    end
-                end
-            elseif dim == 2
-                b2 = reshape(b, sz...)
-                for jj = 1:sz[2], ii = 1:sz[1]
-                    x, y = l_x[ii], l_y[jj]
-                    gi = corners.lower[1] + (ii - 1)
-                    gj = corners.lower[2] + (jj - 1)
-                    if gi == 1 || gj == 1 || gi == N[1] || gj == N[2]
-                        b2[ii, jj, 1] = exact(x, y, 0.0)
-                    else
-                        b2[ii, jj, 1] = forcing(x, y, 0.0) * scale
-                    end
-                end
-            end
-        end
-        PETSc.assemble!(b_vec)
-        return 0
-    end
-
-    solve_time = @elapsed PETSc.solve!(ksp; check = true)
-    niter      = LibPETSc.KSPGetIterationNumber(petsclib, ksp)
     final_grid = PETSc.info(da).global_size
+    V = prod(1 ./ (final_grid .- 1))
+    b = fill_grid!(PETSc.global_vec(da), da, (x, y, z, bnd) -> rhs(x, y, z, bnd, V))
+    u = PETSc.global_vec(da)
 
-    x    = LibPETSc.KSPGetSolution(petsclib, ksp)
-    norm = LibPETSc.KSPGetResidualNorm(petsclib, ksp)
+    setup_time = @elapsed PETSc.setup!(ksp)
+    solve_time = @elapsed PETSc.solve!(u, ksp, b)
+    niter = LibPETSc.KSPGetIterationNumber(petsclib, ksp)
+    res_norm = LibPETSc.KSPGetResidualNorm(petsclib, ksp)
 
-    # Compute L2 and max error against analytic solution
-    info  = PETSc.info(da)
-    Nglob = info.global_size
-    Hx, Hy, Hz = 1.0 ./ (Nglob .- 1)
-    vol = Hx * Hy * Hz
+    # err = u_exact − u; ‖err‖₂ √V approximates the L² norm on the cube
+    err = fill_grid!(PETSc.global_vec(da), da, (x, y, z, _) -> u_exact(x, y, z))
+    axpy!(-1, u, err)
+    L2, global_max = sqrt(V) * norm(err, 2), norm(err, Inf)
 
-    local_err2 = 0.0
-    local_max  = 0.0
-    PETSc.with_local_array!(x; read=true) do xu
-        corners = PETSc.corners(da)
-        dims    = corners.size
-        uas     = reshape(xu, dims...)
-        for kk = 1:dims[3], jj = 1:dims[2], ii = 1:dims[1]
-            gi = corners.lower[1] + (ii - 1)
-            gj = corners.lower[2] + (jj - 1)
-            gk = corners.lower[3] + (kk - 1)
-            xc = (gi - 1) * Hx
-            yc = (gj - 1) * Hy
-            zc = (gk - 1) * Hz
-            u_num = uas[ii, jj, kk]
-            u_ex  = exact(xc, yc, zc)
-            err   = u_num - u_ex
-            local_err2 += err^2 * vol
-            local_max   = max(local_max, abs(err))
-        end
+    # Read by scripts/hpc/parse_runs.jl; flushed so it comes
+    # before PETSc's -log_view summary
+    if MPI.Comm_rank(comm) == 0
+        @printf("""
+            Fine grid resolution: %d × %d × %d
+            Outer KSP iterations: %d
+            Final residual norm %g
+            Setup time: %.6f seconds
+            Solve time: %.6f seconds
+            L2 error: %.6e
+            Max error: %.6e
+            """, final_grid..., niter, res_norm, setup_time, solve_time, L2, global_max)
+        flush(stdout)
     end
 
-    global_err2 = MPI.Allreduce(local_err2, MPI.SUM, comm)
-    global_max  = MPI.Allreduce(local_max,  MPI.MAX, comm)
-    L2 = sqrt(global_err2)
-
-    if MPI.Comm_rank(MPI.COMM_WORLD) == 0
-        @printf("L2 error: %.6e\n", L2)
-        @printf("Max error: %.6e\n", global_max)
-        @printf("Residual norm %g\n", norm)
-        @printf("Solve time: %.6f seconds\n", solve_time)
-    end
-
-    PETSc.destroy!(ksp)
-    return (; norm, final_grid, niter, solve_time, L2, global_max)
+    foreach(PETSc.destroy!, (err, u, b, ksp, da))
+    return (; norm = res_norm, final_grid, niter, setup_time, solve_time, L2, global_max)
 end
 
 if !isinteractive() && abspath(PROGRAM_FILE) == @__FILE__
-    res = solve_ex45()
-    if MPI.Comm_rank(MPI.COMM_WORLD) == 0
-        @printf("Final residual norm %g\n", res.norm)
-        @printf("Fine grid resolution: %d × %d × %d\n",
-                res.final_grid[1], res.final_grid[2], res.final_grid[3])
-        @printf("Outer KSP iterations: %d\n", res.niter)
-        @printf("Solve time: %.6f seconds\n", res.solve_time)
-        @printf("L2 error: %.6e\n", res.L2)
-        @printf("Max error: %.6e\n", res.global_max)
-    end
+    opts = PETSc.parse_options(ARGS)
+    solve_ex45(get(opts, :N, 7); opts...)
     PETSc.finalize(petsclib)
 end

@@ -1,3 +1,12 @@
+"""
+    MatOp{PetscLib, Op}()
+
+Callable that runs the shell-matrix operation `Op` (a `MatOperation` such as
+`MATOP_MULT`) on a [`MatShell`](@ref). `MatShell` wraps it in a `@cfunction`
+and registers it with `MatShellSetOperation`; users don't call it directly.
+Methods exist for `MATOP_MULT`, `MATOP_MULT_TRANSPOSE`, `MATOP_GET_DIAGONAL` and
+`MATOP_MULT_ADD`.
+"""
 struct MatOp{PetscLib, Op} end
 
 function (::MatOp{PetscLib, LibPETSc.MATOP_MULT})(
@@ -85,9 +94,9 @@ first argument, as `obj` does:
   multiplies and adds. PETSc calls it as given, so a `MatScale` or `MatShift`
   on the shell does not reach it.
 
-An operation left out throws a `PetscError` when PETSc needs it.
+Without `mult_transpose` or `diagonal`, an operation that needs it throws a `PetscError`.
 
-if `comm == MPI.COMM_SELF` then the garbage connector can finalize the object,
+On a one-rank communicator the garbage collector can finalize the object,
 otherwise the user is responsible for calling [`destroy!`](@ref).
 
 $(doc_callback())
@@ -100,11 +109,14 @@ $(doc_external("Mat/MatMultTranspose"))
 $(doc_external("Mat/MatGetDiagonal"))
 $(doc_external("Mat/MatMultAdd"))
 """
-mutable struct MatShell{PetscLib, OType} <: AbstractPetscMat{PetscLib}
+mutable struct MatShell{PetscLib, T, OType} <: AbstractPetscMat{PetscLib, T}
     ptr::CMat
     obj::OType
     age
     own::Bool
+
+    MatShell{PetscLib}(ptr::CMat, obj::OType, age, own::Bool) where {PetscLib, OType} =
+        new{PetscLib, scalartype(PetscLib), OType}(ptr, obj, age, own)
 end
 
 # The Julia side of a MatShell, kept with the PETSc object.
@@ -136,9 +148,7 @@ function MatShell(
                            mult_transpose, diagonal, mult_add)
 end
 
-# The per-library body of `MatShell`. The public method above takes `petsclib`
-# as the abstract type, so the old argument order's shim can be told apart
-# from it without an ambiguity.
+# The per-library body of `MatShell`.
 LibPETSc.@for_petsc function create_matshell(
     petsclib::$PetscLib,
     obj::OType,
@@ -151,67 +161,16 @@ LibPETSc.@for_petsc function create_matshell(
     diagonal,
     mult_add,
 ) where {OType}
-    mat = MatShell{$PetscLib, OType}(C_NULL, obj, petsclib.age, true)
-
-#=
-    ccall(
-        (:MatCreateShell, $petsc_library),
-        LibPETSc.PetscErrorCode,
-        (
-            LibPETSc.MPI_Comm,
-            $PetscInt,
-            $PetscInt,
-            $PetscInt,
-            $PetscInt,
-            Ptr{Cvoid},
-            Ptr{CMat},
-        ),
-        comm,
-        local_rows,
-        local_cols,
-        global_rows,
-        global_cols,
-        pointer_from_objref(mat),
-        A_,
-    )
-=#
-    A_ = Ref{CMat}()
-    ccall(
-               (:MatCreateShell, $petsc_library),
-               LibPETSc.PetscErrorCode,
-               (LibPETSc.MPI_Comm, $PetscInt, $PetscInt, $PetscInt, $PetscInt, Ptr{Cvoid}, Ptr{CMat}),
-               comm, local_rows, local_cols, global_rows, global_cols, C_NULL, A_,
-              )
-
-    mat.ptr = A_[]
+    mat = MatShell{$PetscLib}(C_NULL, obj, petsclib.age, true)
+    # the MatShell takes over the handle of the plain PetscMat PETSc returns
+    mat.ptr = LibPETSc.MatCreateShell(
+        petsclib, comm, $PetscInt(local_rows), $PetscInt(local_cols),
+        $PetscInt(global_rows), $PetscInt(global_cols), C_NULL,
+    ).ptr
     state = object_state!(mat)
     state.obj = obj
     LibPETSc.MatShellSetContext(petsclib, mat, pointer_from_objref(state))
 
-    #=
-     LibPETSc.MatCreateShell(
-        petsclib,
-        comm,
-        local_rows,
-        local_cols,
-        global_rows,
-        global_cols,
-        pointer_from_objref(mat),
-        mat,
-    )
-
-
-    mat = LibPETSc.MatCreateShell(
-        petsclib,
-        comm,
-        local_rows,
-        local_cols,
-        global_rows,
-        global_cols,
-        pointer_from_objref(mat),
-    )
-    =#
-  
     mulptr = @cfunction(
         MatOp{$PetscLib, LibPETSc.MATOP_MULT}(),
         LibPETSc.PetscErrorCode,
@@ -240,10 +199,7 @@ LibPETSc.@for_petsc function create_matshell(
         LibPETSc.MatShellSetOperation(petsclib, mat, LibPETSc.MATOP_MULT_ADD, ptr)
     end
 
-    # The garbage collector can only destroy it when no other rank takes part
-    if MPI.Comm_size(comm) == 1
-        finalizer(destroy!, mat)
-    end
+    own_serial!(mat, comm)
 
     return mat
 end
@@ -253,26 +209,3 @@ end
 _mul!(y, obj::Function, x) = obj(y, x)
 _mul!(y, obj, x) = LinearAlgebra.mul!(y, obj, x)
 
-
-# Matrix-vector multiplication for MatShell with Julia arrays
-function Base.:*(M::MatShell{PetscLib}, x::AbstractVector) where {PetscLib}
-    PetscScalar = scalartype(PetscLib)
-    PetscInt = inttype(PetscLib)
-    
-    # Get matrix dimensions
-    m, n = size(M)
-    
-    # Create PETSc vectors wrapping the Julia arrays
-    petsclib = getlib(PetscLib)
-    # PETSc works on this copy of `x` in place, so it must outlive the product
-    x_copy = PetscScalar.(x)
-    return GC.@preserve x_copy begin
-        petsc_x = seq_vec_with_array(petsclib, MPI.COMM_SELF, PetscInt(1), PetscInt(n), x_copy)
-        petsc_y = LibPETSc.VecCreateSeq(petsclib, MPI.COMM_SELF, PetscInt(m))
-        mul!(petsc_y, M, petsc_x)
-        result = petsc_y[:]
-        destroy!(petsc_x)
-        destroy!(petsc_y)
-        result
-    end
-end

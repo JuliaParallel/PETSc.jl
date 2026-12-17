@@ -7,7 +7,7 @@ Pkg.instantiate()
 
 # When set_library! has been used, PETSc_jll is not loaded. Only import
 # JLL-specific symbols when using the default binaries.
-const USING_CUSTOM_LIB = PETSc.library_info().source === :preferences
+const USING_CUSTOM_LIB = PETSc.library_info().source !== :jll
 
 import MPIPreferences  # always import to ensure local MPI API is configured
 
@@ -21,19 +21,32 @@ end
 include("testutils.jl")     # helpers the test files share; each includes it when run alone
 
 # The test groups, one folder each, in the order they run. `Pkg.test(test_args = ["dm"])`
-# runs only the named groups; without arguments every group runs.
-const GROUPS = ("core", "vecmat", "solvers", "dm", "lowlevel", "regression", "examples", "mpi")
-const SELECTED = isempty(ARGS) ? GROUPS : Tuple(ARGS)
-for group in SELECTED
-    group in GROUPS || error("unknown test group \"$group\"; the groups are $(join(GROUPS, ", "))")
+# runs only the named groups; without arguments every group runs. A name with a leading
+# `-` leaves that group out: `["-examples"]` runs every group but `examples`.
+const GROUPS = ("core", "vecmat", "solvers", "dm", "lowlevel", "examples", "mpi")
+const NAMES = [startswith(arg, "-") ? arg[2:end] : arg for arg in ARGS]
+for name in NAMES
+    name in GROUPS || error("unknown test group \"$name\"; the groups are $(join(GROUPS, ", "))")
 end
+const INCLUDED = [arg for arg in ARGS if !startswith(arg, "-")]
+const EXCLUDED = [arg[2:end] for arg in ARGS if startswith(arg, "-")]
+const SELECTED = Tuple(filter(group -> !(group in EXCLUDED), isempty(INCLUDED) ? collect(GROUPS) : INCLUDED))
 selected(group) = group in SELECTED
 
 # Runs `file` in a Julia process of its own, on `nranks` MPI ranks if given
-function run_separately(file; nranks = nothing)
+# A run that takes longer than `timeout` seconds is killed and counts as a failure, so a
+# hang (ranks waiting on each other in a collective call) fails the test instead of
+# holding the job until CI gives up.
+function run_separately(file; nranks = nothing, timeout = 1800)
     julia = `$(Base.julia_cmd()) --project=. $(joinpath(@__DIR__, file))`
     cmd = isnothing(nranks) ? julia : `$(mpiexec()) -n $nranks $julia`
-    return success(pipeline(cmd, stderr = stderr))
+    process = run(pipeline(cmd, stderr = stderr); wait = false)
+    if timedwait(() -> !process_running(process), timeout) !== :ok
+        @error "timed out after $timeout s, killing it" file
+        kill(process)
+        return false
+    end
+    return success(process)
 end
 
 if selected("core")
@@ -48,18 +61,17 @@ if selected("core")
     include("core/coexist.jl")          # Float32 and ComplexF64 libraries side by side
     include("core/petscbool.jl")        # PetscBool is one byte (PETSc >= 3.24)
     include("core/destroy.jl")          # destroy! guards: stale cycle, double destroy
+    include("core/exception_safety.jl") # a throw mid-checkout or mid-constructor hands back what it took
+    include("core/finalizer_queue.jl")  # the GC finalizer queues; a PETSc.jl call destroys
     include("core/handles.jl")          # destroy! on IS, AO, PF, Tao; ISColoringGetIS ownership
     include("core/handle_arrays.jl")    # C arrays of handles go back to their release function
     include("core/lifetimes.jl")        # arrays a Vec or Mat wraps live as long as it does
     include("core/with_destroy.jl")      # with_destroy destroys what it tracks, also after an exception
-    include("core/deprecations.jl")     # the v0.4 names still work and warn (the only file calling them)
-    include("core/announce_v06.jl")     # calls that change in v0.6 warn once
     include("core/performance.jl")      # allocations per call, flat in the problem size
     include("core/api_surface.jl")      # scripts/api_surface.jl --check: the register covers the surface
     @testset "method ambiguities do not grow" begin
-        # 130 with the regenerated wrappers (all in the high-level layer); regenerate or rename
-        # without adding new ones
-        @test length(detect_ambiguities(PETSc; recursive = true)) <= 130
+        # all in the high-level layer; regenerate or rename without adding new ones
+        @test length(detect_ambiguities(PETSc; recursive = true)) <= 6
     end
 end
 
@@ -68,13 +80,18 @@ if selected("vecmat")
     include("vecmat/mat.jl")
     include("vecmat/mat_vec_methods.jl")  # copyto!, fill!, zero_rows!, set_option!, diagonal!, isassembled
     include("vecmat/matshell.jl")
+    include("vecmat/index_checks.jl")    # length checks and conversions in setindex! and mul!
     include("vecmat/linear_algebra.jl")  # copy, dot, axpy!, +, -, * on Vecs and Mats
+    include("vecmat/vec_base.jl")        # AbstractVector contract: ==, hash, reductions, collect
+    include("vecmat/mat_base.jl")        # AbstractMatrix contract: ==, equal, isapprox, collect, sum
+    include("vecmat/mat_coo.jl")         # COO assembly of a matrix from a DM
 end
 
 if selected("solvers")
     include("solvers/ksp.jl")
     include("solvers/pc.jl")              # high-level PC
     include("solvers/snes.jl")
+    include("solvers/callback_contract.jl")  # callback return value ignored; PetscReal norms in a convergence test
     include("solvers/solver_api.jl")      # KSP/SNES/TS/PC readers, operators, prefixes, set_from_options!
     include("solvers/convergence.jl")     # ConvergenceError, solve!(…; check), the divergence warning
     include("solvers/options_timing.jl")  # options_at: when constructor options apply; with_options
@@ -101,6 +118,7 @@ if selected("lowlevel")
     include("lowlevel/readers.jl")             # LibPETSc readers return plain values
     include("lowlevel/string_arrays.jl")       # char *** out-parameters return Vector{String}
     include("lowlevel/wrapper_signatures.jl")  # wrapper arguments take the abstract types
+    include("lowlevel/array_arguments.jl")     # pointer arguments PETSc treats as arrays
     include("lowlevel/wrapper_quality.jl")     # every generated method infers a concrete return type; no allocations
     include("lowlevel/wrapper_leaks.jl")       # repeated create/destroy and Get/Restore pairs do not grow memory
     include("lowlevel/viewer.jl")
@@ -109,12 +127,6 @@ if selected("lowlevel")
     include("lowlevel/petscsection.jl")
     include("lowlevel/petscsf.jl")             # graph and communication functions
     include("lowlevel/tao.jl")
-end
-
-if selected("regression")
-    include("regression/ts_ex51.jl")           # repeated ex51 solves
-    include("regression/ts_ex51_implicit.jl")  # repeated implicit Gauss solves
-    include("regression/ts_ex16.jl")           # the van der Pol IMEX example
 end
 
 if selected("examples")
@@ -128,15 +140,19 @@ if selected("examples")
     include("examples/manual_viewer.jl")  # the PetscViewer examples in the manual
 
     include("examples/examples.jl")       # every script in examples/
+    include("examples/dmplex.jl")         # the DMPlex examples with their physics and solver options
+    include("examples/dmstag.jl")         # dmstag_stokes: convergence order, direct solve, iteration counts
+    include("examples/ts_ex51.jl")        # ex51 orders, explicit and Gauss
+    include("examples/ts_ex16.jl")        # the van der Pol IMEX example
     include("examples/mpi_examples.jl")   # the examples marked `# INCLUDE IN MPI TEST`
 end
 
 # Last, so that no MPI run happens inside another
 if selected("mpi")
     @testset "MPI Tests" begin
-        for file in ("mpi/vec.jl", "mpi/mat.jl", "vecmat/linear_algebra.jl", "solvers/ksp.jl", "dm/dmstag.jl",
-                     "mpi/dmstag_halos.jl", "mpi/blas_threads.jl",
-                     "core/with_destroy.jl")
+        for file in ("mpi/vec.jl", "mpi/mat.jl", "vecmat/linear_algebra.jl", "vecmat/vec_base.jl", "vecmat/mat_base.jl", "vecmat/mat_coo.jl", "solvers/ksp.jl", "dm/dmstag.jl",
+                     "mpi/dmstag_halos.jl", "mpi/blas_threads.jl", "mpi/star_fd_coloring.jl",
+                     "core/with_destroy.jl", "mpi/ts.jl")
             @test run_separately(file; nranks = 4)
         end
     end

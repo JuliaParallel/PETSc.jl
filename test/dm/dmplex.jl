@@ -23,10 +23,11 @@ const PetscInt    = _dmplex_petsclib.PetscInt
 # Serial-safe communicator (shared across all lib loops)
 const _TC = MPI.COMM_SELF
 
-# PetscFE is a bare Ptr, so no finalizer is attached and every FE created here
-# has to be released with LibPETSc.PetscFEDestroy or it lives until
-# PetscFinalize. Where an FE is handed to a DM, DMSetField takes its own
-# reference, so the destroy can follow immediately after set_field!.
+# An FE from PETSc.fe_create_default or fe_create_lagrange is released with
+# PETSc.destroy! (the garbage collector frees it as well on one rank); one from
+# LibPETSc.PetscFECreate* has no finalizer and goes through LibPETSc.PetscFEDestroy.
+# Where an FE is handed to a DM, DMSetField takes its own reference, so the
+# destroy can follow immediately after set_field!.
 
 # Intel Mac (x86_64) crashes inside DMPlex + PetscFE operations with the
 # current PETSc_jll binary.  Guard the PETSc-dependent testset; the pure-Julia
@@ -53,6 +54,13 @@ function _dm_f1(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
     end
 end
 const _dm_f1_ptr = PETSc.@residual_fn(_dmplex_petsclib, _dm_f1, dim_)
+
+# Copies the first auxiliary field into the output
+function _dm_copy_aux(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
+                      aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, out)
+    out[1] = a[aOff[1]+1]
+end
+const _dm_copy_aux_ptr = PETSc.@residual_fn(_dmplex_petsclib, _dm_copy_aux, 1)
 
 # g3: identity stiffness tensor (Laplacian Jacobian)
 function _dm_g3(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
@@ -83,6 +91,32 @@ const _dm_zero_ptr = PETSc.@simple_fn(_dmplex_petsclib, _dm_zero)
 _dm_one(t, x, u, ctx) = (u[1] = x[1] + 1; nothing)
 const _dm_one_ptr = PETSc.@simple_fn(typeof(_dmplex_petsclib), _dm_one)
 
+# A pointwise function that throws
+_dm_throws(t, x, u, ctx) = error("exact solution failed")
+const _dm_throws_ptr = PETSc.@simple_fn(_dmplex_petsclib, _dm_throws)
+function _dm_f0_throws(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
+                       aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, f0)
+    error("f0 failed")
+end
+const _dm_f0_throws_ptr = PETSc.@residual_fn(_dmplex_petsclib, _dm_f0_throws, 1)
+
+# f0 = u·x₁ + ∂u/∂x₂, recording the type it was handed
+const _dm_arg_type = Ref{Any}(nothing)
+function _dm_f0_args(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x,
+                     aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, f0)
+    _dm_arg_type[] = typeof(u_x)
+    f0[1] = u[1] * x[1] + u_x[2]
+end
+const _dm_f0_args_ptr = PETSc.@residual_fn(_dmplex_petsclib, _dm_f0_args, 1)
+
+# Objectives of a two-field DM: ∫u₀ dx for field 0 and ∫u₁² dx for field 1
+_dm_obj_u0(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, obj) =
+    (obj[1] = u[uOff[1]+1]; nothing)
+_dm_obj_u1sq(dim_, Nf, NfAux, uOff, uOff_x, u, u_t, u_x, aOff, aOff_x, a, a_t, a_x, t, x, nC, cst, obj) =
+    (obj[1] = u[uOff[2]+1]^2; nothing)
+const _dm_obj_u0_ptr   = PETSc.@residual_fn(_dmplex_petsclib, _dm_obj_u0, 1)
+const _dm_obj_u1sq_ptr = PETSc.@residual_fn(_dmplex_petsclib, _dm_obj_u1sq, 1)
+
 # ─────────────────────────────────────────────────────────────────────────────
 @testset "DMPlex" begin
 
@@ -99,6 +133,97 @@ else
     @test err == 0
     @test u[1] == 3
     @test_throws "must name a PETSc library" macroexpand(@__MODULE__, :(PETSc.@simple_fn(1, _dm_one)))
+end
+
+# An exception must not unwind through PETSc's C frames: the wrapper returns an error code
+@testset "pointwise function that throws" begin
+    x = [2.0]
+    u = [0.0]
+    err = redirect_stderr(devnull) do
+        ccall(_dm_throws_ptr, Cint, (PetscInt, Float64, Ptr{Float64}, PetscInt, Ptr{Float64}, Ptr{Cvoid}),
+              1, 0, x, 1, u, C_NULL)
+    end
+    @test err != 0
+
+    # f0 of a residual: dim = 1, one field, no auxiliary fields, no constants
+    uOff = PetscInt[0, 1]
+    ua = [1.0]
+    xa = [0.5]
+    out = [0.0]
+    redirect_stderr(devnull) do
+        ccall(_dm_f0_throws_ptr, Cvoid,
+              (PetscInt, PetscInt, PetscInt, Ptr{PetscInt}, Ptr{PetscInt},
+               Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{PetscInt}, Ptr{PetscInt},
+               Ptr{Float64}, Ptr{Float64}, Ptr{Float64},
+               Float64, Ptr{Float64}, PetscInt, Ptr{Float64}, Ptr{Float64}),
+              1, 1, 0, uOff, uOff, ua, ua, ua, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL,
+              0.0, xa, 0, C_NULL, out)
+    end
+    @test out == [0.0]   # the call returned instead of unwinding through C
+
+    dm = PETSc.DMPlex(_dmplex_petsclib, _TC, 2, false, [4, 4])
+    fe = PETSc.fe_create_lagrange(_dmplex_petsclib, _TC, 2, 1, false, 1)
+    PETSc.set_field!(dm, 0, fe)
+    PETSc.destroy!(fe)
+    PETSc.create_ds!(dm)
+    u = PETSc.global_vec(dm)
+    @test_throws "exact solution failed" PETSc.project_function!(u, dm, 0.0, [_dm_throws_ptr];
+                                                                 mode = LibPETSc.INSERT_ALL_VALUES)
+    foreach(PETSc.destroy!, (u, dm))
+end
+
+# DMPlexComputeIntegralFEM returns one integral per field. On the unit square
+# with u₀ = x + 1 and u₁ = x + y, both exact in Q1: ∫u₀ dx = 3/2 and
+# ∫u₁² dx = 1/3 + 1/2 + 1/3 = 7/6, which Q1's 2×2 Gauss rule integrates exactly
+@testset "DMPlexComputeIntegralFEM, two fields" begin
+    lib = _dmplex_petsclib
+    dm  = PETSc.DMPlex(lib, _TC, 2, false, [4, 4])
+    for field in (0, 1)
+        fe = PETSc.fe_create_lagrange(lib, _TC, 2, 1, false, 1)
+        PETSc.set_field!(dm, field, fe)
+        PETSc.destroy!(fe)
+    end
+    PETSc.create_ds!(dm)
+
+    u = PETSc.global_vec(dm)
+    PETSc.project_function!(u, dm, 0.0, [_dm_one_ptr, _dm_exact_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
+    ds = PETSc.ds(dm)
+    LibPETSc.PetscDSSetObjective(lib, ds.ptr, 0, _dm_obj_u0_ptr)
+    LibPETSc.PetscDSSetObjective(lib, ds.ptr, 1, _dm_obj_u1sq_ptr)
+
+    integral = LibPETSc.DMPlexComputeIntegralFEM(lib, dm, u, C_NULL)
+    @test integral isa Vector{Float64}
+    @test integral ≈ [3 / 2, 7 / 6] rtol = 1e-12
+    foreach(PETSc.destroy!, (u, dm))
+end
+
+# The array arguments are AbstractVectors over PETSc's memory, and a call allocates
+# nothing: PETSc makes one per quadrature point and point function
+@testset "pointwise arguments" begin
+    uOff = PetscInt[0, 1]
+    uOff_x = PetscInt[0, 2]
+    u = [2.0]
+    u_x = [1.0, 3.0]
+    x = [0.5, 0.25]
+    out = [0.0]
+    call() = ccall(_dm_f0_args_ptr, Cvoid,
+                   (PetscInt, PetscInt, PetscInt, Ptr{PetscInt}, Ptr{PetscInt},
+                    Ptr{Float64}, Ptr{Float64}, Ptr{Float64}, Ptr{PetscInt}, Ptr{PetscInt},
+                    Ptr{Float64}, Ptr{Float64}, Ptr{Float64},
+                    Float64, Ptr{Float64}, PetscInt, Ptr{Float64}, Ptr{Float64}),
+                   2, 1, 0, uOff, uOff_x, u, u, u_x, C_NULL, C_NULL, C_NULL, C_NULL, C_NULL,
+                   0.0, x, 0, C_NULL, out)
+    call()
+    @test out == [4.0]
+    @test _dm_arg_type[] <: AbstractVector{Float64}
+    @test (@allocated call()) == 0
+
+    v = PETSc.PtrVector(pointer(u_x), 2)
+    @test v == [1.0, 3.0]
+    @test pointer(v) == pointer(u_x)
+    @test_throws BoundsError v[3]
+    v[2] = 5
+    @test u_x[2] == 5
 end
 
 
@@ -398,17 +523,99 @@ for petsclib in PETSc.petsclibs
         PETSc.destroy!(dm_hex)
     end
 
-    # ── distribute (serial: mesh stays on one rank) ─────────────────────
-    @testset "distribute serial" begin
+    # ── distribute on one rank: an owned clone with the fields ───────────
+    @testset "distribute on one rank" begin
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
-        # On COMM_SELF (1 rank), DMPlexDistribute returns a DM with NULL ptr
-        # (no redistribution needed).  We just check it does not throw.
-        dm_par = @test_nowarn PETSc.distribute(dm; overlap = 0)
-        @test dm_par isa LibPETSc.AbstractPetscDM
+        fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
+        PETSc.set_field!(dm, 0, fe)
+        PETSc.destroy!(fe)
+        PETSc.create_ds!(dm)
+        u = PETSc.global_vec(dm)
+        n = length(u)
+        PETSc.destroy!(u)
 
-        # destroy! skips a NULL pointer, so this is a no-op on one rank and
-        # frees the redistributed mesh on several.
-        PETSc.destroy!(dm_par)
+        d = PETSc.distribute(dm; overlap = 0)
+        @test d isa PETSc.DMPlex
+        @test PETSc.owns(d)
+        @test d.ptr != C_NULL && d.ptr != dm.ptr
+
+        # the old mesh can go, as in `d = distribute(dm); destroy!(dm); dm = d`
+        PETSc.destroy!(dm)
+        @test LibPETSc.DMGetNumFields(petsclib, d) == 1
+        u = PETSc.global_vec(d)
+        @test length(u) == n > 0
+        foreach(PETSc.destroy!, (u, d))
+    end
+
+    # ── handles for PetscFE, DMLabel and MatNullSpace ─────────────────────
+    @testset "typed handles" begin
+        dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
+        fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
+        fe2 = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
+        @test fe isa LibPETSc.PetscFE{typeof(petsclib)}
+        @test PETSc.owns(fe)
+        @test fe.age == petsclib.age
+
+        # copy_quadrature! mutates its first argument
+        @test PETSc.copy_quadrature!(fe2, fe) === fe2
+
+        # the library comes from the handle
+        @test PETSc.set_name!(fe, "u") === fe
+        @test PETSc.set_name!(dm, "mesh") === dm
+
+        # a constant null space on an FE and on an index set
+        @test PETSc.compose_constant_nullspace!(fe) === fe
+        nsp = PETSc.mat_nullspace_create(petsclib, _TC; has_const = true)
+        @test nsp isa LibPETSc.MatNullSpace{typeof(petsclib)}
+        PETSc.destroy!(nsp)
+        @test nsp.ptr == C_NULL
+        @test_throws "was destroyed" LibPETSc.MatNullSpaceView(petsclib, nsp, LibPETSc.PETSC_VIEWER_STDOUT_SELF(petsclib))
+
+        # a label is borrowed from its DM; a missing one is `nothing`
+        lbl = PETSc.label(dm, "marker")
+        @test lbl isa LibPETSc.DMLabel{typeof(petsclib)}
+        @test !PETSc.owns(lbl)
+        PETSc.destroy!(lbl)
+        @test lbl.ptr != C_NULL
+        @test isnothing(PETSc.label(dm, "no_such_label"))
+
+        # set_field! takes the FE, and a label or none
+        @test PETSc.set_field!(dm, 0, fe) === dm
+        @test_throws MethodError PETSc.set_field!(dm, 0, fe.ptr)
+
+        # a destroyed FE cannot be passed to PETSc again
+        PETSc.destroy!(fe)
+        @test fe.ptr == C_NULL
+        @test_throws "was destroyed" PETSc.set_field!(dm, 1, fe)
+        @test PETSc.destroy!(fe) === nothing
+        PETSc.destroy!(fe2)
+
+        # a null space on an index set, the form the fieldsplit examples use
+        is = LibPETSc.ISCreateStride(petsclib, _TC, PetscInt(4), PetscInt(0), PetscInt(1))
+        @test PETSc.compose_constant_nullspace!(is) === is
+        PETSc.destroy!(is)
+
+        # an FE and a null space dropped without destroy! are freed by the collector
+        function dropped()
+            PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
+            PETSc.mat_nullspace_create(petsclib, _TC; has_const = true)
+            return nothing
+        end
+        dropped()
+        GC.gc(); GC.gc()
+        @test_nowarn PETSc.drain_destroy_queue!()
+
+        # a label can be given to set_field!
+        fe3 = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
+        @test PETSc.set_field!(dm, 1, fe3; label = PETSc.label(dm, "marker")) === dm
+        PETSc.destroy!(fe3)
+
+        # the discrete system of a DM is borrowed
+        PETSc.create_ds!(dm)
+        ds = PETSc.ds(dm)
+        @test !PETSc.owns(ds)
+        @test ds.age == petsclib.age
+
         PETSc.destroy!(dm)
     end
 
@@ -416,9 +623,9 @@ for petsclib in PETSc.petsclibs
     @testset "set_name!" begin
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
-        @test_nowarn PETSc.set_name!(petsclib, dm, "testmesh")
-        @test_nowarn PETSc.set_name!(petsclib, fe, "temperature")
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        @test_nowarn PETSc.set_name!(dm, "testmesh")
+        @test_nowarn PETSc.set_name!(fe, "temperature")
+        PETSc.destroy!(fe)
 
         PETSc.destroy!(dm)
     end
@@ -428,11 +635,11 @@ for petsclib in PETSc.petsclibs
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
         # DMPlexCreateBoxMesh always creates a "marker" label for the boundary
         lbl = PETSc.label(dm, "marker")
-        @test lbl isa Ptr{Cvoid}
-        @test lbl != C_NULL
-        # Non-existent label → C_NULL
+        @test lbl isa PETSc.LibPETSc.DMLabel
+        @test !PETSc.owns(lbl)
+        # Non-existent label → nothing
         lbl_none = PETSc.label(dm, "no_such_label_xyz")
-        @test lbl_none == C_NULL
+        @test isnothing(lbl_none)
 
         PETSc.destroy!(dm)
     end
@@ -441,11 +648,11 @@ for petsclib in PETSc.petsclibs
     @testset "fe_create_default" begin
         fe = PETSc.fe_create_default(petsclib, _TC, 2, 1, false; degree = 1)
         @test convert(Ptr{Cvoid}, fe) != C_NULL
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         if real(PetscScalar_t) != Float32
             fe2 = PETSc.fe_create_default(petsclib, _TC, 2, 2, true; degree = 2)
             @test convert(Ptr{Cvoid}, fe2) != C_NULL
-            LibPETSc.PetscFEDestroy(petsclib, fe2)
+            PETSc.destroy!(fe2)
         end
     end
 
@@ -453,28 +660,28 @@ for petsclib in PETSc.petsclibs
     @testset "fe_create_lagrange" begin
         fe_q1 = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
         @test convert(Ptr{Cvoid}, fe_q1) != C_NULL
-        LibPETSc.PetscFEDestroy(petsclib, fe_q1)
+        PETSc.destroy!(fe_q1)
         fe_q2 = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 2)
         @test convert(Ptr{Cvoid}, fe_q2) != C_NULL
-        LibPETSc.PetscFEDestroy(petsclib, fe_q2)
+        PETSc.destroy!(fe_q2)
         if real(PetscScalar_t) != Float32
             fe_p1 = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, true, 1)
             @test convert(Ptr{Cvoid}, fe_p1) != C_NULL
-            LibPETSc.PetscFEDestroy(petsclib, fe_p1)
+            PETSc.destroy!(fe_p1)
         end
         fe_3d = PETSc.fe_create_lagrange(petsclib, _TC, 3, 3, false, 1)
         @test convert(Ptr{Cvoid}, fe_3d) != C_NULL
-        LibPETSc.PetscFEDestroy(petsclib, fe_3d)
+        PETSc.destroy!(fe_3d)
     end
 
     # ── set_field! / create_ds! / ds ────────────────────────────────────────
     @testset "set_field! / create_ds! / ds" begin
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
-        PETSc.set_name!(petsclib, fe, "u")
+        PETSc.set_name!(fe, "u")
 
         @test_nowarn PETSc.set_field!(dm, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         @test_nowarn PETSc.create_ds!(dm)
 
         ds = PETSc.ds(dm)
@@ -489,7 +696,7 @@ for petsclib in PETSc.petsclibs
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
         PETSc.set_field!(dm, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         PETSc.create_ds!(dm)
         ds = PETSc.ds(dm)
         @test_nowarn PETSc.set_constants!(ds, [1.0, 2.0, 3.0])
@@ -502,7 +709,7 @@ for petsclib in PETSc.petsclibs
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
         PETSc.set_field!(dm, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         PETSc.create_ds!(dm)
         ds = PETSc.ds(dm)
 
@@ -518,7 +725,7 @@ for petsclib in PETSc.petsclibs
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
         PETSc.set_field!(dm, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         PETSc.create_ds!(dm)
         ds = PETSc.ds(dm)
         @test_nowarn PETSc.set_jacobian_preconditioner!(
@@ -532,7 +739,7 @@ for petsclib in PETSc.petsclibs
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
         PETSc.set_field!(dm, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         PETSc.create_ds!(dm)
 
         gvec = PETSc.global_vec(dm)
@@ -551,7 +758,7 @@ for petsclib in PETSc.petsclibs
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
         PETSc.set_field!(dm, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         PETSc.create_ds!(dm)
 
         gvec = PETSc.global_vec(dm)
@@ -593,19 +800,23 @@ for petsclib in PETSc.petsclibs
     @testset "copy_disc!" begin
         dm_src = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
-        PETSc.set_name!(petsclib, fe, "u")
+        PETSc.set_name!(fe, "u")
         PETSc.set_field!(dm_src, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         PETSc.create_ds!(dm_src)
         ds_src = PETSc.ds(dm_src)
         PETSc.set_exact_solution!(ds_src, 0, _dm_exact_ptr)
 
         dm_dst = PETSc.clone(dm_src)
-        @test_nowarn PETSc.copy_disc!(dm_src, dm_dst)
+        @test LibPETSc.DMGetNumFields(petsclib, dm_dst) == 0
+        # The destination comes first, as for `copyto!`, and is returned
+        @test PETSc.copy_disc!(dm_dst, dm_src) === dm_dst
 
-        # After copy_disc, the destination should also have a DS
+        # After copy_disc, the destination has the field and a DS
+        @test LibPETSc.DMGetNumFields(petsclib, dm_dst) == 1
         ds_dst = PETSc.ds(dm_dst)
         @test ds_dst isa PETSc.PetscDS
+        @test LibPETSc.DMGetNumFields(petsclib, dm_src) == 1
 
         PETSc.destroy!(dm_dst)
         PETSc.destroy!(dm_src)
@@ -617,12 +828,12 @@ for petsclib in PETSc.petsclibs
         # field 0: scalar u; field 1: scalar p
         fe_u = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 2)
         fe_p = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
-        PETSc.set_name!(petsclib, fe_u, "velocity")
-        PETSc.set_name!(petsclib, fe_p, "pressure")
+        PETSc.set_name!(fe_u, "velocity")
+        PETSc.set_name!(fe_p, "pressure")
         @test_nowarn PETSc.set_field!(dm, 0, fe_u)
-        LibPETSc.PetscFEDestroy(petsclib, fe_u)
+        PETSc.destroy!(fe_u)
         @test_nowarn PETSc.set_field!(dm, 1, fe_p)
-        LibPETSc.PetscFEDestroy(petsclib, fe_p)
+        PETSc.destroy!(fe_p)
         @test_nowarn PETSc.create_ds!(dm)
 
         ds = PETSc.ds(dm)
@@ -635,17 +846,44 @@ for petsclib in PETSc.petsclibs
         PETSc.destroy!(dm)
     end
 
+    # Projecting the constants out of x = 1 zeroes the pressure and leaves the velocity
+    @testset "set_constant_nullspace!" begin
+        dm = PETSc.DMPlex(petsclib, _TC, 2, false, [3, 3])
+        for (field, degree) in ((0, 2), (1, 1))
+            fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, degree)
+            PETSc.set_field!(dm, field, fe)
+            PETSc.destroy!(fe)
+        end
+        PETSc.create_ds!(dm)
+        @test PETSc.set_constant_nullspace!(dm, 1) === dm
+
+        A = PETSc.PetscMat(dm)
+        nsp = LibPETSc.MatNullSpace{typeof(petsclib)}(C_NULL; own = false)
+        LibPETSc.MatGetNullSpace(petsclib, A, nsp)
+        @test nsp.ptr != C_NULL
+        x = PETSc.global_vec(dm)
+        fill!(x, 1)
+        LibPETSc.MatNullSpaceRemove(petsclib, nsp, x)
+        _, _, (is_u, is_p) = LibPETSc.DMCreateFieldIS(petsclib, dm)
+        for (is, expected) in ((is_u, 1), (is_p, 0))
+            sub = LibPETSc.VecGetSubVector(petsclib, x, is)
+            @test all(v -> isapprox(v, expected; atol = 1e-12), sub[:])
+            LibPETSc.VecRestoreSubVector(petsclib, x, is, sub)
+        end
+        foreach(PETSc.destroy!, (is_u, is_p, x, A, dm))
+    end
+
     # ── add_boundary! ────────────────────────────────────────────────────────
     @testset "add_boundary!" begin
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
-        PETSc.set_name!(petsclib, fe, "u")
+        PETSc.set_name!(fe, "u")
         PETSc.set_field!(dm, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         PETSc.create_ds!(dm)
 
         label = PETSc.label(dm, "marker")
-        @test label != C_NULL
+        @test !isnothing(label)
 
         ret = PETSc.add_boundary!(
             dm,
@@ -667,9 +905,9 @@ for petsclib in PETSc.petsclibs
         # The L² error of the projected function vs itself must be ≈ 0.
         dm = PETSc.DMPlex(petsclib, _TC, 2, false, [8, 8])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
-        PETSc.set_name!(petsclib, fe, "u")
+        PETSc.set_name!(fe, "u")
         PETSc.set_field!(dm, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         PETSc.create_ds!(dm)
 
         u = PETSc.global_vec(dm)
@@ -686,9 +924,9 @@ for petsclib in PETSc.petsclibs
     @testset "project_function! simplex" begin
         dm = PETSc.DMPlex(petsclib, _TC, 2, true, [8, 8])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, true, 1)
-        PETSc.set_name!(petsclib, fe, "u")
+        PETSc.set_name!(fe, "u")
         PETSc.set_field!(dm, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         PETSc.create_ds!(dm)
 
         u = PETSc.global_vec(dm)
@@ -705,9 +943,9 @@ for petsclib in PETSc.petsclibs
     @testset "3D hex mesh + FE + project" begin
         dm = PETSc.DMPlex(petsclib, _TC, 3, false, [4, 4, 4])
         fe = PETSc.fe_create_lagrange(petsclib, _TC, 3, 1, false, 1)
-        PETSc.set_name!(petsclib, fe, "u3d")
+        PETSc.set_name!(fe, "u3d")
         PETSc.set_field!(dm, 0, fe)
-        LibPETSc.PetscFEDestroy(petsclib, fe)
+        PETSc.destroy!(fe)
         PETSc.create_ds!(dm)
 
         # _dm_exact sums all coordinate components, works in any dimension.
@@ -718,6 +956,31 @@ for petsclib in PETSc.petsclibs
 
         PETSc.destroy!(u)
         PETSc.destroy!(dm)
+    end
+
+    # ── set_auxiliary_vec! ───────────────────────────────────────────────────
+    @testset "set_auxiliary_vec!" begin
+        # The pointwise functions of dm see the attached field as `a`: projecting a
+        # copy of it gives back the u = x₁ + x₂ put in, exact in Q1
+        dm = PETSc.DMPlex(petsclib, _TC, 2, false, [4, 4])
+        fe = PETSc.fe_create_lagrange(petsclib, _TC, 2, 1, false, 1)
+        PETSc.set_field!(dm, 0, fe)
+        PETSc.create_ds!(dm)
+        dm_aux = PETSc.clone(dm)
+        PETSc.set_field!(dm_aux, 0, fe)
+        PETSc.create_ds!(dm_aux)
+        PETSc.destroy!(fe)
+
+        aux = PETSc.global_vec(dm_aux)
+        PETSc.project_function!(aux, dm_aux, 0.0, [_dm_exact_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
+        aux_local = PETSc.global_to_local!(PETSc.local_vec(dm_aux), dm_aux, aux)
+        @test PETSc.set_auxiliary_vec!(dm, aux_local) === dm
+
+        u, v = PETSc.global_vec(dm), PETSc.global_vec(dm)
+        PETSc.project_field!(v, dm, 0.0, u, [_dm_copy_aux_ptr]; mode = LibPETSc.INSERT_ALL_VALUES)
+        @test PETSc.l2diff(dm, 0.0, [_dm_exact_ptr], nothing, v) ≈ 0.0 atol = 1e-12
+
+        foreach(PETSc.destroy!, (u, v, aux_local, aux, dm_aux, dm))
     end
     end # PetscScalar_t == Float64
 
@@ -730,8 +993,8 @@ end # @testset "DMPlex"
 
 # ── vtk_merge_tensor ────────────────────────────────────────────────────────
 # These tests are pure Julia string/binary manipulation — no PETSc lib needed.
-# They test the copy in the examples, which ex17 and ex62b include.
-include(joinpath(pkgdir(PETSc), "examples", "dmplex", "vtk_tensor.jl"))
+# They test the copy in the examples, which ex62b_sinking.jl includes.
+include(joinpath(pkgdir(PETSc), "examples", "shared", "vtk_tensor.jl"))
 @testset "vtk_merge_tensor" begin
 
     # Build a minimal appended-binary VTK file with two sets of 9 scalar arrays
@@ -787,6 +1050,38 @@ _"""
         @test contains(xml, "Name=\"stress_dev\" NumberOfComponents=\"9\"")
         @test !contains(xml, "strainrate.0")
         @test !contains(xml, "stress_dev.0")
+    end
+
+    @testset "a name without 9 arrays" begin
+        path = tempname() * ".vtu"
+        _make_vtu(path, ["strainrate"])
+        @test_throws "has 0 arrays named stress.k, expected 9" vtk_merge_tensor(path, "stress")
+        @test_throws "no file" vtk_merge_tensor(path * ".missing", "strainrate")
+        rm(path)
+    end
+
+    # The merge replaces one span of XML and one of binary data: arrays that are
+    # not consecutive would lose whatever sits between them
+    @testset "arrays not one after the other" begin
+        path = tempname() * ".vtu"
+        stride = 8 + 4 * 8
+        tag(k, off) = "Name=\"strainrate.$k\" NumberOfComponents=\"1\" " *
+                      "format=\"appended\" offset=\"$off\""
+
+        # Another array listed between components 4 and 5
+        _make_vtu(path, ["strainrate"])
+        other = "Name=\"other\" format=\"appended\" offset=\"0\" />\n<DataArray "
+        write(path, replace(read(path, String), tag(5, 5stride) => other * tag(5, 5stride)))
+        @test_throws "not listed one after the other" vtk_merge_tensor(path, "strainrate")
+
+        # The data of components 3 and 4 stored in swapped order
+        _make_vtu(path, ["strainrate"])
+        xml = read(path, String)
+        swapped = replace(xml, tag(3, 3stride) => tag(3, 4stride),
+                               tag(4, 4stride) => tag(4, 3stride))
+        write(path, swapped)
+        @test_throws "are not stored one after the other" vtk_merge_tensor(path, "strainrate")
+        rm(path)
     end
 
     @testset "second name not 'T' (regression for SubString[1] bug)" begin

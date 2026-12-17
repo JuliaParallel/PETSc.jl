@@ -14,6 +14,20 @@ struct CUDAMemBackend <: AbstractPetscMemBackend end
 PETSc.memtype_backend(::Val{PETSC_MEMTYPE_DEVICE}) = CUDAMemBackend()
 PETSc.array_type(::Val{PETSC_MEMTYPE_DEVICE}) = CuArray
 
+# PETSc uses the device CUDA.jl has selected, so that the device memory it hands
+# out belongs to the context CUDA.jl launches kernels in. Only a PETSc built with
+# CUDA reads the option; any other build would report it unused at exit.
+device_options(petsclib) =
+    CUDA.functional() && PETSc.has_symbol(petsclib, :VecCreateSeqCUDA) ?
+    ["-device_select_cuda" => string(CUDA.deviceid(CUDA.device()))] : Pair{String, String}[]
+
+# With the extension loaded, `memtype = :native` checkouts wrap device memory.
+function __init__()
+    push!(PETSc.device_memtypes, PETSC_MEMTYPE_DEVICE)
+    push!(PETSc.device_option_hooks, device_options)
+    return nothing
+end
+
 # CUDA.jl launches kernels on its own stream, PETSc reads on its own.
 PETSc.synchronize_device(::CUDAMemBackend) = CUDA.synchronize()
 
@@ -22,31 +36,23 @@ device_array(arr) = CUDA.unsafe_wrap(CuArray,
     reinterpret(CuPtr{eltype(arr)}, UInt(pointer(arr))), length(arr); own = false)
 
 # ============================================================================
+#   set_values_coo!
+# ============================================================================
+
+# A cuSPARSE matrix reads the values in place, through a host-typed Vector over
+# the device memory that only PETSc touches. A host matrix gets a host copy.
+function PETSc.coo_values(A, ::Type{T}, vals::CuArray{T}) where {T}
+    occursin("cusparse", String(PETSc.type_name(A))) || return Array(vals)
+    # PETSc reads on its own stream, after what CUDA.jl's stream wrote
+    CUDA.synchronize()
+    return unsafe_wrap(Array, Ptr{T}(UInt(pointer(vals))), length(vals))
+end
+
+# ============================================================================
 #   with_local_array!
 # ============================================================================
 
 PETSc.make_local_array(cpu_arr, ::CUDAMemBackend) = device_array(cpu_arr)
-
-# The finalizer-based checkout, handed back when the CuArray is finalized.
-# with_local_array! uses make_local_array and release_local_array instead.
-function PETSc.wrap_local_array(
-    cpu_arr, ::CUDAMemBackend, vec::AbstractPetscVec{PetscLib};
-    read::Bool, write::Bool,
-) where {PetscLib}
-    dev_arr = device_array(cpu_arr)
-    pv = PETSc.as_petsc_vec(vec)
-    finalizer(dev_arr) do _
-        if write && read
-            LibPETSc.VecRestoreArrayAndMemType(PetscLib, pv, cpu_arr)
-        elseif write
-            LibPETSc.VecRestoreArrayWriteAndMemType(PetscLib, pv, cpu_arr)
-        else
-            LibPETSc.VecRestoreArrayReadAndMemType(PetscLib, pv, cpu_arr)
-        end
-        return nothing
-    end
-    return dev_arr
-end
 
 # ============================================================================
 #   with_local_arrays!

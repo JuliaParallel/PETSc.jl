@@ -14,11 +14,39 @@ struct HIPMemBackend <: AbstractPetscMemBackend end
 PETSc.memtype_backend(::Val{PETSC_MEMTYPE_HIP}) = HIPMemBackend()
 PETSc.array_type(::Val{PETSC_MEMTYPE_HIP}) = ROCArray
 
+# PETSc uses the device AMDGPU.jl has selected, so that the device memory it
+# hands out is on the device AMDGPU.jl launches kernels on. Only a PETSc built
+# with HIP reads the option; any other build would report it unused at exit.
+# AMDGPU.jl counts devices from 1, HIP from 0.
+device_options(petsclib) =
+    AMDGPU.functional() && PETSc.has_symbol(petsclib, :VecCreateSeqHIP) ?
+    ["-device_select_hip" => string(AMDGPU.device_id(AMDGPU.device()) - 1)] : Pair{String, String}[]
+
+# With the extension loaded, `memtype = :native` checkouts wrap device memory.
+function __init__()
+    push!(PETSc.device_memtypes, PETSC_MEMTYPE_HIP)
+    push!(PETSc.device_option_hooks, device_options)
+    return nothing
+end
+
 # AMDGPU.jl launches kernels on its own stream, PETSc reads on its own.
 PETSc.synchronize_device(::HIPMemBackend) = AMDGPU.synchronize()
 
 # A ROCArray over the device memory PETSc handed out. PETSc keeps ownership.
 device_array(arr) = unsafe_wrap(ROCArray, pointer(arr), length(arr); own = false)
+
+# ============================================================================
+#   set_values_coo!
+# ============================================================================
+
+# A hipSPARSE matrix reads the values in place, through a host-typed Vector over
+# the device memory that only PETSc touches. A host matrix gets a host copy.
+function PETSc.coo_values(A, ::Type{T}, vals::ROCArray{T}) where {T}
+    occursin("hipsparse", String(PETSc.type_name(A))) || return Array(vals)
+    # PETSc reads on its own stream, after what AMDGPU.jl's stream wrote
+    AMDGPU.synchronize()
+    return unsafe_wrap(Array, Ptr{T}(UInt(pointer(vals))), length(vals))
+end
 
 # ============================================================================
 #   with_local_array!

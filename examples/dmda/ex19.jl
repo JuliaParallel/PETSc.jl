@@ -1,532 +1,313 @@
+# INCLUDE IN MPI TEST
 #=
-  ex19.jl — 2D Driven Cavity: velocity–vorticity–temperature formulation
-  Port of PETSc snes/tutorials/ex19.c
+  ex19.jl: 2-D driven cavity in the velocity–vorticity–temperature formulation.
+  Port of PETSc snes/tutorials/ex19.c.
 
-  Solves on the unit square [0,1]²:
-    −∇²u  − ∂ω/∂y               = 0
-    −∇²v  + ∂ω/∂x               = 0
-    −∇²ω  + ∇·(uω, vω) − Gr·∂T/∂x = 0
-    −∇²T  + Pr·∇·(uT, vT)       = 0
+  On the unit square, with the unknowns (u, v, ω, T) at every grid point:
+    −∇²u − ∂ω/∂y            = 0
+    −∇²v + ∂ω/∂x            = 0
+    −∇²ω + u·∇ω − Gr ∂T/∂x  = 0
+    −∇²T + Pr u·∇T          = 0
+  5-point finite differences, with first-order upwinding for u·∇. All walls are
+  no-slip, and the top lid moves with u = lid. The left wall is cold (T = 0), the
+  right one hot (T = 1 when Gr > 0), top and bottom are insulated, and ω follows
+  from no-slip at each wall. Newton's method, with a Jacobian from finite
+  differences and a coloring of the stencil.
 
-  4 DOFs per node: (u, v, ω, T).  Convective terms are upwinded.
+  The residual is a KernelAbstractions kernel, so it runs on the CPU or the GPU.
+  On the finest grid the Jacobian values come from the same kernel, on the device;
+  coarser multigrid levels use PETSc's own coloring, on the host.
 
-  Boundary conditions:
-    All walls:   u = v = 0  (no-slip),  except top lid: u = lidvelocity
-    Left:        T = 0  (cold, Dirichlet)
-    Right:       T = 1  (hot, Dirichlet, only when Gr > 0)
-    Top/bottom:  ∂T/∂n = 0  (insulated, Neumann)
-    ω:           derived from the no-slip condition at each wall
+  With ex19.c's defaults (25 × 25 grid, lid = 1/(25·25), Pr = Gr = 1) the
+  initial residual norm must be 0.0406612 and Newton must take 2 iterations,
+  as in PETSc's snes/tutorials/output/ex19_1.out, on any number of ranks. Same
+  for ex19.c's own 4 × 4 grid.
 
   Usage (from the examples/ directory):
-    # Basic run (4×4 default grid)
-    julia --project ex19.jl
+    mpiexec -n 4 julia --project dmda/ex19.jl -snes_monitor -snes_converged_reason
 
-    # Larger grid with SNES convergence output
-    julia --project ex19.jl -snes_monitor -snes_converged_reason -da_grid_x 129 -da_grid_y 129
+  Multigrid with Chebyshev/Jacobi smoothers, with PETSc's log:
 
-    # With PETSc performance log
-    julia --project ex19.jl -da_grid_x 129 -da_grid_y 129 -log_view
+    mpiexec -n 4 julia --project dmda/ex19.jl -da_grid_x 257 -da_grid_y 257 \
+        -pc_type mg -pc_mg_levels 4 -mg_levels_ksp_type chebyshev \
+        -mg_levels_pc_type jacobi -snes_monitor -log_view
 
-    # Multigrid preconditioner (3 levels, Chebyshev+Jacobi smoothers)
-    julia --project ex19.jl -da_grid_x 125 -da_grid_y 125 \\
-        -pc_type mg -pc_mg_levels 3 \\
-        -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi \\
-        -snes_monitor -ksp_monitor
+  On a GPU, with a PETSc built for CUDA (PETSc.set_library!(:cuda)) and CUDA.jl
+  loaded, or -gpu hip with AMDGPU.jl:
 
-    # MPI parallel (4 ranks)
-    mpiexec -n 4 julia --project ex19.jl \\
-        -da_grid_x 257 -da_grid_y 257 \\
-        -pc_type mg -pc_mg_levels 4 \\
-        -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi
+    julia --project dmda/ex19.jl -gpu cuda -da_grid_x 257 -da_grid_y 257 \
+        -pc_type mg -pc_mg_levels 4 -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi
 
-    # GPU: set  gpu = :cuda  or  gpu = :hip  at the top of the file, then:
-    julia --project ex19.jl -da_grid_x 257 -da_grid_y 257 \\
-        -pc_type mg -pc_mg_levels 4 \\
-        -mg_levels_ksp_type chebyshev -mg_levels_pc_type jacobi
-
-  Jacobian strategy:
-    Fine-grid level: manual FD coloring via PETSc.star_fd_coloring +
-      MatSetPreallocationCOOLocal + MatSetValuesCOO.  On GPU the entire
-      perturb → F(x+h) → accumulate loop runs on-device with no host copies.
-    Coarser MG levels: fall back to SNESComputeJacobianDefaultColor
-      (correct for each level's DM, CPU-only).
-
-  Requires: LocalPreferences.toml in examples/ with PetscInt = "Int32" matching
-    the PETSc build (check with: grep sizeof_PetscInt petscconf.h).
-
-  GPU usage: set  gpu = :cuda  (NVIDIA) or  gpu = :hip  (AMD) at the top of this
-    file. Requires PETSc built with --with-cuda or --with-hip, and CUDA.jl or
-    AMDGPU.jl in the environment.
+  The physical parameters are -lidvelocity, -prandtl and -grashof.
 =#
+using PETSc, MPI, KernelAbstractions, Printf
+using LinearAlgebra: norm
+using PETSc: LibPETSc
 
-# ── GPU switch ────────────────────────────────────────────────────────────────
-const gpu = :none   # :cuda (CUDA.jl) or :hip (AMDGPU.jl)
+# The command line when this file runs as a script, none when it is included
+const cli = abspath(PROGRAM_FILE) == (@__FILE__) ? ARGS : String[]
 
-using MPI
-using PETSc
-using KernelAbstractions
+# Defines gpu, backend and gpu_options() from -gpu
+include(joinpath(@__DIR__, "..", "shared", "gpu.jl"))
 
-if gpu === :cuda
-    using CUDA
-elseif gpu === :hip
-    using AMDGPU
+# A copy of the array `a` in the memory of `backend`
+to_device(a) = copyto!(KA.allocate(backend, eltype(a), size(a)), a)
+
+const petsclib = PETSc.getlib(; PetscScalar = Float64)
+PETSc.initialize(petsclib; options = cli)
+const db = PETSc.global_options(petsclib)
+
+# ============================================================================
+#   Physics
+# ============================================================================
+# The four unknowns at every grid point
+const U, V, Ω, T = 1, 2, 3, 4
+
+# The residual (F_u, F_v, F_ω, F_T) at global grid point (i, j), with every
+# equation multiplied by hx hy, as in ex19.c. The point is at (a, b) in the
+# ghosted array x_ghost, which also holds its neighbors.
+# The helpers below are written `f = q -> ...` on purpose: a local `f(q) = ...`
+# is defined before the variables it uses, Julia boxes them, and a GPU kernel
+# can't take a box.
+@inline function cavity_residual(x_ghost, a, b, i, j, grid, params)
+    hx, hy = grid.hx, grid.hy
+    # X(q) is unknown q at this point, X(q, di, dj) at the neighbor (i + di, j + dj)
+    X = (q, di = 0, dj = 0) -> x_ghost[q, a + di, b + dj]
+
+    # Walls: u = v = 0 (u = lid on top), ω = ∂v/∂x − ∂u/∂y by one-sided
+    # differences, T fixed left and right, ∂T/∂y = 0 at the bottom and top.
+    # Corners count as left or right wall.
+    T_right = params.grashof > 0 ? 1.0 : 0.0
+    if i == 1               # left
+        return (X(U), X(V), X(Ω) - (X(V, 1, 0) - X(V)) / hx, X(T))
+    elseif i == grid.mx     # right
+        return (X(U), X(V), X(Ω) - (X(V) - X(V, -1, 0)) / hx, X(T) - T_right)
+    elseif j == 1           # bottom
+        return (X(U), X(V), X(Ω) + (X(U, 0, 1) - X(U)) / hy, X(T) - X(T, 0, 1))
+    elseif j == grid.my     # top
+        return (X(U) - params.lid, X(V), X(Ω) + (X(U) - X(U, 0, -1)) / hy, X(T) - X(T, 0, -1))
+    end
+
+    # Interior. −∇²q, ∂q/∂x and ∂q/∂y by centered differences, times hx hy
+    laplacian = q -> (2X(q) - X(q, -1, 0) - X(q, 1, 0)) * hy / hx +
+                     (2X(q) - X(q, 0, -1) - X(q, 0, 1)) * hx / hy
+    d_dx = q -> (X(q, 1, 0) - X(q, -1, 0)) / 2 * hy
+    d_dy = q -> (X(q, 0, 1) - X(q, 0, -1)) / 2 * hx
+
+    # u·∇q times hx hy, upwinded: a backward difference where the velocity is
+    # positive, a forward one where it is negative
+    u, v = X(U), X(V)
+    u⁺, u⁻ = max(u, 0), min(u, 0)
+    v⁺, v⁻ = max(v, 0), min(v, 0)
+    advection = q -> (u⁺ * (X(q) - X(q, -1, 0)) + u⁻ * (X(q, 1, 0) - X(q))) * hy +
+                     (v⁺ * (X(q) - X(q, 0, -1)) + v⁻ * (X(q, 0, 1) - X(q))) * hx
+
+    return (laplacian(U) - d_dy(Ω),
+            laplacian(V) + d_dx(Ω),
+            laplacian(Ω) + advection(Ω) - params.grashof * d_dx(T),
+            laplacian(T) + params.prandtl * advection(T))
 end
 
-# A copy of `a` on the GPU, or `a` itself on the CPU
-to_device(a) = gpu === :cuda ? CuArray(a) : gpu === :hip ? ROCArray(a) : a
-
-
-# ── Physical parameters ──────────────────────────────────────────────────────
-Base.@kwdef mutable struct AppCtx{T}
-    lidvelocity :: T = one(T)
-    prandtl     :: T = one(T)
-    grashof     :: T = one(T)
-end
-
-# ── Residual kernel ───────────────────────────────────────────────────────────
-#
-# Iterates over the locally-owned grid: (li, lj) ∈ 1..nx_own × 1..ny_own.
-#
-# Array layout (plain 1-based, no OffsetArray — GPU-compatible):
-#   x_par[dof, xi, xj]   ghost input,  xi = li + ox, xj = lj + oy
-#   f_par[dof, li, lj]   owned output
-#
-# ox = xs - xsg, oy = ys - ysg  (ghost offsets; 0 at a domain boundary, 1 otherwise)
-#
-# Corner priority matches the C code: left/right walls processed last, so they
-# take precedence over bottom/top at corners.  Achieved here by checking i==1
-# and i==mx before j==1 and j==my.
-#
-@kernel function cavity_residual_kernel!(
-    f_par,
-    x_par,
-    dhx, dhy,           # mx-1, my-1
-    hx,  hy,            # 1/dhx, 1/dhy
-    hydhx, hxdhy,       # metric factors for Laplacian scaling
-    grashof, prandtl, lid,
-    mx :: Int, my :: Int,
-    xs :: Int, ys :: Int,
-    ox :: Int, oy :: Int,
-)
+# One thread per grid point (li, lj) of this rank: writes its residual to F[:, li, lj]
+@kernel function cavity_residual_kernel!(F, x_ghost, grid, params)
     li, lj = @index(Global, NTuple)
-
-    i  = xs + li - 1   # global 1-based x-coordinate
-    j  = ys + lj - 1   # global 1-based y-coordinate
-    xi = li + ox        # ghost-array x-index for this point
-    xj = lj + oy        # ghost-array y-index for this point
-
-    # ── Boundary conditions ───────────────────────────────────────────────────
-
-    if i == 1                           # left wall — cold (T = 0)
-        f_par[1, li, lj] = x_par[1, xi,   xj  ]
-        f_par[2, li, lj] = x_par[2, xi,   xj  ]
-        f_par[3, li, lj] = x_par[3, xi,   xj  ] -
-            (x_par[2, xi+1, xj] - x_par[2, xi, xj]) * dhx
-        f_par[4, li, lj] = x_par[4, xi,   xj  ]
-
-    elseif i == mx                      # right wall — hot (T = 1 when Gr > 0)
-        f_par[1, li, lj] = x_par[1, xi,   xj  ]
-        f_par[2, li, lj] = x_par[2, xi,   xj  ]
-        f_par[3, li, lj] = x_par[3, xi,   xj  ] -
-            (x_par[2, xi, xj] - x_par[2, xi-1, xj]) * dhx
-        f_par[4, li, lj] = x_par[4, xi,   xj  ] -
-            (grashof > zero(grashof) ? one(grashof) : zero(grashof))
-
-    elseif j == 1                       # bottom wall — no-slip, insulated
-        f_par[1, li, lj] = x_par[1, xi,   xj  ]
-        f_par[2, li, lj] = x_par[2, xi,   xj  ]
-        f_par[3, li, lj] = x_par[3, xi,   xj  ] +
-            (x_par[1, xi, xj+1] - x_par[1, xi, xj]) * dhy
-        f_par[4, li, lj] = x_par[4, xi,   xj  ] - x_par[4, xi, xj+1]
-
-    elseif j == my                      # top wall — moving lid, insulated
-        f_par[1, li, lj] = x_par[1, xi,   xj  ] - lid
-        f_par[2, li, lj] = x_par[2, xi,   xj  ]
-        f_par[3, li, lj] = x_par[3, xi,   xj  ] +
-            (x_par[1, xi, xj] - x_par[1, xi, xj-1]) * dhy
-        f_par[4, li, lj] = x_par[4, xi,   xj  ] - x_par[4, xi, xj-1]
-
-    else                                # ── interior point ───────────────────
-
-        # Upwind split of advecting velocities
-        vx  = x_par[1, xi, xj];  avx = abs(vx)
-        vxp = oftype(vx, 0.5) * (vx + avx)   # max(vx, 0)
-        vxm = oftype(vx, 0.5) * (vx - avx)   # min(vx, 0)
-
-        vy  = x_par[2, xi, xj];  avy = abs(vy)
-        vyp = oftype(vy, 0.5) * (vy + avy)
-        vym = oftype(vy, 0.5) * (vy - avy)
-
-        # u-equation:  −∇²u − ∂ω/∂y = 0
-        cu  = x_par[1, xi, xj]
-        uxx = (2cu - x_par[1, xi-1, xj] - x_par[1, xi+1, xj]) * hydhx
-        uyy = (2cu - x_par[1, xi, xj-1] - x_par[1, xi, xj+1]) * hxdhy
-        f_par[1, li, lj] = uxx + uyy -
-            oftype(cu, 0.5) * (x_par[3, xi, xj+1] - x_par[3, xi, xj-1]) * hx
-
-        # v-equation:  −∇²v + ∂ω/∂x = 0
-        cv  = x_par[2, xi, xj]
-        vxx = (2cv - x_par[2, xi-1, xj] - x_par[2, xi+1, xj]) * hydhx
-        vyy = (2cv - x_par[2, xi, xj-1] - x_par[2, xi, xj+1]) * hxdhy
-        f_par[2, li, lj] = vxx + vyy +
-            oftype(cv, 0.5) * (x_par[3, xi+1, xj] - x_par[3, xi-1, xj]) * hy
-
-        # ω-equation:  −∇²ω + ∇·(uω, vω) − Gr·∂T/∂x = 0
-        cω  = x_par[3, xi, xj]
-        wxx = (2cω - x_par[3, xi-1, xj] - x_par[3, xi+1, xj]) * hydhx
-        wyy = (2cω - x_par[3, xi, xj-1] - x_par[3, xi, xj+1]) * hxdhy
-        f_par[3, li, lj] = wxx + wyy +
-            (vxp * (cω - x_par[3, xi-1, xj]) + vxm * (x_par[3, xi+1, xj] - cω)) * hy +
-            (vyp * (cω - x_par[3, xi, xj-1]) + vym * (x_par[3, xi, xj+1] - cω)) * hx -
-            oftype(cω, 0.5) * grashof * (x_par[4, xi+1, xj] - x_par[4, xi-1, xj]) * hy
-
-        # T-equation:  −∇²T + Pr·∇·(uT, vT) = 0
-        cT  = x_par[4, xi, xj]
-        txx = (2cT - x_par[4, xi-1, xj] - x_par[4, xi+1, xj]) * hydhx
-        tyy = (2cT - x_par[4, xi, xj-1] - x_par[4, xi, xj+1]) * hxdhy
-        f_par[4, li, lj] = txx + tyy + prandtl * (
-            (vxp * (cT - x_par[4, xi-1, xj]) + vxm * (x_par[4, xi+1, xj] - cT)) * hy +
-            (vyp * (cT - x_par[4, xi, xj-1]) + vym * (x_par[4, xi, xj+1] - cT)) * hx)
+    i = grid.i_first + li - 1               # global grid index
+    j = grid.j_first + lj - 1
+    r = cavity_residual(x_ghost, li + grid.i_shift, lj + grid.j_shift, i, j, grid, params)
+    for q in 1:4
+        F[q, li, lj] = r[q]
     end
 end
 
-# ── FD-coloring GPU helper kernels ────────────────────────────────────────────
-#
-# scatter_perturb_kernel!: add h to selected entries of a vector.
-#   cols[k] is the 1-based Julia index to perturb.
-#
-@kernel function scatter_perturb_kernel!(x, cols, h)
-    k = @index(Global)
-    @inbounds x[cols[k]] += h
+# ============================================================================
+#   Discretization on the DMDA
+# ============================================================================
+# The grid of one multigrid level, as this rank sees it
+function grid_metrics(dm)
+    mx, my = PETSc.info(dm).global_size
+    own = PETSc.corners(dm)
+    ghost = PETSc.ghost_corners(dm)
+
+    # The ghosted array starts with a layer of neighbors, except at a wall, so
+    # this rank's first point sits at (1 + i_shift, 1 + j_shift) in it
+    i_shift, j_shift = Tuple(own.lower - ghost.lower)
+
+    return (; mx, my, hx = 1 / (mx - 1), hy = 1 / (my - 1),
+              i_first = own.lower[1], j_first = own.lower[2],
+              nx = own.size[1], ny = own.size[2],
+              nx_ghost = ghost.size[1], ny_ghost = ghost.size[2],
+              i_shift, j_shift)
 end
 
-# fd_accumulate_kernel!: write (f1 − f0)/h into val at COO indices.
-#   coo_idxs[k] and row_idxs[k] are 1-based Julia indices.
-#
-@kernel function fd_accumulate_kernel!(val, f0, f1, coo_idxs, row_idxs, inv_h)
-    k = @index(Global)
-    @inbounds val[coo_idxs[k]] = (f1[row_idxs[k]] - f0[row_idxs[k]]) * inv_h
+# F = F(x) on the grid of dm, any multigrid level. The kernel needs the
+# neighbors of this rank's points too, so x is first copied into a ghosted Vec.
+function residual!(F, dm, x, params)
+    grid = grid_metrics(dm)
+    x_local = PETSc.global_to_local!(PETSc.local_vec(dm), dm, x)
+    # Both arrays come out on the same side: on the GPU when either Vec is there
+    # (PETSc's coloring on coarser levels can pass a host Vec)
+    PETSc.with_local_arrays!(F, x_local) do F_array, x_array
+        backend = get_backend(F_array)
+        cavity_residual_kernel!(backend, 64)(
+            reshape(F_array, 4, grid.nx, grid.ny),
+            reshape(x_array, 4, grid.nx_ghost, grid.ny_ghost),
+            grid, params;
+            ndrange = (grid.nx, grid.ny),       # one thread per owned point
+        )
+        KernelAbstractions.synchronize(backend)
+    end
+    PETSc.destroy!(x_local)
+    return F
 end
 
-# ── FD-coloring Jacobian fill ─────────────────────────────────────────────────
-#
-# Fills val_dev[k] with the forward-difference Jacobian value for COO slot k.
-# Loops over colors: scatter +h onto the owned columns of that color, evaluate
-# F(x + h·eₖ), then accumulate (F1 − F0)/h into val_dev at the matching slots.
-# Does NOT call MatSetValuesCOO or MatAssembly; those remain with the caller.
-#
-# Captures from module scope: scatter_perturb_kernel!, fd_accumulate_kernel!,
-#   KernelAbstractions.
-#
-function fd_coloring_jac!(
-    petsclib,
-    snes,
-    g_x,
-    f0_vec, f1_vec, x_pert_vec,
-    val_dev  :: AbstractVector{T},
-    n_colors    :: Int,
-    perturb_cols_dev,
-    coo_idxs_dev,
-    local_rows_dev,
-    h_eps :: T,
-    inv_h :: T,
-) where T
-    LibPETSc.SNESComputeFunction(petsclib, snes, g_x, f0_vec)
-    PETSc.with_local_array!(f0_vec; read=true, write=false) do f0
-        for c in 1:n_colors
-            isempty(perturb_cols_dev[c]) && continue
+# Motionless fluid, and T linear in x when Gr > 0, as in ex19.c
+function initial_guess!(x, da, params)
+    grid = grid_metrics(da)
+    PETSc.with_local_array!(x; read = false, memtype = :host) do x_array
+        X = reshape(x_array, 4, grid.nx, grid.ny)
+        fill!(X, 0)
+        if params.grashof > 0
+            # T = x
+            X[T, :, :] .= (grid.i_first - 1 .+ (0:grid.nx - 1)) .* grid.hx
+        end
+    end
+    return x
+end
 
-            LibPETSc.VecCopy(petsclib, g_x, x_pert_vec)
-            PETSc.with_local_array!(x_pert_vec; read=true, write=true) do xp
-                kb = KernelAbstractions.get_backend(xp)
-                scatter_perturb_kernel!(kb, 64)(
-                    xp, perturb_cols_dev[c], h_eps;
-                    ndrange = length(perturb_cols_dev[c]))
-                KernelAbstractions.synchronize(kb)
+# ============================================================================
+#   Finite-difference Jacobian with a stencil coloring
+# ============================================================================
+# Columns of one color share no row, so one residual evaluation per color gives
+# all their Jacobian entries: (F(x + h eₖ) − F(x)) / h for the columns k.
+
+@kernel function perturb!(x, cols, h)
+    k = @index(Global)
+    x[cols[k]] += h
+end
+
+@kernel function difference!(vals, f0, f1, slots, rows, inv_h)
+    k = @index(Global)
+    vals[slots[k]] = (f1[rows[k]] - f0[rows[k]]) * inv_h
+end
+
+# The Jacobian matrix, the coloring of the grid of da and the work Vecs
+function fd_jacobian_setup(da, x)
+    coloring = PETSc.star_fd_coloring(da)
+    # The Jacobian with the sparsity pattern of the stencil, filled in COO order
+    J = PETSc.PetscMat(da)
+    PETSc.set_preallocation_coo_local!(J, coloring.row_coo_local_0b, coloring.col_coo_local_0b)
+
+    # The Jacobian values, on the device for a device matrix
+    vals = to_device(zeros(coloring.nnz_coo))
+
+    # For each color: the columns to perturb, the COO entries they fill and the
+    # residual rows those entries come from
+    cols  = map(to_device, coloring.perturb_cols_1b)
+    slots = map(to_device, coloring.coo_idxs_1b)
+    rows  = map(to_device, coloring.local_rows_1b)
+
+    # Not scaled by |xₖ|, which is fine while the unknowns are of order 1
+    h = sqrt(eps())
+
+    # x1 = x + h eₖ, f0 = F(x) and f1 = F(x + h eₖ)
+    return (; J, vals, cols, slots, rows, h,
+              x1 = similar(x), f0 = similar(x), f1 = similar(x))
+end
+
+# Fill fd.vals with the finite-difference Jacobian at x. Every rank evaluates
+# the residual for every color, also one with no column on this rank: the
+# residual is collective, and this rank's rows can still hold columns of that
+# color owned by a neighbor.
+function fd_jacobian!(fd, dm, x, params)
+    residual!(fd.f0, dm, x, params)
+    PETSc.with_local_array!(fd.f0; write = false) do f0
+        for c in eachindex(fd.cols)
+            copyto!(fd.x1, x)
+            PETSc.with_local_array!(fd.x1) do x1
+                backend = get_backend(x1)
+                perturb!(backend, 64)(x1, fd.cols[c], fd.h; ndrange = length(fd.cols[c]))
+                KernelAbstractions.synchronize(backend)
             end
-
-            LibPETSc.SNESComputeFunction(petsclib, snes, x_pert_vec, f1_vec)
-
-            PETSc.with_local_array!(f1_vec; read=true, write=false) do f1
-                kb = KernelAbstractions.get_backend(f1)
-                fd_accumulate_kernel!(kb, 64)(
-                    val_dev, f0, f1,
-                    coo_idxs_dev[c], local_rows_dev[c], inv_h;
-                    ndrange = length(coo_idxs_dev[c]))
-                KernelAbstractions.synchronize(kb)
+            residual!(fd.f1, dm, fd.x1, params)
+            PETSc.with_local_array!(fd.f1; write = false) do f1
+                backend = get_backend(f1)
+                difference!(backend, 64)(fd.vals, f0, f1, fd.slots[c], fd.rows[c], 1 / fd.h;
+                                         ndrange = length(fd.slots[c]))
+                KernelAbstractions.synchronize(backend)
             end
         end
     end
     return nothing
 end
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
-opts     = isinteractive() ? NamedTuple() : PETSc.parse_options(filter(a -> a != "-log_view", ARGS))
-log_view = "-log_view" in ARGS
+# ============================================================================
+#   Solve
+# ============================================================================
+# Driven cavity on an N × N grid (-da_grid_x and -da_refine change it). The lid
+# velocity defaults to 1/(mx·my) of the final grid, as in ex19.c.
+function solve_ex19(N; prandtl = get(db, :prandtl, 1.0),
+                        grashof = get(db, :grashof, 1.0),
+                        opts...)
+    comm = MPI.COMM_WORLD
+    da = PETSc.DMDA(petsclib, comm, (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE), (N, N), 4;
+                    stencil_width = 1, stencil_type = PETSc.DMDA_STENCIL_STAR,
+                    opts..., gpu_options()...)
+    snes = PETSc.SNES(petsclib, comm; opts...)
+    PETSc.set_dm!(snes, da)
 
-petsclib = try
-    PETSc.getlib(; PetscScalar = Float64, PetscInt = Int32)
-catch
-    # only one PetscInt width is registered per process (default Int64, see
-    # `PETSc.set_petscint!`): fall back to any Float64 library
-    first(filter(l -> PETSc.scalartype(l) == Float64, collect(PETSc.petsclibs)))
-end
-PETSc.initialize(petsclib; log_view)
+    grid = PETSc.info(da).global_size
+    lid = get(db, :lidvelocity, 1 / prod(grid))
+    params = (; lid, prandtl, grashof)
 
-_T        = Float64
-PetscInt = petsclib.PetscInt
-comm     = MPI.COMM_WORLD
-
-# DMDA: 4×4 default (matches ex19.c); override via -da_grid_x / -da_grid_y
-da = PETSc.DMDA(
-    petsclib, comm,
-    (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE),
-    (4, 4),
-    4;   # DOFs per node: (u, v, ω, T)
-    stencil_width = 1,
-    stencil_type = PETSc.DMDA_STENCIL_STAR,
-    opts...,
-)
-
-# GPU vecs and GPU matrix enable a fully GPU-resident FD coloring path via
-# COO preallocation.  No host↔device bouncing in residual or Jacobian.
-if gpu === :cuda
-    LibPETSc.DMSetVecType(petsclib, da, "cuda")
-    LibPETSc.DMSetMatType(petsclib, da, "aijcusparse")
-elseif gpu === :hip
-    LibPETSc.DMSetVecType(petsclib, da, "hip")
-    LibPETSc.DMSetMatType(petsclib, da, "aijhipsparse")
-end
-
-snes = PETSc.SNES(petsclib, comm; opts...)
-PETSc.set_dm!(snes, da)
-
-# Actual grid size after setfromoptions (may differ from the 4×4 default)
-info = PETSc.info(da)
-mx   = Int(info.global_size[1])
-my   = Int(info.global_size[2])
-
-user = AppCtx{_T}(
-    lidvelocity = _T(1) / (mx - 1),
-    prandtl     = _T(1),
-    grashof     = _T(1),
-)
-
-# Precomputed grid metrics
-dhx   = _T(mx - 1);   dhy   = _T(my - 1)
-hx    = one(_T) / dhx; hy    = one(_T) / dhy
-hydhx = hy * dhx;    hxdhy = hx * dhy
-
-# ── Initial condition: u = v = ω = 0, T linear in x ─────────────────────────
-x = PETSc.global_vec(da)
-
-PETSc.with_local_array!(x; read = false) do x_arr
-    corners = PETSc.corners(da)
-    xs = corners.lower[1];  ys = corners.lower[2]
-    xe = corners.upper[1];  ye = corners.upper[2]
-    nx_own = xe - xs + 1;   ny_own = ye - ys + 1
-    dx = one(_T) / (mx - 1)
-    x_par = reshape(x_arr, 4, nx_own, ny_own)
-    # Components u, v, ω start at zero; T is linear in x (or zero if grashof=0).
-    # Use broadcast-friendly assignment so this works for both Array and CuArray.
-    fill!(x_par, zero(_T))
-    if user.grashof > 0
-        # T = (ig - 1) * dx  where ig (1-based global x-index) = xs + li - 1
-        # Build on host then copy to the same device as x_arr.
-        t_cpu = _T.((xs - 1 : xs + nx_own - 2) .* dx)   # 1-D CPU, length nx_own
-        t_dev = similar(x_arr, nx_own)
-        copyto!(t_dev, t_cpu)
-        x_par[4, :, :] .= reshape(t_dev, nx_own, 1)
-    end
-end
-
-# ── Residual callback ─────────────────────────────────────────────────────────
-r = similar(x)
-
-PETSc.set_function!(snes, r) do g_fx, snes, g_x
-    da = PETSc.dm(snes)
-
-    l_x = PETSc.local_vec(da)
-    PETSc.global_to_local!(l_x, da, g_x; mode = PETSc.INSERT_VALUES)
-
-    corners       = PETSc.corners(da)
-    ghost_corners = PETSc.ghost_corners(da)
-
-    xs  = corners.lower[1];        ys  = corners.lower[2]
-    xe  = corners.upper[1];        ye  = corners.upper[2]
-    xsg = ghost_corners.lower[1];  ysg = ghost_corners.lower[2]
-    xeg = ghost_corners.upper[1];  yeg = ghost_corners.upper[2]
-
-    nx_own = xe  - xs  + 1;  ny_own = ye  - ys  + 1
-    nx_g   = xeg - xsg + 1;  ny_g   = yeg - ysg + 1
-    ox = xs - xsg;  oy = ys - ysg
-
-    # Recompute grid metrics from the DM so this callback is correct on every
-    # MG level (coarsen/refine changes mx/my; capturing outer-scope values
-    # would give wrong stencil weights and lid velocity on coarse grids).
-    info_  = PETSc.info(da)
-    mx_    = Int(info_.global_size[1])
-    my_    = Int(info_.global_size[2])
-    dhx_   = _T(mx_ - 1);   dhy_   = _T(my_ - 1)
-    hx_    = one(_T) / dhx_; hy_    = one(_T) / dhy_
-    hydhx_ = hy_ * dhx_;    hxdhy_ = hx_ * dhy_
-    lid_   = _T(1) / dhx_    # lidvelocity = 1/(mx-1)
-
-    # with_local_arrays! hands out both arrays on the same side: on the GPU when
-    # either Vec is there (coarser MG levels and PETSc's FD coloring can pass a
-    # host Vec), on the CPU otherwise.
-    PETSc.with_local_arrays!(g_fx, l_x) do fx, lx
-        kern  = KernelAbstractions.get_backend(fx)
-        x_par = reshape(lx, 4, nx_g,   ny_g)
-        f_par = reshape(fx, 4, nx_own, ny_own)
-        cavity_residual_kernel!(kern, 64)(
-            f_par, x_par,
-            dhx_, dhy_, hx_, hy_, hydhx_, hxdhy_,
-            user.grashof, user.prandtl, lid_,
-            mx_, my_, xs, ys, ox, oy;
-            ndrange = (nx_own, ny_own),
-        )
-        KernelAbstractions.synchronize(kern)
+    x = initial_guess!(PETSc.global_vec(da), da, params)
+    F = similar(x)
+    PETSc.set_function!(snes, F) do F, snes, x
+        residual!(F, PETSc.dm(snes), x, params)
     end
 
-    PETSc.destroy!(l_x)
-    return PetscInt(0)
-end
-
-# ── Jacobian: manual FD coloring with GPU-efficient COO matrix assembly ───────
-#
-# Setup (one-time):
-#   star_fd_coloring  — builds IS_COLORING_LOCAL coloring and analytically
-#     derives the STAR-stencil COO (row, col) triplets; returns per-color index
-#     arrays for the owned columns and COO slots to fill.
-#   MatSetPreallocationCOOLocal  — registers the COO pattern (enables on-device
-#     scatter on GPU; avoids per-entry hash-table lookups on CPU).
-#
-# Each Newton step (fd_coloring_jac!):
-#   For each color: copy x → x_pert, scatter +h to owned cols of that color
-#   (GPU kernel), evaluate F(x_pert), accumulate (F1−F0)/h into val[] (GPU
-#   kernel).  Then MatSetValuesCOO assembles J from val[] in one call.
-#
-# NOTE: For MG, coarser levels fall back to SNESComputeJacobianDefaultColor
-#       (correct, but CPU-only FD coloring for those levels).
-
-# ── Coloring + COO index setup ────────────────────────────────────────────────
-# Builds the IS_COLORING_LOCAL coloring for da's STAR stencil, ghost-local COO
-# (row, col) pairs, and per-color owned-column / COO-entry index arrays.
-# 2-D DMDA STAR stencil only; see PETSc.star_fd_coloring for 3-D notes.
-# `star_fd_coloring` takes no `petsclib` (naming.md §8) and names the base of
-# every index vector it returns (§12.1), so the hand renaming this example used
-# to do on receipt is gone.
-coloring         = PETSc.star_fd_coloring(da)
-n_colors         = coloring.n_colors
-n_local_dofs     = coloring.n_local_dofs
-nnz_coo          = coloring.nnz_coo
-row_coo_local_0b = coloring.row_coo_local_0b
-col_coo_local_0b = coloring.col_coo_local_0b
-
-# ── Create J ─────────────────────────────────────────────────────────────────
-J = LibPETSc.DMCreateMatrix(petsclib, da)
-# Register the COO pattern on both CPU and GPU.  This allows MatSetValuesCOO
-# to be used for assembly in both cases, avoiding per-entry hash-table lookups
-# that MatSetValuesLocal incurs.  On GPU it also enables device-side scatter.
-LibPETSc.MatSetPreallocationCOOLocal(petsclib, J, LibPETSc.PetscCount(nnz_coo), row_coo_local_0b, col_coo_local_0b)
-
-# ── Per-color index arrays for the FD loop ───────────────────────────────────
-perturb_cols_1b = coloring.perturb_cols_1b
-coo_idxs_1b     = coloring.coo_idxs_1b
-local_rows_1b   = coloring.local_rows_1b
-
-perturb_cols_dev = map(to_device, perturb_cols_1b)
-coo_idxs_dev     = map(to_device, coo_idxs_1b)
-local_rows_dev   = map(to_device, local_rows_1b)
-val_dev          = to_device(zeros(_T, nnz_coo))
-# What MatSetValuesCOO takes: on the GPU an Array over the device memory (the
-# wrapper wants a Vector; PETSc reads device values for a device matrix)
-coo_vals = gpu === :none ? val_dev :
-    unsafe_wrap(Array, Ptr{_T}(UInt(pointer(val_dev))), length(val_dev))
-
-# ── Scratch vectors for the FD loop ────────────────────────────────────────
-x_pert_vec = LibPETSc.VecDuplicate(petsclib, x)
-f0_vec     = LibPETSc.VecDuplicate(petsclib, x)
-f1_vec     = LibPETSc.VecDuplicate(petsclib, x)
-h_eps      = _T(sqrt(eps(_T)))
-inv_h      = _T(1) / h_eps
-
-# ── Jacobian callback ────────────────────────────────────────────────────────
-PETSc.set_snes_jacobian!(snes, J) do Jmat, actual_snes, g_x
-    # For MG: if this is a coarser level (different DM than the fine-grid da),
-    # fall back to PETSc's built-in FD coloring (correct for that level's DM).
-    da_level = PETSc.dm(actual_snes)
-    if da_level.ptr != da.ptr
-        LibPETSc.SNESComputeJacobianDefaultColor(petsclib, actual_snes, g_x, Jmat, Jmat, C_NULL)
-        return PetscInt(0)
+    # Multigrid calls this for every level, each with its own SNES and DM: on
+    # the finest grid (da) the kernels above fill the Jacobian, on coarser grids
+    # PETSc's own finite-difference coloring does.
+    fd = fd_jacobian_setup(da, x)
+    PETSc.set_snes_jacobian!(snes, fd.J) do J, snes, x
+        dm = PETSc.dm(snes)
+        if dm.ptr == da.ptr
+            fd_jacobian!(fd, dm, x, params)
+            PETSc.set_values_coo!(J, fd.vals)
+        else
+            LibPETSc.SNESComputeJacobianDefaultColor(petsclib, snes, x, J, J, C_NULL)
+        end
     end
 
-    # ── FD coloring: fill val_dev with Jacobian entries ────────────────────────
-    fd_coloring_jac!(
-        petsclib, actual_snes, g_x,
-        f0_vec, f1_vec, x_pert_vec, val_dev,
-        n_colors,
-        perturb_cols_dev, coo_idxs_dev, local_rows_dev,
-        h_eps, inv_h,
-    )
+    fnorm0 = norm(residual!(F, da, x, params))
+    PETSc.solve!(x, snes)
+    niter  = PETSc.iteration_number(snes)
+    fnorm  = PETSc.function_norm(snes)
 
-    # ── Assemble J via COO ─────────────────────────────────────────────────────
-    # On GPU the sparse library scatters the device values directly. Both paths
-    # use the COO pattern registered by MatSetPreallocationCOOLocal.
-    LibPETSc.MatSetValuesCOO(petsclib, Jmat, coo_vals, LibPETSc.INSERT_VALUES)
-    LibPETSc.MatAssemblyBegin(petsclib, Jmat, LibPETSc.MAT_FINAL_ASSEMBLY)
-    LibPETSc.MatAssemblyEnd(petsclib, Jmat, LibPETSc.MAT_FINAL_ASSEMBLY)
-    if gpu !== :none
-        # Force GPU→CPU sync so both copies are valid.
-        # MatBindToCPU(PETSC_TRUE) triggers the device-to-host copy when
-        # offloadmask==PETSC_OFFLOAD_GPU, making the CPU CSR correct.
-        # MatBindToCPU(PETSC_FALSE) then releases the CPU-only restriction,
-        # leaving offloadmask==PETSC_OFFLOAD_BOTH so that:
-        #   MatGetDiagonal (Jacobi smoother in MG)  → reads CPU copy ✓
-        #   MatPtAP (Galerkin coarse-op formation)  → uses GPU copy  ✓
-        LibPETSc.MatBindToCPU(petsclib, Jmat, LibPETSc.PETSC_TRUE)
-        LibPETSc.MatBindToCPU(petsclib, Jmat, LibPETSc.PETSC_FALSE)
+    if MPI.Comm_rank(comm) == 0
+        @printf("lid velocity = %g, prandtl # = %g, grashof # = %g\n", params...)
+        @printf("Grid %d × %d: ‖F‖ = %g → %g in %d Newton iterations\n",
+                grid..., fnorm0, fnorm, niter)
     end
-    return PetscInt(0)
+
+    foreach(PETSc.destroy!, (snes, fd.J, fd.x1, fd.f0, fd.f1, x, F, da))
+    return (; grid, params, fnorm0, fnorm, niter)
 end
 
-# ── Solve ─────────────────────────────────────────────────────────────────────
-@show Threads.nthreads()
-PETSc.solve!(x, snes; check = true)
+if abspath(PROGRAM_FILE) == @__FILE__
+    # 25 × 25 by default, the grid of ex19.c's tests (4 × 4 refined three times)
+    r = solve_ex19(get(db, :N, 25))
 
-if MPI.Comm_rank(comm) == 0
-    its = LibPETSc.SNESGetIterationNumber(petsclib, snes)
-    println("SNES converged in $its Newton iterations.")
-end
+    # Check against ex19.c's reference output only for its parameters
+    if r.grid == (25, 25) && r.params == (; lid = 1 / 625, prandtl = 1.0, grashof = 1.0)
+        isapprox(r.fnorm0, 0.0406612; rtol = 1e-5) ||
+            error("initial residual norm $(r.fnorm0), ex19.c has 0.0406612")
+        r.niter == 2 || error("Newton took $(r.niter) iterations, ex19.c takes 2")
 
-# ── Cleanup ───────────────────────────────────────────────────────────────────
-# Destroy the PETSc options database stored on the SNES explicitly.  Its GC
-# finalizer calls PetscOptionsDestroy (which touches MPI internally); if GC
-# runs it after PETSc/MPI are finalized the process crashes.  Destroying here
-# while PETSc is still active is always safe.
-if !isnothing(snes.opts)
-    PETSc.destroy!(snes.opts)
-    snes.opts = nothing
-end
+        # On 4 ranks some ranks own no column of some colors, and the Jacobian must still be right
+        r4 = solve_ex19(4)
+        r4.niter == 2 || error("Newton took $(r4.niter) iterations on the 4 × 4 grid, not 2")
+    end
 
-# Run a full GC so any remaining PETSc-object finalizers fire while PETSc is
-# still active.
-GC.gc(true)
-MPI.Barrier(comm)
-
-# SNES holds internal PETSc references to J, da, and r — destroy it first so
-# those reference counts are decremented before we explicitly free the objects.
-foreach(PETSc.destroy!, (snes, J, x_pert_vec, f0_vec, f1_vec, x, r, da))
-PETSc.finalize(petsclib)
-
-MPI.Barrier(comm)
-MPI.Finalize()
-
-# On macOS ARM64 with MPICH ch4:ofi, MPICH's C atexit handler crashes during
-# process teardown (SIGSEGV in libfabric/OFI cleanup).  quick_exit(0) bypasses
-# all C atexit() handlers and avoids the crash.  Skip when running interactively
-# (e.g. include("ex19.jl") in the REPL) so the Julia session isn't killed.
-if !isinteractive()
-    Sys.isapple() && ccall(:quick_exit, Cvoid, (Cint,), 0)   # macOS MPICH teardown workaround; not in the Windows CRT
+    PETSc.finalize(petsclib)
 end

@@ -8,8 +8,9 @@
 # goes in one state object per PETSc object, attached to it through a
 # PetscContainer: PETSc destroys the container with the object, and the
 # container's destroy function marks the state dead. `object_states` roots
-# every state for the GC. Dead states are dropped on the next attach, never in
-# the destroy function, which can run from a GC finalizer; `finalize` drops a
+# every state for the GC. Dead states are dropped by an attach once the table
+# has doubled since the last sweep, so an attach costs O(1) on average; never in
+# the destroy function, which can run from a GC finalizer. `finalize` drops a
 # library's states once none of its objects can call back.
 
 # Concrete subtypes are mutable, hold the Julia side of one kind of object, have
@@ -22,11 +23,14 @@ function state_type end
 # PetscLib => (PETSc object address => its state)
 const object_states = Dict{Any, Dict{Ptr{Cvoid}, ObjectState}}()
 const object_states_lock = ReentrantLock()
+# PetscLib => size of its table after the last sweep
+const object_states_swept = Dict{Any, Int}()
 
 # PetscCtxDestroyFn: PETSc passes the address of the container's pointer
 function object_state_destroy(ctx::Ptr{Ptr{Cvoid}})
     state = unsafe_pointer_to_objref(unsafe_load(ctx))::ObjectState
     state.alive = false
+    release_dead!(state)
     return LibPETSc.PetscErrorCode(0)
 end
 
@@ -62,7 +66,10 @@ function object_state!(obj::T) where {T}
     state = state_type(T)()
     lock(object_states_lock) do
         states = get!(Dict{Ptr{Cvoid}, ObjectState}, object_states, PetscLib)
-        filter!(kv -> kv.second.alive, states)
+        if length(states) >= 2 * get(object_states_swept, PetscLib, 32)
+            filter!(kv -> kv.second.alive, states)
+            object_states_swept[PetscLib] = length(states)
+        end
         states[ptr] = state
     end
     container = LibPETSc.PetscContainerCreate(petsclib, LibPETSc.PetscObjectGetComm(petsclib, ptr))
@@ -81,6 +88,7 @@ state_pointer(obj) = pointer_from_objref(object_state!(obj))
 function drop_object_states!(::Type{PetscLib}) where {PetscLib}
     lock(object_states_lock) do
         delete!(object_states, PetscLib)
+        delete!(object_states_swept, PetscLib)
     end
     return nothing
 end
@@ -100,6 +108,11 @@ mutable struct WrappedArrays <: ObjectState
     alive::Bool
 end
 WrappedArrays() = WrappedArrays(nothing, true)
+
+# What a dead state lets go of at once rather than at the next sweep: the arrays
+# of a destroyed Vec or Mat, which may be large
+release_dead!(::ObjectState) = nothing
+release_dead!(state::WrappedArrays) = (state.arrays = nothing; nothing)
 state_type(::Type{<:LibPETSc.AbstractPetscVec}) = WrappedArrays
 state_type(::Type{<:LibPETSc.AbstractPetscMat}) = WrappedArrays
 
@@ -139,16 +152,8 @@ const _PETSC_ERR_LIB = LibPETSc.PetscErrorCode(76)
 # call that started the work
 const CALLBACK_ERROR = :PETSc_callback_error
 
-# A callback's return value is ignored. A nonzero `Integer` is still the PETSc
-# error code 0.5.0 read it as, and warns once per callback; v0.6 ignores it.
-function errorcode(r, name)
-    (r isa Integer && !iszero(r)) || return LibPETSc.PetscErrorCode(0)
-    @warn "PETSc.jl: the $name callback returned $r, which fails the call as a PETSc error code. " *
-          "From v0.6 a callback's return value is ignored: throw an exception to report a failure." maxlog = 1 _id = Symbol(name)
-    return LibPETSc.PetscErrorCode(r)
-end
-
-# Call `f` for PETSc and turn the outcome into a PETSc error code.
+# Call `f` for PETSc and turn the outcome into a PETSc error code. Its return
+# value is ignored: a callback fails by throwing.
 #
 # A Julia exception must not cross the `@cfunction` boundary: PETSc is C and
 # cannot unwind a Julia frame. The exception is left for the high-level call
@@ -157,7 +162,8 @@ end
 # `LibPETSc` call raises `PetscError`.
 function run_callback(f, name)
     try
-        return errorcode(f(), name)
+        f()
+        return LibPETSc.PetscErrorCode(0)
     catch e
         bt = catch_backtrace()
         # Nothing here may throw either
@@ -195,7 +201,9 @@ function capture_callback_errors(f)
         slot[] === nothing && rethrow()
         rethrow_callback_error(slot[])
     finally
-        outer === nothing ? delete!(tls, CALLBACK_ERROR) : (tls[CALLBACK_ERROR] = outer)
+        # never `delete!`: the IdDict then rehashes now and then, an allocation
+        # that comes and goes from one call to the next
+        tls[CALLBACK_ERROR] = outer
     end
     # PETSc absorbed the failure, but the callback still threw
     slot[] === nothing || rethrow_callback_error(slot[])
@@ -205,14 +213,4 @@ end
 function rethrow_callback_error((e, bt, name))
     @debug "PETSc.jl: the $name callback threw; its frames:" exception = (e, bt)
     throw(e)
-end
-
-# A callback is handed the object's `user_ctx` only while one is set. The context
-# is deprecated: a closure carries it without a per-call `applicable` check.
-function warn_user_ctx(ctx)
-    ctx === nothing && return nothing
-    # TODO: remove in v0.6 with the other 0.5 deprecations.
-    @warn "user_ctx and callbacks taking a trailing context are deprecated and go in v0.6: " *
-          "capture the context in the callback's closure" maxlog = 1
-    return nothing
 end

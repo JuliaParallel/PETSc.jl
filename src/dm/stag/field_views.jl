@@ -3,7 +3,7 @@
 # ============================================================================
 
 """
-    with_field_views!(f, dm::DMStag, vecs::AbstractPetscVec...; fields = nothing, read = true, write = true)
+    with_field_views!(f, dm::DMStag, vecs::AbstractPetscVec...; fields = nothing, read = true, write = true, memtype = :native)
 
 Check out the local vectors `vecs` of `dm`, call `f` with one argument per vector,
 hand the vectors back when `f` returns or throws, and return what `f` returns.
@@ -22,7 +22,9 @@ throws an `ArgumentError` before any vector is checked out.
 
 Vectors on a GPU, with its extension loaded, give views of device arrays, for use in
 a kernel. Broadcast over `parent(view)`: an `OffsetArray` broadcasts element by
-element on the host whatever its parent.
+element on the host whatever its parent. `memtype = :host` gives views of host
+arrays instead, as `memtype` in [`with_local_array!`](@ref), so host code runs on
+device vectors; that is also what they give while no GPU extension is loaded.
 
 ```julia
 flow = (face_location(dm, 1) => 0, face_location(dm, 2) => 0, element_location(dm) => 0)
@@ -61,24 +63,28 @@ $(doc_external("Vec/VecGetArrayAndMemType"))
 $(doc_external("DMStag/DMStagGetLocationSlot"))
 """
 function with_field_views!(
-    f,
+    f::F,
     dm::DMStag{PetscLib, N},
     vecs::Vararg{AbstractPetscVec{PetscLib}, M};
     fields = nothing,
     read::Union{Bool, NTuple{M, Bool}} = true,
     write::Union{Bool, NTuple{M, Bool}} = true,
-) where {PetscLib, N, M}
-    return with_field_views!(f, dm, vecs, fields, flags(read, Val(M)), flags(write, Val(M)))
+    memtype::Symbol = :native,
+) where {F, PetscLib, N, M}
+    return with_field_views!(
+        f, dm, vecs, fields, flags(read, Val(M)), flags(write, Val(M)), array_getter(memtype),
+    )
 end
 
 function with_field_views!(
-    f,
+    f::F,
     dm::DMStag{PetscLib, N},
     vecs::NTuple{M, AbstractPetscVec{PetscLib}},
     fields,
     read::NTuple{M, Bool},
     write::NTuple{M, Bool},
-) where {PetscLib, N, M}
+    acquire::G,
+) where {F, PetscLib, N, M, G}
     lib = getlib(PetscLib)
     gc = ghost_corners(dm)
     q = Int(LibPETSc.DMStagGetEntriesPerElement(lib, dm))
@@ -90,9 +96,8 @@ function with_field_views!(
             ArgumentError("with_field_views! takes local vectors of the DMStag (local_vec(dm))"),
         )
     end
-    acquired = map(vecs, read, write) do v, r, w
-        acquire_local_array(v; read = r, write = w)
-    end
+    # acquire_each releases what it checked out if a later checkout throws
+    acquired = acquire_each(vecs, read, write, acquire)
     try
         return call_with_views(f, map(first, acquired), dims, offsets, slots)
     finally

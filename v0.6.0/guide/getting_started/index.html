@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>Getting started · PETSc.jl</title><meta name="title" content="Getting started · PETSc.jl"/><meta property="og:title" content="Getting started · PETSc.jl"/><meta property="twitter:title" content="Getting started · PETSc.jl"/><meta name="description" content="Documentation for PETSc.jl."/><meta property="og:description" content="Documentation for PETSc.jl."/><meta property="twitter:description" content="Documentation for PETSc.jl."/><script data-outdated-warner src="../../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL="../.."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../../assets/documenter.js"></script><script src="../../search_index.js"></script><script src="../../siteinfo.js"></script><script src="../../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../../assets/themeswap.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><div class="docs-package-name"><span class="docs-autofit"><a href="../../">PETSc.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../../">Home</a></li><li><span class="tocitem">Getting started</span><ul><li><a class="tocitem" href="../installation/">Installation</a></li><li class="is-active"><a class="tocitem" href>Getting started</a></li><li><a class="tocitem" href="../upgrading/">Upgrading</a></li><li><a class="tocitem" href="../release_notes/">Release notes</a></li></ul></li><li><span class="tocitem">Guides</span><ul><li><a class="tocitem" href="../dmstag_stokes/">Stokes flow on a DMStag</a></li><li><a class="tocitem" href="../direct_solvers/">Direct solvers</a></li><li><a class="tocitem" href="../performance/">Performance</a></li><li><a class="tocitem" href="../hpc/">Running on HPC Systems</a></li><li><a class="tocitem" href="../gpu/">GPU Support (CUDA, HIP)</a></li><li><a class="tocitem" href="../faq/">FAQ</a></li></ul></li><li><span class="tocitem">High-level interface</span><ul><li><a class="tocitem" href="../../highlevel/vec/">Vec</a></li><li><a class="tocitem" href="../../highlevel/mat/">Mat</a></li><li><a class="tocitem" href="../../highlevel/dm/">DM</a></li><li><a class="tocitem" href="../../highlevel/dmda/">DMDA</a></li><li><a class="tocitem" href="../../highlevel/dmstag/">DMStag</a></li><li><a class="tocitem" href="../../highlevel/dmplex/">DMPlex</a></li><li><a class="tocitem" href="../../highlevel/ksp/">KSP</a></li><li><a class="tocitem" href="../../highlevel/snes/">SNES</a></li><li><a class="tocitem" href="../../highlevel/ts/">TS</a></li><li><a class="tocitem" href="../../highlevel/utilities/">Utilities</a></li></ul></li><li><span class="tocitem">Low-level interface (LibPETSc)</span><ul><li><a class="tocitem" href="../../lowlevel/intro/">Introduction</a></li><li><a class="tocitem" href="../../lowlevel/vec/">Vec</a></li><li><a class="tocitem" href="../../lowlevel/mat/">Mat</a></li><li><input class="collapse-toggle" id="menuitem-5-4" type="checkbox"/><label class="tocitem" for="menuitem-5-4"><span class="docs-label">DM</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../../lowlevel/dm/">DM</a></li><li><a class="tocitem" href="../../lowlevel/dmda/">DMDA</a></li><li><a class="tocitem" href="../../lowlevel/dmplex/">DMPlex</a></li><li><a class="tocitem" href="../../lowlevel/dmstag/">DMStag</a></li><li><a class="tocitem" href="../../lowlevel/dmswarm/">DMSwarm</a></li><li><a class="tocitem" href="../../lowlevel/dmforest/">DMForest</a></li><li><a class="tocitem" href="../../lowlevel/dmnetwork/">DMNetwork</a></li><li><a class="tocitem" href="../../lowlevel/dmshell/">DMShell and others</a></li></ul></li><li><a class="tocitem" href="../../lowlevel/ksp/">KSP</a></li><li><a class="tocitem" href="../../lowlevel/pc/">PC (Preconditioners)</a></li><li><a class="tocitem" href="../../lowlevel/snes/">SNES</a></li><li><a class="tocitem" href="../../lowlevel/ts/">TS (Time Stepping)</a></li><li><a class="tocitem" href="../../lowlevel/tao/">Tao (Optimization)</a></li><li><a class="tocitem" href="../../lowlevel/is/">IS (Index Sets)</a></li><li><a class="tocitem" href="../../lowlevel/petscviewer/">PetscViewer (I/O)</a></li><li><a class="tocitem" href="../../lowlevel/petscsection/">PetscSection (DOF Layout)</a></li><li><a class="tocitem" href="../../lowlevel/petscsf/">PetscSF (Communication)</a></li><li><a class="tocitem" href="../../lowlevel/ao/">AO (Application Ordering)</a></li><li><a class="tocitem" href="../../lowlevel/discretization/">Discretization (PetscFE, PetscDS, ...)</a></li><li><a class="tocitem" href="../../lowlevel/petscoptions/">PetscOptions</a></li><li><a class="tocitem" href="../../lowlevel/petscobject/">PetscObject, Logging, Devices</a></li><li><a class="tocitem" href="../../lowlevel/petscdraw/">PetscDraw (Graphics)</a></li><li><a class="tocitem" href="../../lowlevel/sys/">Sys (Runtime utilities)</a></li><li><a class="tocitem" href="../../lowlevel/utilities/">Utilities (Random, Layout, ...)</a></li><li><a class="tocitem" href="../../lowlevel/otherclasses/">PF, Partitioner, Regressor, ...</a></li><li><a class="tocitem" href="../../lowlevel/api_index/">C to Julia name index</a></li></ul></li><li><span class="tocitem">Development</span><ul><li><a class="tocitem" href="../../dev/contributing/">Contributing</a></li><li><a class="tocitem" href="../../dev/conventions/">API conventions</a></li><li><a class="tocitem" href="../../dev/wrapping/">Regenerating the wrappers</a></li></ul></li><li><a class="tocitem" href="../../funding/">Funding</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li><a class="is-disabled">Getting started</a></li><li class="is-active"><a href>Getting started</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>Getting started</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/JuliaParallel/PETSc.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/JuliaParallel/PETSc.jl/blob/main/docs/src/guide/getting_started.md" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="Getting-started"><a class="docs-heading-anchor" href="#Getting-started">Getting started</a><a id="Getting-started-1"></a><a class="docs-heading-anchor-permalink" href="#Getting-started" title="Permalink"></a></h1><ul><li><a href="#1-solving-a-linear-system-of-equations">1. Solving a linear system of equations</a></li><li><a href="#2-nonlinear-example">2. Nonlinear example</a></li><li><a href="#3-next-steps">3. Next steps</a></li></ul><h3 id="1.-Solving-a-linear-system-of-equations"><a class="docs-heading-anchor" href="#1.-Solving-a-linear-system-of-equations">1. Solving a linear system of equations</a><a id="1.-Solving-a-linear-system-of-equations-1"></a><a class="docs-heading-anchor-permalink" href="#1.-Solving-a-linear-system-of-equations" title="Permalink"></a></h3><p>Consider the 1D Laplace equation:</p><p class="math-container">\[\begin{aligned}
+{\partial^2 T \over \partial x^2}  = 0, T(0) = 1, T(1) = 11
+\end{aligned}\]</p><pre><code class="language-julia-repl hljs">julia&gt; using PETSc
+
+julia&gt; petsclib = PETSc.petsclibs[1];
+
+julia&gt; PETSc.initialize(petsclib, log_view=false)</code></pre><p>With <code>log_view=true</code> (default <code>false</code>), PETSc prints a performance summary of the run when you call <code>PETSc.finalize(petsclib)</code>.</p><p>Define the number of grid points and their spacing:</p><pre><code class="language-julia-repl hljs">julia&gt; n   =  11;
+
+julia&gt; Δx  =  1. / (n - 1);</code></pre><p>Create the matrix and set its coefficients:</p><pre><code class="language-julia-repl hljs">julia&gt; nnz =  ones(Int64,n); nnz[2:n-1] .= 3;
+
+julia&gt; A   =  PETSc.PetscMat(petsclib,n,n,nnz);
+
+julia&gt; for i=2:n-1
+           A[i,i-1] =  1/Δx^2
+           A[i,i  ] = -2/Δx^2
+           A[i,i+1] =  1/Δx^2
+       end
+
+julia&gt; A[1,1]=1; A[n,n]=1;  # boundary conditions (Dirichlet)
+
+julia&gt; PETSc.assemble!(A);  # Assemble the matrix</code></pre><p>This is a sequential matrix (on one process):</p><pre><code class="language-julia-repl hljs">julia&gt; A
+PETSc seqaij Mat of size (11, 11)</code></pre><p>The right-hand side <code>rhs</code> is a Julia vector:</p><pre><code class="language-julia-repl hljs">julia&gt; rhs = zeros(n); rhs[1]=1; rhs[11]=11;</code></pre><p>A <code>KSP</code> object is the linear solver for <code>A</code>:</p><pre><code class="language-julia-repl hljs">julia&gt; ksp = PETSc.KSP(A; ksp_rtol=1e-8, pc_type=&quot;jacobi&quot;);</code></pre><p>Any PETSc command-line option can be passed as a keyword.</p><p>Solve the system with <code>\</code>:</p><pre><code class="language-julia-repl hljs">julia&gt; sol = ksp\rhs;
+
+julia&gt; sol ≈ 1:11
+true</code></pre><p>With <code>ksp_monitor=true</code>, PETSc prints the residual norm at each iteration:</p><pre><code class="language-julia hljs">julia&gt; ksp = PETSc.KSP(A; ksp_rtol=1e-8, pc_type=&quot;jacobi&quot;, ksp_monitor=true);
+julia&gt; sol = ksp\rhs
+  0 KSP Residual norm 1.104536101719e+01
+  1 KSP Residual norm 4.939635614091e+00
+  2 KSP Residual norm 2.410295378065e+00
+  3 KSP Residual norm 1.462993806273e+00
+  4 KSP Residual norm 1.004123728835e+00
+  5 KSP Residual norm 7.700861485629e-01
+  6 KSP Residual norm 6.165623662013e-01
+  7 KSP Residual norm 4.972507567923e-01
+  8 KSP Residual norm 4.074986825669e-01
+  9 KSP Residual norm 3.398492183940e-01
+ 10 KSP Residual norm 3.283015493450e-15
+11-element Vector{Float64}:
+  1.0
+  2.000000000000001
+  3.0000000000000013
+  4.000000000000001
+  5.000000000000002
+  6.0
+  7.0000000000000036
+  8.000000000000002
+  9.000000000000004
+ 10.000000000000002
+ 11.0</code></pre><p>The <code>KSP</code> type defaults to an iterative solver. To see which solver and preconditioner it uses, add <code>ksp_view=true</code>:</p><pre><code class="language-julia hljs">julia&gt; ksp = PETSc.KSP(A; ksp_rtol=1e-8, pc_type=&quot;jacobi&quot;, ksp_monitor=true, ksp_view=true)</code></pre><p>PETSc then prints, when it solves:</p><pre><code class="language-julia hljs">KSP Object: 1 MPI process
+  type: gmres
+    restart=30, using classical (unmodified) Gram-Schmidt orthogonalization with no iterative refinement
+    happy breakdown tolerance=1e-30
+  maximum iterations=10000, initial guess is zero
+  tolerances: relative=1e-08, absolute=1e-50, divergence=10000.
+  left preconditioning
+  using PRECONDITIONED norm type for convergence test
+PC Object: 1 MPI process
+  type: jacobi
+    type DIAGONAL
+  linear system matrix, which is also used to construct the preconditioner:
+  Mat Object: 1 MPI process
+    type: seqaij
+    rows=11, cols=11
+    total: nonzeros=29, allocated nonzeros=29
+    total number of mallocs used during MatSetValues calls=0
+      not using I-node routines</code></pre><p>So this is GMRES with a Jacobi preconditioner. Options select the solver at run time, so the same system can be solved with a direct solver:</p><pre><code class="language-julia hljs">julia&gt; ksp = PETSc.KSP(A; ksp_rtol=1e-8, pc_type=&quot;lu&quot;, ksp_monitor=true, ksp_view=true, ksp_type=&quot;preonly&quot;);
+julia&gt; sol = ksp\rhs;
+  0 KSP Residual norm 1.104536101719e+01
+  1 KSP Residual norm 2.846442092393e-13
+KSP Object: 1 MPI process
+  type: preonly
+  maximum iterations=10000, initial guess is zero
+  tolerances: relative=1e-05, absolute=1e-50, divergence=10000.
+  left preconditioning
+  not checking for convergence
+PC Object: 1 MPI process
+  type: lu
+    out-of-place factorization
+    tolerance for zero pivot 2.22045e-14
+    matrix ordering: nd
+    factor fill ratio given 5., needed 1.31034
+      Factored matrix:
+        Mat Object: 1 MPI process
+          type: seqaij
+          rows=11, cols=11
+          package used to perform factorization: petsc
+          total: nonzeros=38, allocated nonzeros=38
+            not using I-node routines
+  linear system matrix, which is also used to construct the preconditioner:
+  Mat Object: 1 MPI process
+    type: seqaij
+    rows=11, cols=11
+    total: nonzeros=29, allocated nonzeros=29
+    total number of mallocs used during MatSetValues calls=0
+      not using I-node routines</code></pre><p>which converges in one iteration.</p><p>To plot the solution:</p><pre><code class="language-julia hljs">julia&gt; using Plots
+julia&gt; plot(0:Δx:1,sol, ylabel=&quot;solution&quot;,xlabel=&quot;x&quot;)</code></pre><p><img src="../../assets/img/linear_KSP_solution.png" alt="linear_solution"/></p><p>A matrix alone doesn&#39;t tell PETSc how the problem was discretized (here, finite differences on a 1D grid). PETSc uses that information to distribute the problem over processes and to set up multigrid preconditioners, and its <code>DM</code> objects carry it: <code>DMDA</code> for collocated finite differences, <code>DMStag</code> for staggered finite differences, <code>DMPlex</code> for unstructured finite element and finite volume meshes, and <code>DMForest</code> for adaptive mesh refinement. Use a <code>DM</code> where you can. The <a href="https://github.com/JuliaParallel/PETSc.jl/tree/main/examples">examples</a> and <a href="https://github.com/JuliaParallel/PETSc.jl/tree/main/test">tests</a> of <code>PETSc.jl</code> show how.</p><h3 id="2.-Nonlinear-example"><a class="docs-heading-anchor" href="#2.-Nonlinear-example">2. Nonlinear example</a><a id="2.-Nonlinear-example-1"></a><a class="docs-heading-anchor-permalink" href="#2.-Nonlinear-example" title="Permalink"></a></h3><p>Solve the coupled nonlinear system</p><p class="math-container">\[\begin{aligned}
+x^2 + x y  &amp;= 3 \\
+x y + y^2  &amp;= 6
+\end{aligned}\]</p><p>for <span>$x$</span> and <span>$y$</span>, written as a residual vector <span>$r$</span>:</p><p class="math-container">\[r = \binom{ x^2 + x y  - 3} {x y + y^2  - 6}\]</p><p>Initialize PETSc:</p><pre><code class="language-julia-repl hljs">julia&gt; using PETSc, MPI
+
+julia&gt; petsclib = PETSc.petsclibs[1];
+
+julia&gt; PETSc.initialize(petsclib, log_view=false)
+
+julia&gt; PetscScalar = petsclib.PetscScalar;</code></pre><p>The residual function computes <span>$r$</span>:</p><pre><code class="language-julia-repl hljs">julia&gt; function Residual!(rx, snes, x)
+           rx[1] = x[1]^2 + x[1] * x[2] - 3
+           rx[2] = x[1] * x[2] + x[2]^2 - 6
+       end;</code></pre><p>The Jacobian is</p><p class="math-container">\[J =
+\begin{pmatrix}
+\frac{\partial r_1}{ \partial x} &amp; \frac{\partial r_1}{ \partial y}  \\
+\frac{\partial r_2}{ \partial x} &amp; \frac{\partial r_2}{ \partial y}  \\
+\end{pmatrix}
+=
+\begin{pmatrix}
+2x + y &amp; x  \\
+y &amp; x + 2y  \\
+\end{pmatrix}\]</p><p>In Julia, this is:</p><pre><code class="language-julia-repl hljs">julia&gt; function updateJ!(J, snes, x)
+           J[1, 1] = 2x[1] + x[2]
+           J[1, 2] = x[1]
+           J[2, 1] = x[2]
+           J[2, 2] = x[1] + 2x[2]
+           PETSc.assemble!(J)
+       end;</code></pre><p>Create the nonlinear solver (<code>SNES</code>) and give it the residual and Jacobian functions:</p><pre><code class="language-julia-repl hljs">julia&gt; snes = PETSc.SNES(petsclib,MPI.COMM_SELF; ksp_rtol=1e-4, pc_type=&quot;none&quot;);
+
+julia&gt; r = PETSc.PetscVec(petsclib, zeros(PetscScalar, 2));
+
+julia&gt; PETSc.set_function!(Residual!, snes, r);
+
+julia&gt; J = zeros(2,2);
+
+julia&gt; PJ = PETSc.PetscMat(petsclib,J);
+
+julia&gt; PETSc.set_snes_jacobian!(updateJ!, snes, PJ);</code></pre><p>Solve from the initial guess <span>$(2, 3)$</span>:</p><pre><code class="language-julia-repl hljs">julia&gt; x = PETSc.PetscVec(petsclib, [2.0, 3.0]);
+
+julia&gt; b = PETSc.PetscVec(petsclib, [0.0, 0.0]);
+
+julia&gt; PETSc.solve!(x, snes, b);
+
+julia&gt; isapprox(x[:], [1, 2]; atol = 1e-6)
+true</code></pre><p>which recovers the analytical solution <span>$(x=1, y=2)$</span>.</p><p>Finally, finalize PETSc:</p><pre><code class="language-julia-repl hljs">julia&gt; PETSc.finalize(petsclib)</code></pre><h3 id="3.-Next-steps"><a class="docs-heading-anchor" href="#3.-Next-steps">3. Next steps</a><a id="3.-Next-steps-1"></a><a class="docs-heading-anchor-permalink" href="#3.-Next-steps" title="Permalink"></a></h3><p>These examples go further:</p><ol><li><a href="https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/basics/laplacian.jl">laplacian.jl</a> - serial Laplacian built from a Julia sparse matrix.</li><li><a href="https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmda/dmda_laplacian.jl">dmda_laplacian.jl</a> - 2D Laplacian with Dirichlet boundary conditions on a <code>DMDA</code>, with command lines for several solvers, including multigrid.</li><li><a href="https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmda/ex50.jl">ex50.jl</a> - 2D parallel <code>DMDA</code> Laplacian with Neumann boundary conditions, which needs the null space removed.</li><li><a href="https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/basics/snes_ex2.jl">snes_ex2.jl</a> - 1D Laplacian with a nonlinear term, solved by Newton&#39;s method. The Jacobian is hand-coded, or computed by automatic differentiation with <code>-ad_jacobian</code>.</li><li><a href="https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmda/bratu.jl">bratu.jl</a> - 1D/2D/3D Poisson equation with nonlinear terms, solved in parallel with a <code>DMDA</code>, a <code>SNES</code> and a hand-coded Jacobian.</li><li><a href="https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmda/porosity_waves.jl">porosity_waves.jl</a> - 1D, 2D or 3D MPI-parallel example of two coupled nonlinear PDEs on a <code>DMDA</code>, with a finite-difference Jacobian from a coloring of the stencil.</li><li><a href="https://github.com/JuliaParallel/PETSc.jl/blob/main/examples/dmstag/dmstag_stokes.jl">dmstag_stokes.jl</a> - 2D Stokes flow on a staggered grid (<code>DMStag</code>) with a Schur-complement fieldsplit and multigrid; walked through in <a href="../dmstag_stokes/">Stokes flow on a DMStag</a>.</li></ol><p>The examples are grouped by topic in <a href="https://github.com/JuliaParallel/PETSc.jl/tree/main/examples"><code>examples/</code></a>: <code>basics</code>, <code>dmda</code>, <code>dmstag</code>, <code>dmplex</code> and <code>ts</code>.</p><p>The <a href="https://github.com/JuliaParallel/PETSc.jl/tree/main/test">test</a> directory has more usage examples; CI runs it on every commit.</p><p>The <a href="../../lowlevel/intro/">Low-level interface</a> section of the manual covers the direct wrappers of the PETSc C API.</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../installation/">« Installation</a><a class="docs-footer-nextpage" href="../upgrading/">Upgrading »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Thursday 17 December 2026 13:05">Thursday 17 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>

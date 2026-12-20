@@ -1,7 +1,7 @@
 """
     PetscNotInitialized(petsclib)
 
-Thrown when a PETSc object is built or used before its library is initialized.
+Thrown when a PETSc object is built before its library is initialized.
 
 Call [`initialize`](@ref) on the library first. Every PETSc call needs the
 library up, so this is reported as its own type rather than as an
@@ -76,8 +76,9 @@ to `n` threads.
 Without that option, when several MPI ranks share a node, `initialize` sets the
 pool to one thread. Each rank owns a pool, and its busy-waiting threads would
 otherwise compete with the ranks for cores: a solve can run many times slower
-with the right answer. A set `OPENBLAS_NUM_THREADS` or `OMP_NUM_THREADS` also
-leaves the pool as it is. Serial runs, and runs with one rank per node, are
+with the right answer. The OpenMP pool of the libraries PETSc calls, such as
+MUMPS, gets one thread too. A set `OPENBLAS_NUM_THREADS` or `OMP_NUM_THREADS`
+leaves both pools as they are. Serial runs, and runs with one rank per node, are
 unaffected. This changes Julia's process-wide BLAS setting, which `finalize`
 does not restore. `initialize` sets the pool only once, so a later
 `BLAS.set_num_threads(n)` takes effect as usual.
@@ -100,6 +101,11 @@ PETSc.initialize(petsclib; log_view = true, options = [":logfile.txt", "-log_vie
 # Pass custom PETSc options without logging
 PETSc.initialize(petsclib; options = ["-malloc_debug", "-on_error_abort"])
 
+# Start logging later, on a library initialized without `log_view`, and print it
+LibPETSc.PetscLogDefaultBegin(petsclib)
+# ... the code to measure ...
+LibPETSc.PetscLogView(petsclib, LibPETSc.PetscViewerASCIIGetStdout(petsclib, MPI.COMM_WORLD))
+
 # Four BLAS threads per rank, overriding the one-thread default for ranks sharing a node
 PETSc.initialize(petsclib; options = ["-blas_num_threads", "4"])
 ```
@@ -116,6 +122,7 @@ function initialize(petsclib; log_view::Bool = false, options = String[])
     if !isinitialized(petsclib)
         ensure_mpi_initialized()
         petsclib.age += 1
+        set_device_options(petsclib)
         LibPETSc.PetscInitialize(petsclib, build_petsc_options(log_view, options))
         post_initialize(petsclib)
     end
@@ -172,6 +179,34 @@ function build_petsc_options(log_view::Bool, options)
     return args
 end
 
+# Functions the GPU extensions register. Each takes the library and returns
+# `name => value` option pairs that make PETSc use the device the Julia GPU
+# package has selected. PETSc otherwise picks a device per rank by itself, and
+# the arrays it hands out then live on a device the Julia kernels do not run on.
+const device_option_hooks = Function[]
+
+# Set before `PetscInitialize`, which reads `PETSC_OPTIONS` and the command line
+# afterwards: a device chosen there overrides these.
+function set_device_options(petsclib)
+    db = global_options(petsclib)
+    for hook in device_option_hooks, (name, value) in hook(petsclib)
+        LibPETSc.PetscOptionsSetValue(petsclib, db, name, value)
+    end
+    return nothing
+end
+
+"""
+    has_symbol(petsclib, name::Symbol) -> Bool
+
+Whether the PETSc library of `petsclib` exports the C function `name`. A function
+that belongs to one device, such as `VecCreateSeqCUDA` or `VecCreateSeqHIP`, is
+there only in a PETSc built for that device.
+"""
+function has_symbol(petsclib, name::Symbol)
+    handle, _ = ensure_library_handle(petsclib)
+    return Libdl.dlsym_e(library_ptr(handle), name) != C_NULL
+end
+
 function ensure_mpi_initialized()
     MPI.Initialized() || MPI.Init()
     return nothing
@@ -183,6 +218,79 @@ function post_initialize(petsclib)
     _reset_stale_register_flags(petsclib)
     register_finalize_at_exit(petsclib)
     apply_blas_num_threads(petsclib)
+    setup_device_keeping_signal_handlers(petsclib)
+    return nothing
+end
+
+# Workaround for PETSc's check for GPU-aware MPI, which PETSc runs while setting up
+# a CUDA or HIP device: it installs a temporary SIGSEGV handler, and on removing it
+# (`PetscPopSignalHandler`) resets the signals below to their default instead of
+# restoring the previous handlers. Julia catches its own GC-safepoint faults with its
+# SIGSEGV handler, so without it the process crashes at the next such fault, which
+# shows up at exit. When a GPU extension is loaded, the device is therefore set up
+# during `initialize`, and Julia's handlers are put back right after.
+# TODO: drop once PETSc restores the previous handlers.
+
+# SIGHUP, SIGQUIT, SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGSEGV, SIGPIPE, SIGTERM, SIGURG
+# and SIGSYS, the signals `PetscPopSignalHandler` resets, numbered as on Linux. PETSc
+# has CUDA and HIP builds only for Linux.
+const PETSC_RESET_SIGNALS = Sys.islinux() ? Cint[1, 3, 4, 5, 7, 8, 11, 13, 15, 23, 31] : Cint[]
+
+"""
+    signal_handlers()
+
+The current `sigaction` of each signal in `PETSC_RESET_SIGNALS`, as `signal => bytes`.
+"""
+function signal_handlers()
+    return map(PETSC_RESET_SIGNALS) do sig
+        act = zeros(UInt8, 256)  # larger than `struct sigaction` on any Linux
+        ccall(:sigaction, Cint, (Cint, Ptr{Cvoid}, Ptr{UInt8}), sig, C_NULL, act) == 0 ||
+            Base.systemerror("sigaction")
+        sig => act
+    end
+end
+
+"""
+    restore_signal_handlers(saved)
+
+Install the handlers that [`signal_handlers`](@ref) returned.
+"""
+function restore_signal_handlers(saved)
+    for (sig, act) in saved
+        ccall(:sigaction, Cint, (Cint, Ptr{UInt8}, Ptr{Cvoid}), sig, act, C_NULL) == 0 ||
+            Base.systemerror("sigaction")
+    end
+    return nothing
+end
+
+"""
+    gpu_aware_mpi(petsclib) -> Bool
+
+PETSc's `use_gpu_aware_mpi` after `PetscInitialize`: on unless `-use_gpu_aware_mpi 0`.
+"""
+function gpu_aware_mpi(petsclib)
+    handle, _ = ensure_library_handle(petsclib)
+    return unsafe_load(Ptr{Cint}(Libdl.dlsym(library_ptr(handle), :use_gpu_aware_mpi))) != 0
+end
+
+"""
+    setup_device_keeping_signal_handlers(petsclib)
+
+Set up the CUDA or HIP device of `petsclib` now, if a GPU extension is loaded and PETSc
+will check for GPU-aware MPI while doing so, and keep Julia's signal handlers, which that
+check resets. Without a GPU extension the device stays lazy, so a CUDA or HIP build used
+only on the CPU never runs the check.
+"""
+function setup_device_keeping_signal_handlers(petsclib)
+    type = has_symbol(petsclib, :VecCreateSeqCUDA) ? LibPETSc.PETSC_DEVICE_CUDA :
+           has_symbol(petsclib, :VecCreateSeqHIP) ? LibPETSc.PETSC_DEVICE_HIP : nothing
+    (type === nothing || isempty(device_option_hooks) || !gpu_aware_mpi(petsclib)) && return nothing
+    saved = signal_handlers()
+    try
+        LibPETSc.PetscDeviceInitialize(petsclib, type)
+    finally
+        restore_signal_handlers(saved)
+    end
     return nothing
 end
 
@@ -207,15 +315,27 @@ function apply_blas_num_threads(petsclib)
     # Collective, so every rank calls it before any test of its own environment or
     # options: ranks that skipped it would leave the others waiting in it.
     shared = ranks_on_node() > 1
-    global_options = LibPETSc.PetscOptions{typeof(petsclib)}(C_NULL, petsclib.age; own = false)
-    n, set = LibPETSc.PetscOptionsGetInt(petsclib, global_options, "", "-blas_num_threads")
+    n, set = LibPETSc.PetscOptionsGetInt(petsclib, global_options(petsclib), "", "-blas_num_threads")
     if Bool(set)
         n >= 1 || throw(ArgumentError("-blas_num_threads must be at least 1, got $n"))
         LinearAlgebra.BLAS.set_num_threads(Int(n))
     elseif shared && !any(v -> haskey(ENV, v), BLAS_THREAD_VARIABLES)
         LinearAlgebra.BLAS.set_num_threads(1)
         LibPETSc.PetscBLASSetNumThreads(petsclib, petsclib.PetscInt(1))
+        set_openmp_threads(petsclib, 1)
     end
+    return nothing
+end
+
+# MUMPS, the parallel LU of PETSc_jll, runs an OpenMP pool with a thread per core,
+# and its spinning threads slow a 4-rank solve 12 times. The runtime has read
+# OMP_NUM_THREADS when it was loaded, so the pool is sized by a call. The call sets
+# the calling thread's count, the one the PETSc calls of the main task use. A PETSc
+# build without an OpenMP runtime has no pool to size.
+function set_openmp_threads(petsclib, n)
+    handle, _ = ensure_library_handle(petsclib)
+    p = Libdl.dlsym_e(library_ptr(handle), :omp_set_num_threads)
+    p == C_NULL || ccall(p, Cvoid, (Cint,), n)
     return nothing
 end
 
@@ -247,17 +367,44 @@ PETSc binaries (false on Windows with PETSc 3.25.x, see `_reset_stale_register_f
 """
 tao_usable_after_reinitialize() = _taoterm_resettable[] !== false
 
+# The types KSPMatRegisterAll and KSPGuessRegisterAll register (PETSc 3.25.x), with their
+# constructors. After a finalize/initialize cycle PETSc registers them no more, and
+# `-pc_fieldsplit_type schur` fails with "Unknown Mat type given: schurcomplement".
+const KSP_MAT_TYPES = (
+    "schurcomplement" => :MatCreate_SchurComplement, "lmvmdfp" => :MatCreate_LMVMDFP,
+    "lmvmddfp" => :MatCreate_LMVMDDFP, "lmvmbfgs" => :MatCreate_LMVMBFGS,
+    "lmvmdbfgs" => :MatCreate_LMVMDBFGS, "lmvmdqn" => :MatCreate_LMVMDQN,
+    "lmvmsr1" => :MatCreate_LMVMSR1, "lmvmbroyden" => :MatCreate_LMVMBrdn,
+    "lmvmbadbroyden" => :MatCreate_LMVMBadBrdn, "lmvmsymbroyden" => :MatCreate_LMVMSymBrdn,
+    "lmvmsymbadbroyden" => :MatCreate_LMVMSymBadBrdn, "lmvmdiagbroyden" => :MatCreate_LMVMDiagBrdn,
+)
+const KSP_GUESS_TYPES = ("fischer" => :KSPGuessCreate_Fischer, "pod" => :KSPGuessCreate_POD)
+
+# Register the KSP package's Mat and KSPGuess types; an existing entry of the same name
+# is replaced. The constructors are internal symbols: on Windows, where they are not
+# exported, these types work only in the first initialize/finalize cycle of a process.
+function register_ksp_types(petsclib, lib)
+    for (name, constructor) in KSP_MAT_TYPES
+        p = Libdl.dlsym_e(lib, constructor)
+        p == C_NULL || LibPETSc.MatRegister(petsclib, name, p)
+    end
+    for (name, constructor) in KSP_GUESS_TYPES
+        p = Libdl.dlsym_e(lib, constructor)
+        p == C_NULL || LibPETSc.KSPGuessRegister(petsclib, name, p)
+    end
+    return nothing
+end
+
 function _reset_stale_register_flags(petsclib)
     handle, _ = ensure_library_handle(petsclib)
     lib = library_ptr(handle)
     # PETSc 3.25.x: these packages destroy their type lists at PetscFinalize without resetting
     # the RegisterAll flag (TaoFinalizePackage for Tao and TaoTerm; TSTrajectory likewise).
     # TSIRKRegisterAllCalled is `static`, but the public TSIRKRegisterDestroy resets it.
-    # Two more are `static` with no reset at all, so they cannot be fixed from here and their
-    # types work only in the first initialize/finalize cycle of a process:
-    # KSPMatRegisterAllCalled (the LMVM matrix types behind the `lmvm` Tao types) and
-    # KSPGuessRegisterAllCalled (`-ksp_guess_type`). All six belong in an upstream fix.
+    # KSPMatRegisterAllCalled and KSPGuessRegisterAllCalled are `static` with no reset, so
+    # the types they guard are registered here directly. All six belong in an upstream fix.
     LibPETSc.TSIRKRegisterDestroy(petsclib)
+    register_ksp_types(petsclib, lib)
     ok = true
     for sym in (:TaoRegisterAllCalled, :TaoTermRegisterAllCalled, :TSTrajectoryRegisterAllCalled)
         p = Libdl.dlsym_e(lib, sym)

@@ -6803,7 +6803,7 @@ end
 end 
 
 """
-	rows::PetscInt,cols::PetscInt,vals::PetscReal = TaoSetResidualWeights(petsclib::PetscLibType, tao::AbstractTao, sigma_v::AbstractPetscVec, n::PetscInt) 
+	TaoSetResidualWeights(petsclib::PetscLibType, tao::AbstractTao, sigma_v::AbstractPetscVec, n::PetscInt, rows::Vector{PetscInt}, cols::Vector{PetscInt}, vals::Vector{PetscReal}) 
 Give weights for the residual values. A vector can be used if only diagonal terms are used, otherwise a matrix can be give.
 
 Collective
@@ -6823,28 +6823,22 @@ See also: `Tao`, `TaoSetResidualRoutine()`
 # External Links
 $(_doc_external("Tao/TaoSetResidualWeights"))
 """
-function TaoSetResidualWeights(petsclib::PetscLibType, tao::AbstractTao, sigma_v::AbstractPetscVec, n::Integer)
-    throw(MethodError(TaoSetResidualWeights, (petsclib, tao, sigma_v, n)))
+function TaoSetResidualWeights(petsclib::PetscLibType, tao::AbstractTao, sigma_v::AbstractPetscVec, n::Integer, rows::AbstractVector{<:Number}, cols::AbstractVector{<:Number}, vals::AbstractVector{<:Number})
+    throw(MethodError(TaoSetResidualWeights, (petsclib, tao, sigma_v, n, rows, cols, vals)))
 end
 
-@for_petsc function TaoSetResidualWeights(petsclib::$UnionPetscLib, tao::AbstractTao, sigma_v::AbstractPetscVec, n::$PetscInt )
+@for_petsc function TaoSetResidualWeights(petsclib::$UnionPetscLib, tao::AbstractTao, sigma_v::AbstractPetscVec, n::$PetscInt, rows::Vector{$PetscInt}, cols::Vector{$PetscInt}, vals::Vector{$PetscReal} )
 	tao.ptr == C_NULL && throw_null_handle(tao, "TaoSetResidualWeights", "tao")
-	rows_ = Ref{$PetscInt}()
-	cols_ = Ref{$PetscInt}()
-	vals_ = Ref{$PetscReal}()
 
     @chk ccall(
                (:TaoSetResidualWeights, $petsc_library),
                PetscErrorCode,
                (CTao, CVec, $PetscInt, Ptr{$PetscInt}, Ptr{$PetscInt}, Ptr{$PetscReal}),
-               tao, sigma_v, n, rows_, cols_, vals_,
+               tao, sigma_v, n, rows, cols, vals,
               )
 
-	rows = rows_[]
-	cols = cols_[]
-	vals = vals_[]
 
-	return rows,cols,vals
+	return nothing
 end 
 
 """

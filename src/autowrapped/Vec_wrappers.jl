@@ -5200,6 +5200,7 @@ end
 
 @for_petsc function VecNorm(petsclib::$UnionPetscLib, x::AbstractPetscVec, type::NormType )
 	x.ptr == C_NULL && throw_null_handle(x, "VecNorm", "x")
+	type == NORM_1_AND_2 && throw(ArgumentError("VecNorm returns one norm: call it with NORM_1 and with NORM_2"))
 	val_ = Ref{$PetscReal}()
 
     @chk ccall(
@@ -5318,6 +5319,7 @@ end
 
 @for_petsc function VecNormEnd(petsclib::$UnionPetscLib, x::AbstractPetscVec, ntype::NormType )
 	x.ptr == C_NULL && throw_null_handle(x, "VecNormEnd", "x")
+	ntype == NORM_1_AND_2 && throw(ArgumentError("VecNormEnd returns one norm: start and end NORM_1 and NORM_2 separately"))
 	result_ = Ref{$PetscReal}()
 
     @chk ccall(

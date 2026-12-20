@@ -7,7 +7,7 @@ Pkg.instantiate()
 
 # When set_library! has been used, PETSc_jll is not loaded. Only import
 # JLL-specific symbols when using the default binaries.
-const USING_CUSTOM_LIB = PETSc.library_info().source === :preferences
+const USING_CUSTOM_LIB = PETSc.library_info().source !== :jll
 
 import MPIPreferences  # always import to ensure local MPI API is configured
 
@@ -23,7 +23,7 @@ include("testutils.jl")     # helpers the test files share; each includes it whe
 # The test groups, one folder each, in the order they run. `Pkg.test(test_args = ["dm"])`
 # runs only the named groups; without arguments every group runs. A name with a leading
 # `-` leaves that group out: `["-examples"]` runs every group but `examples`.
-const GROUPS = ("core", "vecmat", "solvers", "dm", "lowlevel", "regression", "examples", "mpi")
+const GROUPS = ("core", "vecmat", "solvers", "dm", "lowlevel", "examples", "mpi")
 const NAMES = [startswith(arg, "-") ? arg[2:end] : arg for arg in ARGS]
 for name in NAMES
     name in GROUPS || error("unknown test group \"$name\"; the groups are $(join(GROUPS, ", "))")
@@ -58,6 +58,7 @@ if selected("core")
     include("core/audit.jl")            # leak auditor
     include("core/errors.jl")           # argument validation
     include("core/smoke.jl")            # Vec, Mat and KSP end to end
+    include("core/coexist.jl")          # Float32 and ComplexF64 libraries side by side
     include("core/petscbool.jl")        # PetscBool is one byte (PETSc >= 3.24)
     include("core/destroy.jl")          # destroy! guards: stale cycle, double destroy
     include("core/exception_safety.jl") # a throw mid-checkout or mid-constructor hands back what it took
@@ -69,9 +70,8 @@ if selected("core")
     include("core/performance.jl")      # allocations per call, flat in the problem size
     include("core/api_surface.jl")      # scripts/api_surface.jl --check: the register covers the surface
     @testset "method ambiguities do not grow" begin
-        # 130 with the regenerated wrappers (all in the high-level layer); regenerate or rename
-        # without adding new ones
-        @test length(detect_ambiguities(PETSc; recursive = true)) <= 130
+        # all in the high-level layer; regenerate or rename without adding new ones
+        @test length(detect_ambiguities(PETSc; recursive = true)) <= 6
     end
 end
 
@@ -84,6 +84,7 @@ if selected("vecmat")
     include("vecmat/linear_algebra.jl")  # copy, dot, axpy!, +, -, * on Vecs and Mats
     include("vecmat/vec_base.jl")        # AbstractVector contract: ==, hash, reductions, collect
     include("vecmat/mat_base.jl")        # AbstractMatrix contract: ==, equal, isapprox, collect, sum
+    include("vecmat/mat_coo.jl")         # COO assembly of a matrix from a DM
 end
 
 if selected("solvers")
@@ -117,6 +118,7 @@ if selected("lowlevel")
     include("lowlevel/readers.jl")             # LibPETSc readers return plain values
     include("lowlevel/string_arrays.jl")       # char *** out-parameters return Vector{String}
     include("lowlevel/wrapper_signatures.jl")  # wrapper arguments take the abstract types
+    include("lowlevel/array_arguments.jl")     # pointer arguments PETSc treats as arrays
     include("lowlevel/wrapper_quality.jl")     # every generated method infers a concrete return type; no allocations
     include("lowlevel/wrapper_leaks.jl")       # repeated create/destroy and Get/Restore pairs do not grow memory
     include("lowlevel/viewer.jl")
@@ -125,12 +127,6 @@ if selected("lowlevel")
     include("lowlevel/petscsection.jl")
     include("lowlevel/petscsf.jl")             # graph and communication functions
     include("lowlevel/tao.jl")
-end
-
-if selected("regression")
-    include("regression/ts_ex51.jl")           # repeated ex51 solves
-    include("regression/ts_ex51_implicit.jl")  # repeated implicit Gauss solves
-    include("regression/ts_ex16.jl")           # the van der Pol IMEX example
 end
 
 if selected("examples")
@@ -144,13 +140,17 @@ if selected("examples")
     include("examples/manual_viewer.jl")  # the PetscViewer examples in the manual
 
     include("examples/examples.jl")       # every script in examples/
+    include("examples/dmplex.jl")         # the DMPlex examples with their physics and solver options
+    include("examples/dmstag.jl")         # dmstag_stokes: convergence order, direct solve, iteration counts
+    include("examples/ts_ex51.jl")        # ex51 orders, explicit and Gauss
+    include("examples/ts_ex16.jl")        # the van der Pol IMEX example
     include("examples/mpi_examples.jl")   # the examples marked `# INCLUDE IN MPI TEST`
 end
 
 # Last, so that no MPI run happens inside another
 if selected("mpi")
     @testset "MPI Tests" begin
-        for file in ("mpi/vec.jl", "mpi/mat.jl", "vecmat/linear_algebra.jl", "vecmat/vec_base.jl", "vecmat/mat_base.jl", "solvers/ksp.jl", "dm/dmstag.jl",
+        for file in ("mpi/vec.jl", "mpi/mat.jl", "vecmat/linear_algebra.jl", "vecmat/vec_base.jl", "vecmat/mat_base.jl", "vecmat/mat_coo.jl", "solvers/ksp.jl", "dm/dmstag.jl",
                      "mpi/dmstag_halos.jl", "mpi/blas_threads.jl", "mpi/star_fd_coloring.jl",
                      "core/with_destroy.jl", "mpi/ts.jl")
             @test run_separately(file; nranks = 4)

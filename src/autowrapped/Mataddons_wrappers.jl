@@ -829,7 +829,7 @@ end
 end 
 
 """
-	degrees::PetscInt = MatColoringGetDegrees(petsclib::PetscLibType, G::AbstractPetscMat, distance::PetscInt) 
+	degrees::Vector{PetscInt} = MatColoringGetDegrees(petsclib::PetscLibType, G::AbstractPetscMat, distance::PetscInt) 
 Compute the number of vertices reachable in the graph within a given distance for each locally owned row.
 
 Collective
@@ -854,16 +854,15 @@ end
 
 @for_petsc function MatColoringGetDegrees(petsclib::$UnionPetscLib, G::AbstractPetscMat, distance::$PetscInt )
 	G.ptr == C_NULL && throw_null_handle(G, "MatColoringGetDegrees", "G")
-	degrees_ = Ref{$PetscInt}()
+	degrees = Vector{$PetscInt}(undef, MatGetLocalSize(petsclib, G)[1])
 
     @chk ccall(
                (:MatColoringGetDegrees, $petsc_library),
                PetscErrorCode,
                (CMat, $PetscInt, Ptr{$PetscInt}),
-               G, distance, degrees_,
+               G, distance, degrees,
               )
 
-	degrees = degrees_[]
 
 	return degrees
 end 
@@ -1205,7 +1204,7 @@ end
 end 
 
 """
-	weights::PetscReal,lperm::PetscInt = MatColoringSetWeights(petsclib::PetscLibType, mc::MatColoring) 
+	MatColoringSetWeights(petsclib::PetscLibType, mc::MatColoring, weights::Vector{PetscReal}, lperm::Vector{PetscInt}) 
 Provide user weights (and optionally a permutation ordering) for a `MatColoring`.
 
 Collective
@@ -1222,25 +1221,21 @@ See also: `MatColoring`, `MatColoringCreateWeights()`, `MatColoringGetDegrees()`
 # External Links
 $(_doc_external("MatGraphOperations/MatColoringSetWeights"))
 """
-function MatColoringSetWeights(petsclib::PetscLibType, mc::MatColoring)
-    throw(MethodError(MatColoringSetWeights, (petsclib, mc)))
+function MatColoringSetWeights(petsclib::PetscLibType, mc::MatColoring, weights::AbstractVector{<:Number}, lperm::AbstractVector{<:Number})
+    throw(MethodError(MatColoringSetWeights, (petsclib, mc, weights, lperm)))
 end
 
-@for_petsc function MatColoringSetWeights(petsclib::$UnionPetscLib, mc::MatColoring )
-	weights_ = Ref{$PetscReal}()
-	lperm_ = Ref{$PetscInt}()
+@for_petsc function MatColoringSetWeights(petsclib::$UnionPetscLib, mc::MatColoring, weights::Vector{$PetscReal}, lperm::Vector{$PetscInt} )
 
     @chk ccall(
                (:MatColoringSetWeights, $petsc_library),
                PetscErrorCode,
                (MatColoring, Ptr{$PetscReal}, Ptr{$PetscInt}),
-               mc, weights_, lperm_,
+               mc, weights, lperm,
               )
 
-	weights = weights_[]
-	lperm = lperm_[]
 
-	return weights,lperm
+	return nothing
 end 
 
 """

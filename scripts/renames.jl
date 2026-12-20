@@ -1,7 +1,7 @@
-# The rename register for the v0.5 high-level API (docs/src/man/naming.md §1.1).
+# The rename register for the v0.5 high-level API (docs/src/dev/conventions.md, "The register").
 #
 # This file is plain data and is edited by hand. src/public_names.jl, the `public`
-# declaration (§13.1), is generated from it so that the two cannot drift apart.
+# declaration ("The `public` keyword"), is generated from it so that the two cannot drift apart.
 # scripts/audit.jl reads its creator and destroyer name sets.
 #
 # Run `julia --project=. scripts/generate_renames.jl` after editing.
@@ -16,7 +16,7 @@
 
 # ---------------------------------------------------------------------------
 # Renamed bindings, v0.4 => v0.5. The old names have no shims from v0.6; the
-# new names are public. The rename table in docs/src/man/naming.md follows it.
+# new names are public. The rename appendix of docs/src/guide/upgrading.md follows it.
 # ---------------------------------------------------------------------------
 
 const RENAMES = Pair{Symbol, Symbol}[
@@ -72,7 +72,7 @@ const RENAMES = Pair{Symbol, Symbol}[
     :mat_null_space_destroy! => :destroy!,
     :vtk_save! => :save_vtk,
     :vtk_save_fields! => :save_vtk,
-    :save_vtk! => :save_vtk,       # v0.5.1: it writes a file and mutates no argument (§7)
+    :save_vtk! => :save_vtk,       # v0.5.1: it writes a file and mutates no argument ("Mutation")
     :setfield! => :set_field!,
     :dmclone => :clone,
     :plex_set_snes_local_fem! => :set_snes_local_fem!,
@@ -95,7 +95,7 @@ const RENAMES = Pair{Symbol, Symbol}[
     :setjacobian! => :set_snes_jacobian!,
     :setconvergencetest! => :set_convergence_test!,
 
-    # vec.jl, mat.jl: construction goes through the type (§5.1, §6)
+    # vec.jl, mat.jl: construction goes through the type ("Types", "Constructors")
     :VecSeq => :PetscVec,
     :MatSeqAIJ => :PetscMat,
     :MatSeqDense => :PetscMat,
@@ -127,7 +127,7 @@ const RENAMES = Pair{Symbol, Symbol}[
 const BASE_TARGETS = Set{Symbol}([:ndims])
 
 # ---------------------------------------------------------------------------
-# Internal helpers: renamed freely, not part of the API (§1.1).
+# Internal helpers: renamed freely, not part of the API ("The register").
 # ---------------------------------------------------------------------------
 
 const INTERNAL = Set{Symbol}([
@@ -148,11 +148,9 @@ const INTERNAL = Set{Symbol}([
     :acquire_each,
     # the expansions behind the pointwise macros and their type lookup
     :simple_fn_expr,
-    :residual_fn_expr,
-    :jacobian_fn_expr,
-    :bd_fn_expr,
+    :pointwise_fn_expr,
     :pointwise_types,
-    # leading underscore dropped (naming.md "Internals")
+    # leading underscore dropped (conventions.md, "The register")
     :petsc_link,
     :petsc_subst,
     :build_petsc_options,
@@ -168,14 +166,16 @@ const INTERNAL = Set{Symbol}([
     :library_path_string,
     :lib_handles,
     :petsc_program_name,
+    :PETSc_CUDA_jll_id,
+    :device_option_hooks,
+    :set_device_options,
+    :has_symbol,
     :errorcode,
     :run_callback,
     # the underscore stays: inner worker beside a wrapper of the same name
     :_mul!,
     :_zero_rows_vecs,
     :check_axis,
-    :stencil_vector,
-    :value_vector,
     :field_slots,
     :call_with_views,
     :field_views,
@@ -192,14 +192,23 @@ const INTERNAL = Set{Symbol}([
     :TSSetIJacobianFn,
     :TSMonitorSetFn,
     :apply_blas_num_threads,
+    :set_openmp_threads,
+    :check_not_bare_flag,
+    :ConstantNullspaceFn,
     :finalize_at_exit,
     :register_finalize_at_exit,
+    # workaround for PETSc resetting signal handlers during GPU device setup
+    :PETSC_RESET_SIGNALS,
+    :signal_handlers,
+    :restore_signal_handlers,
+    :gpu_aware_mpi,
+    :setup_device_keeping_signal_handlers,
     :BLAS_THREAD_VARIABLES,
     :ranks_on_node,
     :_local_arrays,
     :_restore_local_arrays!,
     # kept as they are
-    # state kept with the PETSc object, and running callbacks (naming.md §18.3, §18.4)
+    # state kept with the PETSc object, and running callbacks (conventions.md, "Callback state lives with the PETSc object" and "Exceptions in callbacks")
     :ObjectState,
     :state_type,
     :object_states,
@@ -229,12 +238,15 @@ const INTERNAL = Set{Symbol}([
     :keep_alive!,
     :shell_state,
     :DM_ACTIVE_PARTS,
-    :PCShellSetApplyFn,      # a trampoline type (§18.6)
+    :PCShellSetApplyFn,      # a trampoline type ("Public surface")
     :PCShellSetSetUpFn,
     :PCSetPostSetUpFn,
     :KSPSetPreSolveFn,
     :_taoterm_resettable,
     :_reset_stale_register_flags,
+    :register_ksp_types,
+    :KSP_MAT_TYPES,
+    :KSP_GUESS_TYPES,
     :_PETSC_ERR_LIB,
     # defined into `PETSc` at runtime, the first time `check_wrappers_version`
     # includes src/autowrapped/petsc_wrappers_version.jl
@@ -252,7 +264,6 @@ const INTERNAL = Set{Symbol}([
     :destroy_each!,
     :RENAMED_DM_KEYWORDS,
     :mat_seqaij_with_arrays,
-    :own_dm!,
     :axis_names,
     :axis_ranges,
     :type_name_symbol,
@@ -272,7 +283,6 @@ const INTERNAL = Set{Symbol}([
     :check_scalar_result,
     :default_rtol,
     :entrywise_isapprox,
-    :comm_of,
     :reduce_owned,
     :compare_owned,
     :check_nonempty,
@@ -313,7 +323,13 @@ const INTERNAL = Set{Symbol}([
     :SNES_REASON_TEXT,
     :TS_REASON_TEXT,
     :block_values,
+    :preallocation_coo!,
+    :stencil_local_0b,
     :c_vector,
+    # the COO values set_values_coo! passes; the GPU extensions add methods
+    :coo_values,
+    :c_prefix,
+    :PrefixView,
     # 1-based Julia indices to PETSc's 0-based ones, and the axes of the result
     :indices_0b,
     :index_axes,
@@ -322,11 +338,13 @@ const INTERNAL = Set{Symbol}([
     :isoption,
     # the array arguments of a pointwise function
     :PtrVector,
+    # the MatStencil of a 1-based grid index
+    :grid_stencil,
     :check_block,
     :checkout_arrays,
     :checked_array,
     :flags,
-    :to_petscint_tuple,
+    :points_per_proc_arrays,
     :finalize_if_serial!,
     :check_same_length,
     :waxpy,
@@ -356,12 +374,14 @@ const UNCHANGED_PUBLIC = Symbol[
     :stencil,                # new in v0.5.2
     :local_to_local!,        # new in v0.5.2
     :set_matrix_preallocate_only!,  # new in v0.5.2
+    :set_matrix_preallocate_skip!,  # new in v0.6.1
     :with_product_coordinates,      # new in v0.5.2
     :with_field_views!,             # new in v0.5.2
     :PetscDS,
     :AbstractPetscDS,
     :add_boundary!,
     :add_natural_boundary!,
+    :set_constant_nullspace!,       # new in v0.6.1
     :fe_create_default,
     :fe_create_lagrange,
     :set_constants!,
@@ -369,7 +389,7 @@ const UNCHANGED_PUBLIC = Symbol[
     :set_residual!,
     :set_jacobian!,
     :set_jacobian_preconditioner!,
-    # handle types, defined in LibPETSc (naming.md §5.2, §5.5); new in v0.5.4
+    # handle types, defined in LibPETSc (conventions.md, "Prefixes" and "Abstract, callback and wrapper types"); new in v0.5.4
     :AbstractPetscVec,
     :AbstractPetscMat,
     :AbstractPetscDM,
@@ -399,6 +419,9 @@ const UNCHANGED_PUBLIC = Symbol[
     :isassembled,            # new in v0.5.2
     :zero_rows!,             # new in v0.5.2
     :zero_rows_local!,       # new in v0.5.2
+    :set_preallocation_coo!,        # new in v0.6.1
+    :set_preallocation_coo_local!,  # new in v0.6.1
+    :set_values_coo!,               # new in v0.6.1
     :set_option!,            # new in v0.5.2
     :diagonal!,              # new in v0.5.2
     # ksp.jl / snes.jl / ts.jl
@@ -467,6 +490,7 @@ const UNCHANGED_PUBLIC = Symbol[
     :PetscNotInitialized,
     :ConvergenceError,       # new in v0.5.3
     :with_options,           # new in v0.5.3
+    :global_options,         # new in v0.6.1
     :with_local_arrays!,     # new in v0.5.5
     :with_local_coordinate_array,  # new in v0.5.5
     :with_destroy,           # new in v0.5.3
@@ -487,7 +511,7 @@ const UNCHANGED_PUBLIC = Symbol[
     :parse_options,
 ]
 
-# Names `PETSc` exports (§13): the nine types
+# Names `PETSc` exports ("Exports"): the nine types
 # and construction entry points, `petsclibs`, and the `LibPETSc` submodule.
 # A name cannot be both exported and `public`, so these are subtracted from the
 # generated `public` declaration. The twelve v0.4 exports are gone.
@@ -506,7 +530,7 @@ const EXPORTED = Symbol[
 ]
 
 # ---------------------------------------------------------------------------
-# Names scripts/audit.jl matches against (naming.md "Two consequences worth knowing").
+# Names scripts/audit.jl matches against (conventions.md, "The register").
 # ---------------------------------------------------------------------------
 
 # Type constructors: the name is also the kind of object.

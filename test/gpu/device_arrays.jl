@@ -2,7 +2,8 @@
 # PETScCUDAExt and PETScAMDGPUExt: Vecs in device memory come out of
 # with_local_array! and with_local_arrays! as CuArrays or ROCArrays, DMStag
 # field views wrap them, and what a kernel writes reaches PETSc. With
-# memtype = :host the same Vecs give host arrays.
+# memtype = :host the same Vecs give host arrays. set_values_coo! takes the
+# values as a device array, for a device or a host matrix.
 #
 # Not part of runtests.jl: it needs a GPU and a PETSc built with CUDA or HIP.
 # Run it in an environment with PETSc.jl (dev'd), MPI.jl, KernelAbstractions.jl
@@ -14,15 +15,18 @@
 using Test
 using PETSc, MPI, KernelAbstractions
 using PETSc: LibPETSc
+using LinearAlgebra: mul!
 
 const gpu = get(ARGS, 1, "")
 # The device array type and PETSc's names for a sequential and a DM vector type
 if gpu == "cuda"
     using CUDA
     const DeviceArray, seq_type, dm_vec_type = CuArray, :seqcuda, "cuda"
+    const seq_mat_type = :seqaijcusparse
 elseif gpu == "hip"
     using AMDGPU
     const DeviceArray, seq_type, dm_vec_type = ROCArray, :seqhip, "hip"
+    const seq_mat_type = :seqaijhipsparse
 else
     error("pass the GPU backend as the argument: cuda or hip, got $gpu")
 end
@@ -162,6 +166,30 @@ end
         v .= v .+ 1
         @test v[1:n] ≈ x .+ 1
         PETSc.destroy!(v)
+    end
+
+    # tridiag(−1, 2, −1) from device values; (A x)ᵢ = 2xᵢ − xᵢ₋₁ − xᵢ₊₁ is the oracle
+    @testset "set_values_coo! from a device array, $mat_type" for
+            (mat_type, vec_type) in ((seq_mat_type, seq_type), (:seqaij, :seq))
+        triplets = [(i, j, i == j ? 2.0 : -1.0)
+                    for i in 1:n for j in (i - 1, i, i + 1) if 1 <= j <= n]
+        rows_0b = [i - 1 for (i, _, _) in triplets]
+        cols_0b = [j - 1 for (_, j, _) in triplets]
+        vals    = DeviceArray(T[v for (_, _, v) in triplets])
+
+        A = LibPETSc.MatCreate(petsclib, MPI.COMM_SELF)
+        LibPETSc.MatSetSizes(petsclib, A, n, n, n, n)
+        PETSc.set_type!(A, mat_type)
+        PETSc.set_preallocation_coo!(A, rows_0b, cols_0b)
+        @test PETSc.set_values_coo!(A, vals) === A
+
+        x = rand(T, n)
+        xv = vec_of_type(vec_type, x)
+        yv = LibPETSc.VecDuplicate(petsclib, xv)
+        mul!(yv, A, xv)
+        neighbor(i) = 1 <= i <= n ? x[i] : zero(T)
+        @test yv[1:n] ≈ [2x[i] - neighbor(i - 1) - neighbor(i + 1) for i in 1:n]
+        foreach(PETSc.destroy!, (yv, xv, A))
     end
 
     @testset "host Vecs stay on the host" begin

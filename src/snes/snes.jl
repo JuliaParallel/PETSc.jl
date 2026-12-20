@@ -1,4 +1,4 @@
-# The Julia side of a SNES, kept with the PETSc object (naming.md §18.3)
+# The Julia side of a SNES, kept with the PETSc object
 mutable struct SNESState <: ObjectState
     f!::Any
     updateJ!::Any
@@ -87,7 +87,7 @@ end
     type_name(snes::AbstractSNES)
 
 The name PETSc knows this solver by, as a `Symbol` (`:newtonls`, `:fas`, …), or
-`nothing` when no type has been set yet (docs/src/man/naming.md §3.1).
+`nothing` when no type has been set yet.
 
 # External Links
 $(doc_external("SNES/SNESGetType"))
@@ -113,8 +113,7 @@ end
 
 Set the residual function `f!` for the nonlinear solver `snes`.
 
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works.
+The callback comes first, so `do` block syntax works.
 
 The function `f!` will be called as `f!(fx, snes, x)` where:
 - `fx`: Output vector to store the residual F(x)
@@ -156,7 +155,7 @@ LibPETSc.@for_petsc function set_function!(
     ) 
 
     ctx = state_pointer(snes)
-    PetscInt = $PetscLib.PetscInt
+    PetscInt = inttype($PetscLib)
     fptr = @cfunction(
         SNESSetFunctionFn{$PetscLib}(),
         LibPETSc.PetscErrorCode,
@@ -172,8 +171,8 @@ end
     set_snes_jacobian!(
         updateJ!::Function,
         snes::AbstractSNES,
-        J::AbstractMat,
-        P::AbstractMat = J
+        J::AbstractPetscMat,
+        P::AbstractPetscMat = J
     )
 
 Define `updateJ!` to be the function that updates the Jacobian of the `snes`.
@@ -189,8 +188,7 @@ $(doc_callback())
 # External Links
 $(doc_external("SNES/SNESSetJacobian"))
 
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works.
+The callback comes first, so `do` block syntax works.
 """
 function set_snes_jacobian! end
 
@@ -245,7 +243,7 @@ Install a Julia closure as the `SNES` convergence test (`SNESSetConvergenceTest`
 starts at 0, before the first linear solve) and must return a `SNESConvergedReason`
 (e.g. `LibPETSc.SNES_CONVERGED_ITERATING` to continue, a positive reason to report
 convergence, or a negative reason to report divergence) — see `SNESConvergedReason`
-in `LibPETSc`. `xnorm`/`gnorm`/`fnorm` are the current iterate/scaled-step/residual
+in `LibPETSc`. `xnorm`/`gnorm`/`fnorm` are the current iterate/step/residual
 2-norms, computed by PETSc exactly as for `SNESConvergedDefault`; a custom test
 that instead needs its own residual (e.g. a normalised force residual computed
 during `FormFunction`, not `‖F‖₂`) should ignore these and read whatever state it
@@ -259,8 +257,7 @@ $(doc_callback("its return value is the `SNESConvergedReason` it decides"))
 # External Links
 $(doc_external("SNES/SNESSetConvergenceTest"))
 
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works.
+The callback comes first, so `do` block syntax works.
 """
 function set_convergence_test! end
 
@@ -364,8 +361,9 @@ end
 
 Destroy a SNES (nonlinear solver) object and release associated resources.
 
-This function is typically called automatically via finalizers when the object
-is garbage collected, but can be called explicitly to free resources immediately.
+On a one-process communicator a finalizer calls it when the object is garbage
+collected; call it explicitly to free resources immediately, and always on more
+than one process.
 Does nothing on a borrowed handle, such as the one [`snes(ts)`](@ref) hands back.
 
 # External Links
@@ -380,7 +378,7 @@ end
 """
     d = dm(snes::AbstractSNES)
 
-The DM attached to `snes`, [`narrow`](@ref)ed to its flavour.
+The DM attached to `snes`, [`narrow`](@ref)ed to its DM type.
 
 $(doc_borrowed())
 
@@ -395,7 +393,7 @@ end
 
 
 """
-    set_dm!(snes::AbstractSNES, dm::AbstractDM)
+    set_dm!(snes::AbstractSNES, dm::AbstractPetscDM)
 
 Set `dm` for `snes`
 
@@ -540,11 +538,11 @@ function set_tolerances!(
     LibPETSc.SNESSetTolerances(
         petsclib,
         snes,
-        PetscLib.PetscReal(something(atol, cur.atol)),
-        PetscLib.PetscReal(something(rtol, cur.rtol)),
-        PetscLib.PetscReal(something(stol, cur.stol)),
-        PetscLib.PetscInt(something(max_it, cur.max_it)),
-        PetscLib.PetscInt(something(max_funcs, cur.max_funcs)),
+        realtype(PetscLib)(something(atol, cur.atol)),
+        realtype(PetscLib)(something(rtol, cur.rtol)),
+        realtype(PetscLib)(something(stol, cur.stol)),
+        inttype(PetscLib)(something(max_it, cur.max_it)),
+        inttype(PetscLib)(something(max_funcs, cur.max_funcs)),
     )
     return snes
 end

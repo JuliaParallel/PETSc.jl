@@ -10,7 +10,7 @@ Note that the returned `slot` is 1-based for Julia compatibility.
 `dof` is PETSc's 0-based component number at that location, as in [`stencil`](@ref).
 """
 function dof_slot(dm::DMStag{PetscLib}, loc::LibPETSc.DMStagStencilLocation, dof::Integer) where {PetscLib}
-    slot = LibPETSc.DMStagGetLocationSlot(getlib(PetscLib), dm, loc, PetscLib.PetscInt(dof))
+    slot = LibPETSc.DMStagGetLocationSlot(getlib(PetscLib), dm, loc, inttype(PetscLib)(dof))
     return slot+1
 end
 
@@ -133,7 +133,7 @@ The `LibPETSc.DMStagStencil` addressing component `dof` at location `loc` of
 element `I`. `I` is a `CartesianIndex{N}` or an `NTuple{N, Integer}` with the
 1-based element indices [`corners`](@ref) and [`ghost_corners`](@ref) use, and the
 stencil holds them 0-based, as PETSc reads them. Indices are not checked, so a ghost
-element (0 or `N + 1` on a periodic axis) is valid. `dof` is PETSc's 0-based
+element (0 or `n + 1` for `n` elements on a periodic axis) is valid. `dof` is PETSc's 0-based
 component number, as in [`dof_slot`](@ref).
 
 Allocation free, for use inside assembly loops.

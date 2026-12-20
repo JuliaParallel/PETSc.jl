@@ -94,9 +94,9 @@ first argument, as `obj` does:
   multiplies and adds. PETSc calls it as given, so a `MatScale` or `MatShift`
   on the shell does not reach it.
 
-An operation left out throws a `PetscError` when PETSc needs it.
+Without `mult_transpose` or `diagonal`, an operation that needs it throws a `PetscError`.
 
-if `comm == MPI.COMM_SELF` then the garbage connector can finalize the object,
+On a one-rank communicator the garbage collector can finalize the object,
 otherwise the user is responsible for calling [`destroy!`](@ref).
 
 $(doc_callback())
@@ -199,10 +199,7 @@ LibPETSc.@for_petsc function create_matshell(
         LibPETSc.MatShellSetOperation(petsclib, mat, LibPETSc.MATOP_MULT_ADD, ptr)
     end
 
-    # The garbage collector can only destroy it when no other rank takes part
-    if MPI.Comm_size(comm) == 1
-        destroy_at_gc!(mat)
-    end
+    own_serial!(mat, comm)
 
     return mat
 end

@@ -123,11 +123,11 @@ end
 
 
 """
-    KSP(petsclib, comm::MPI.Comm, A::SparseMatrixCSC; options...)
+    KSP(petsclib, comm::MPI.Comm, S::SparseMatrixCSC; options...)
 
-Create a [`KSP`](@ref) for the sparse matrix `A`, on `comm`, using the library
-`petsclib`. `A` is copied into a new PETSc matrix that the solver owns, so changing
-`A` afterwards does not change the solver. The keyword arguments are PETSc options,
+Create a [`KSP`](@ref) for the sparse matrix `S`, on `comm`, using the library
+`petsclib`. `S` is copied into a new PETSc matrix that the solver owns, so changing
+`S` afterwards does not change the solver. The keyword arguments are PETSc options,
 as for `KSP(A::AbstractPetscMat; options...)`.
 """
 KSP(petsclib, comm, S::SparseMatrixCSC; kwargs...) 
@@ -222,7 +222,7 @@ It runs before the preconditioner is set up for that solve, so the parts of a
 composite preconditioner aren't configured yet. To change those, use
 [`set_post_setup!`](@ref) on the preconditioner.
 
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax works.
+The callback comes first, so `do` block syntax works.
 
 $(doc_callback())
 
@@ -285,8 +285,8 @@ function Base.:\(ksp::KSP{PetscLib}, b::AbstractVector) where {PetscLib}
             "but its communicator spans $(MPI.Comm_size(c)) ranks",
         ),
     )
-    PetscInt = PetscLib.PetscInt
-    PetscScalar = PetscLib.PetscScalar
+    PetscInt = inttype(PetscLib)
+    PetscScalar = scalartype(PetscLib)
 
     # PETSc works on this copy of `b` in place, so it must outlive the solve
     b_copy = copyto!(Vector{PetscScalar}(undef, length(b)), b)
@@ -317,7 +317,7 @@ end
 """
     dm(ksp::AbstractKSP)
 
-The DM attached to `ksp`, [`narrow`](@ref)ed to its flavour.
+The DM attached to `ksp`, [`narrow`](@ref)ed to its DM type.
 
 $(doc_borrowed())
 
@@ -361,8 +361,7 @@ $(doc_callback())
 # External Links
 $(doc_external("KSP/KSPSetComputeRHS"))
 
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works.
+The callback comes first, so `do` block syntax works.
 """
 function set_compute_rhs! end
 # We have to use the macro here because of the @cfunction
@@ -413,8 +412,7 @@ $(doc_callback())
 # External Links
 $(doc_external("KSP/KSPSetComputeOperators"))
 
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works.
+The callback comes first, so `do` block syntax works.
 """
 function set_compute_operators! end
 # We have to use the macro here because of the @cfunction
@@ -449,7 +447,7 @@ solution(ksp::AbstractKSP{PetscLib}) where {PetscLib} =
     type_name(ksp::AbstractKSP)
 
 The name PETSc knows this solver by, as a `Symbol` (`:gmres`, `:cg`, …), or
-`nothing` when no type has been set yet (docs/src/man/naming.md §3.1).
+`nothing` when no type has been set yet.
 
 # External Links
 $(doc_external("KSP/KSPGetType"))
@@ -533,10 +531,10 @@ function set_tolerances!(
     LibPETSc.KSPSetTolerances(
         petsclib,
         ksp,
-        PetscLib.PetscReal(something(rtol, cur.rtol)),
-        PetscLib.PetscReal(something(atol, cur.atol)),
-        PetscLib.PetscReal(something(divtol, cur.divtol)),
-        PetscLib.PetscInt(something(max_it, cur.max_it)),
+        realtype(PetscLib)(something(rtol, cur.rtol)),
+        realtype(PetscLib)(something(atol, cur.atol)),
+        realtype(PetscLib)(something(divtol, cur.divtol)),
+        inttype(PetscLib)(something(max_it, cur.max_it)),
     )
     return ksp
 end

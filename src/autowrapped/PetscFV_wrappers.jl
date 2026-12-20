@@ -619,7 +619,7 @@ end
 end 
 
 """
-	neighborVol::PetscReal = PetscFVIntegrateRHSFunction(petsclib::PetscLibType, fvm::PetscFV, prob::PetscDS, field::PetscInt, Nf::PetscInt, fgeom::Vector{PetscFVFaceGeom}, uL::Vector{PetscScalar}, uR::Vector{PetscScalar}, fluxL::Vector{PetscScalar}, fluxR::Vector{PetscScalar}) 
+	PetscFVIntegrateRHSFunction(petsclib::PetscLibType, fvm::PetscFV, prob::PetscDS, field::PetscInt, Nf::PetscInt, fgeom::Vector{PetscFVFaceGeom}, neighborVol::Vector{PetscReal}, uL::Vector{PetscScalar}, uR::Vector{PetscScalar}, fluxL::Vector{PetscScalar}, fluxR::Vector{PetscScalar}) 
 Produce the cell residual vector for a chunk of elements by quadrature integration
 
 Not Collective
@@ -645,23 +645,21 @@ See also: `PetscFV`, `PetscDS`, `PetscFVFaceGeom`, `PetscFVCreate()`
 # External Links
 $(_doc_external("FV/PetscFVIntegrateRHSFunction"))
 """
-function PetscFVIntegrateRHSFunction(petsclib::PetscLibType, fvm::PetscFV, prob::PetscDS, field::Integer, Nf::Integer, fgeom::Vector{PetscFVFaceGeom}, uL::AbstractVector{<:Number}, uR::AbstractVector{<:Number}, fluxL::AbstractVector{<:Number}, fluxR::AbstractVector{<:Number})
-    throw(MethodError(PetscFVIntegrateRHSFunction, (petsclib, fvm, prob, field, Nf, fgeom, uL, uR, fluxL, fluxR)))
+function PetscFVIntegrateRHSFunction(petsclib::PetscLibType, fvm::PetscFV, prob::PetscDS, field::Integer, Nf::Integer, fgeom::Vector{PetscFVFaceGeom}, neighborVol::AbstractVector{<:Number}, uL::AbstractVector{<:Number}, uR::AbstractVector{<:Number}, fluxL::AbstractVector{<:Number}, fluxR::AbstractVector{<:Number})
+    throw(MethodError(PetscFVIntegrateRHSFunction, (petsclib, fvm, prob, field, Nf, fgeom, neighborVol, uL, uR, fluxL, fluxR)))
 end
 
-@for_petsc function PetscFVIntegrateRHSFunction(petsclib::$UnionPetscLib, fvm::PetscFV, prob::PetscDS, field::$PetscInt, Nf::$PetscInt, fgeom::Vector{PetscFVFaceGeom}, uL::Vector{$PetscScalar}, uR::Vector{$PetscScalar}, fluxL::Vector{$PetscScalar}, fluxR::Vector{$PetscScalar} )
-	neighborVol_ = Ref{$PetscReal}()
+@for_petsc function PetscFVIntegrateRHSFunction(petsclib::$UnionPetscLib, fvm::PetscFV, prob::PetscDS, field::$PetscInt, Nf::$PetscInt, fgeom::Vector{PetscFVFaceGeom}, neighborVol::Vector{$PetscReal}, uL::Vector{$PetscScalar}, uR::Vector{$PetscScalar}, fluxL::Vector{$PetscScalar}, fluxR::Vector{$PetscScalar} )
 
     @chk ccall(
                (:PetscFVIntegrateRHSFunction, $petsc_library),
                PetscErrorCode,
                (PetscFV, PetscDS, $PetscInt, $PetscInt, Ptr{PetscFVFaceGeom}, Ptr{$PetscReal}, Ptr{$PetscScalar}, Ptr{$PetscScalar}, Ptr{$PetscScalar}, Ptr{$PetscScalar}),
-               fvm, prob, field, Nf, fgeom, neighborVol_, uL, uR, fluxL, fluxR,
+               fvm, prob, field, Nf, fgeom, neighborVol, uL, uR, fluxL, fluxR,
               )
 
-	neighborVol = neighborVol_[]
 
-	return neighborVol
+	return nothing
 end 
 
 """

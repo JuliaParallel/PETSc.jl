@@ -207,21 +207,23 @@ their memory type, e.g. `array_type(::Val{PETSC_MEMTYPE_DEVICE}) = CuArray`.
 Any other `MT` throws, naming the GPU package to load. [`memtype`](@ref) calls it.
 """
 array_type(::Val{LibPETSc.PETSC_MEMTYPE_HOST}) = Vector
-array_type(::Val{MT}) where {MT} =
-    error("No array type registered for PetscMemType $MT — load the corresponding GPU package (e.g. CUDA.jl)")
+array_type(::Val{MT}) where {MT} = throw(ArgumentError(
+    "no Julia array type for PetscMemType $MT: load the GPU package for it, " *
+    "CUDA.jl for PETSC_MEMTYPE_DEVICE or AMDGPU.jl for PETSC_MEMTYPE_HIP",
+))
 # GPU extensions add: array_type(::Val{LibPETSc.PETSC_MEMTYPE_DEVICE}) = CuArray
 
 """
     with_local_array!(
         f!,
-        vecs::NTuple{N, AbstractVec};
+        vecs::NTuple{N, AbstractPetscVec};
         read::Union{Bool, NTuple{N, Bool}} = true,
         write::Union{Bool, NTuple{N, Bool}} = true,
         memtype::Symbol = :native,
     )
     with_local_array!(f!, ::Type{A}, vecs...; read, write, memtype) where {A <: AbstractArray}
 
-Apply `f!` to local array views of `vecs`.
+Apply `f!` to local array views of `vecs`, and return what `f!` returns.
 
 With `memtype = :native` each array is where its Vec keeps the data: a device
 array for a Vec on a GPU, with the GPU package loaded. `memtype = :host` gives
@@ -242,31 +244,31 @@ end
 
 """
 function with_local_array!(
-    f!,
+    f!::F,
     vecs::NTuple{N, AbstractPetscVec};
     read::Union{Bool, NTuple{N, Bool}} = true,
     write::Union{Bool, NTuple{N, Bool}} = true,
     memtype::Symbol = :native,
-) where {N}
+) where {F, N}
     return checkout_arrays(
         f!, nothing, vecs, flags(read, Val(N)), flags(write, Val(N)), array_getter(memtype),
     )
 end
-with_local_array!(f!, vecs...; kwargs...) = with_local_array!(f!, vecs; kwargs...)
+with_local_array!(f!::F, vecs...; kwargs...) where {F} = with_local_array!(f!, vecs; kwargs...)
 
 function with_local_array!(
-    f!,
+    f!::F,
     ::Type{A},
     vecs::NTuple{N, AbstractPetscVec};
     read::Union{Bool, NTuple{N, Bool}} = true,
     write::Union{Bool, NTuple{N, Bool}} = true,
     memtype::Symbol = :native,
-) where {A <: AbstractArray, N}
+) where {F, A <: AbstractArray, N}
     return checkout_arrays(
         f!, A, vecs, flags(read, Val(N)), flags(write, Val(N)), array_getter(memtype),
     )
 end
-with_local_array!(f!, ::Type{A}, vecs...; kwargs...) where {A <: AbstractArray} =
+with_local_array!(f!::F, ::Type{A}, vecs...; kwargs...) where {F, A <: AbstractArray} =
     with_local_array!(f!, A, vecs; kwargs...)
 
 flags(b::Bool, ::Val{N}) where {N} = ntuple(_ -> b, Val(N))
@@ -325,8 +327,10 @@ also when `f!` throws. Returns what `f!` returns.
 
 Where each array lives is decided for the pair: with a GPU backend extension
 loaded and both Vecs on the device, `fx` and `lx` wrap the device memory. When
-`g_fx` is on the host, `fx` is a device scratch array whose contents are copied
-back into `g_fx` on return, so the kernel can run on the device either way.
+only one of them is on the device, the kernel still runs on the device: a host
+`l_x` is copied to a device array, and a host `g_fx` gets a device scratch array
+whose contents are copied back into `g_fx` on return. Both Vecs on the host give
+host arrays.
 Without a GPU extension loaded, or with `memtype = :host`, both are host arrays,
 also for device Vecs, whose data PETSc then copies to the host.
 

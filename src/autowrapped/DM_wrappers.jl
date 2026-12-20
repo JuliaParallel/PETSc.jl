@@ -19997,7 +19997,7 @@ end
 end 
 
 """
-	integral::PetscScalar = DMPlexComputeIntegralFEM(petsclib::PetscLibType, dm::AbstractPetscDM, X::AbstractPetscVec, ctx::Ptr{Cvoid}) 
+	integral::Vector{PetscScalar} = DMPlexComputeIntegralFEM(petsclib::PetscLibType, dm::AbstractPetscDM, X::AbstractPetscVec, ctx::Ptr{Cvoid}) 
 Form the integral over the domain from the global input X using pointwise functions specified by the user
 
 Input Parameters:
@@ -20022,16 +20022,15 @@ end
 @for_petsc function DMPlexComputeIntegralFEM(petsclib::$UnionPetscLib, dm::AbstractPetscDM, X::AbstractPetscVec, ctx::Ptr{Cvoid} )
 	dm.ptr == C_NULL && throw_null_handle(dm, "DMPlexComputeIntegralFEM", "dm")
 	X.ptr == C_NULL && throw_null_handle(X, "DMPlexComputeIntegralFEM", "X")
-	integral_ = Ref{$PetscScalar}()
+	integral = Vector{$PetscScalar}(undef, DMGetNumFields(petsclib, dm))
 
     @chk ccall(
                (:DMPlexComputeIntegralFEM, $petsc_library),
                PetscErrorCode,
                (CDM, CVec, Ptr{$PetscScalar}, Ptr{Cvoid}),
-               dm, X, integral_, ctx,
+               dm, X, integral, ctx,
               )
 
-	integral = integral_[]
 
 	return integral
 end 

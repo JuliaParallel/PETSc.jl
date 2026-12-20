@@ -13,14 +13,13 @@ LibPETSc.@for_petsc function LibPETSc.TSSetRHSFunction(
     fptr::Ptr{Cvoid},
     ctx::Ptr{Cvoid} = C_NULL,
 )
-    typed_fptr = fptr
     LibPETSc.@chk ccall(
         (:TSSetRHSFunction, $petsc_library),
         LibPETSc.PetscErrorCode,
         (LibPETSc.CTS, LibPETSc.CVec, Ptr{Cvoid}, Ptr{Cvoid}),
         ts,
         C_NULL,
-        typed_fptr,
+        fptr,
         ctx,
     )
     return nothing
@@ -41,14 +40,13 @@ LibPETSc.@for_petsc function LibPETSc.TSSetIFunction(
     fptr::Ptr{Cvoid},
     ctx::Ptr{Cvoid} = C_NULL,
 )
-    typed_fptr = fptr
     LibPETSc.@chk ccall(
         (:TSSetIFunction, $petsc_library),
         LibPETSc.PetscErrorCode,
         (LibPETSc.CTS, LibPETSc.CVec, Ptr{Cvoid}, Ptr{Cvoid}),
         ts,
         C_NULL,
-        typed_fptr,
+        fptr,
         ctx,
     )
     return nothing
@@ -65,34 +63,6 @@ LibPETSc.TSMonitorSet(petsclib::LibPETSc.UnionPetscLibType, ts::LibPETSc.Abstrac
 LibPETSc.TSMonitorSet(petsclib::LibPETSc.UnionPetscLibType, ts::LibPETSc.AbstractTS, monitor::Ptr{Cvoid}, ctx::Ptr{Cvoid}) =
     LibPETSc.TSMonitorSet(petsclib, ts, monitor, ctx, C_NULL)
 
-"""
-    TSARKIMEXRegister(
-        petsclib,
-        name::String,
-        order,
-        s,
-        At,
-        bt,
-        ct,
-        A,
-        b,
-        c,
-        bembedt,
-        bembed,
-        pinterp,
-        binterpt,
-        binterp,
-    )
-
-Julia-friendly overload for registering a custom `TSARKIMEX` tableau. Optional
-PETSc arrays may be passed as `nothing`, which is translated to `NULL`.
-
-For the stage tables `At` and `A`, PETSc expects flat vectors in row-major
-order, matching the layout used by C arrays. If you start from a Julia matrix,
-do not pass `vec(A)` directly since Julia stores matrices column-major; flatten
-row-by-row instead, for example with `vec(permutedims(A))`.
-"""
-# (the docstring stub is the generated one in TS_wrappers.jl; these methods add `nothing` for optional arrays)
 LibPETSc.@for_petsc function LibPETSc.TSARKIMEXRegister(
     petsclib::$UnionPetscLib,
     name::String,
@@ -162,6 +132,36 @@ LibPETSc.@for_petsc function LibPETSc.TSARKIMEXRegister(
     return nothing
 end
 
+# @for_petsc expands to a loop, which a docstring cannot attach to; the generated
+# wrapper in TS_wrappers.jl documents the method without `nothing` arguments
+@doc """
+    TSARKIMEXRegister(
+        petsclib,
+        name::String,
+        order,
+        s,
+        At,
+        bt,
+        ct,
+        A,
+        b,
+        c,
+        bembedt,
+        bembed,
+        pinterp,
+        binterpt,
+        binterp,
+    )
+
+Julia-friendly overload for registering a custom `TSARKIMEX` tableau. Optional
+PETSc arrays may be passed as `nothing`, which is translated to `NULL`.
+
+For the stage tables `At` and `A`, PETSc expects flat vectors in row-major
+order, matching the layout used by C arrays. If you start from a Julia matrix,
+do not pass `vec(A)` directly since Julia stores matrices column-major; flatten
+row-by-row instead, for example with `vec(permutedims(A))`.
+""" LibPETSc.TSARKIMEXRegister
+
 # ============================================================================
 #   High-level TS interface
 # ============================================================================
@@ -217,7 +217,8 @@ function Base.show(io::IO, ts::AbstractTS{PetscLib}) where {PetscLib}
 end
 
 """
-    TS(petsclib, comm::MPI.Comm; prefix = "", options_at = :first_solve, options...)
+    TS(petsclib, comm::MPI.Comm; prefix = "", exact_final_time = TS_EXACTFINALTIME_MATCHSTEP,
+       options_at = :first_solve, options...)
 
 Create a PETSc time stepper on the communicator `comm`.
 
@@ -310,25 +311,13 @@ function destroy!(ts::AbstractTS{PetscLib}) where {PetscLib}
 end
 
 """
-    comm(ts::AbstractTS)
-
-The MPI communicator `ts` was built on.
-
-# External Links
-$(doc_external("Sys/PetscObjectGetComm"))
-"""
-comm(ts::AbstractTS{PetscLib}) where {PetscLib} =
-    LibPETSc.PetscObjectGetComm(PetscLib, ts)
-
-"""
     type_name(obj)
 
 The name of the PETSc implementation `obj` currently uses.
 
 The reader is `type_name` rather than `type`, because `type` is the conventional name
 for the argument of the matching setter and would be shadowed by it, and because what
-comes back is the name of a PETSc implementation rather than a Julia type
-(docs/src/man/naming.md §3).
+comes back is the name of a PETSc implementation rather than a Julia type.
 
 Declared here, with methods on `TS`, `KSP`, `SNES`, `PC`, `PetscVec`, `PetscMat` and
 `AbstractPetscDM`.
@@ -419,7 +408,7 @@ end
 """
     dm(ts::AbstractTS)
 
-The DM attached to `ts`, [`narrow`](@ref)ed to its flavour.
+The DM attached to `ts`, [`narrow`](@ref)ed to its DM type.
 
 $(doc_borrowed())
 
@@ -508,7 +497,7 @@ Set the current time of `ts`.
 $(doc_external("TS/TSSetTime"))
 """
 function set_time!(ts::AbstractTS{PetscLib}, t) where {PetscLib}
-    LibPETSc.TSSetTime(getlib(PetscLib), ts, PetscLib.PetscReal(t))
+    LibPETSc.TSSetTime(getlib(PetscLib), ts, realtype(PetscLib)(t))
     return ts
 end
 
@@ -532,7 +521,7 @@ Set the step size.
 $(doc_external("TS/TSSetTimeStep"))
 """
 function set_timestep!(ts::AbstractTS{PetscLib}, dt) where {PetscLib}
-    LibPETSc.TSSetTimeStep(getlib(PetscLib), ts, PetscLib.PetscReal(dt))
+    LibPETSc.TSSetTimeStep(getlib(PetscLib), ts, realtype(PetscLib)(dt))
     return ts
 end
 
@@ -556,7 +545,7 @@ Set the time at which integration stops.
 $(doc_external("TS/TSSetMaxTime"))
 """
 function set_max_time!(ts::AbstractTS{PetscLib}, t) where {PetscLib}
-    LibPETSc.TSSetMaxTime(getlib(PetscLib), ts, PetscLib.PetscReal(t))
+    LibPETSc.TSSetMaxTime(getlib(PetscLib), ts, realtype(PetscLib)(t))
     return ts
 end
 
@@ -580,17 +569,17 @@ Set the step count at which integration stops.
 $(doc_external("TS/TSSetMaxSteps"))
 """
 function set_max_steps!(ts::AbstractTS{PetscLib}, n) where {PetscLib}
-    LibPETSc.TSSetMaxSteps(getlib(PetscLib), ts, PetscLib.PetscInt(n))
+    LibPETSc.TSSetMaxSteps(getlib(PetscLib), ts, inttype(PetscLib)(n))
     return ts
 end
 
 """
     set_max_snes_failures!(ts::AbstractTS, n)
 
-Allow `n` failed nonlinear solves over the whole run before [`solve!`](@ref)
-stops with `TS_DIVERGED_NONLINEAR_SOLVE` in [`converged_reason`](@ref). A failed
+Stop [`solve!`](@ref) at the `n`th failed nonlinear solve of the run, with
+`TS_DIVERGED_NONLINEAR_SOLVE` in [`converged_reason`](@ref). Before that, a failed
 solve makes the adaptor retry the step with a smaller time step. The default
-is 1; `LibPETSc.PETSC_UNLIMITED` removes the limit. Returns `ts`.
+is 1, so the first failure stops the run; `LibPETSc.PETSC_UNLIMITED` removes the limit. Returns `ts`.
 
 A solve stopped by [`set_function_domain_error!`](@ref) does not count here:
 it rejects the step, which [`set_max_step_rejections!`](@ref) limits.
@@ -599,7 +588,7 @@ it rejects the step, which [`set_max_step_rejections!`](@ref) limits.
 $(doc_external("TS/TSSetMaxSNESFailures"))
 """
 function set_max_snes_failures!(ts::AbstractTS{PetscLib}, n::Integer) where {PetscLib}
-    LibPETSc.TSSetMaxSNESFailures(getlib(PetscLib), ts, PetscLib.PetscInt(n))
+    LibPETSc.TSSetMaxSNESFailures(getlib(PetscLib), ts, inttype(PetscLib)(n))
     return ts
 end
 
@@ -614,7 +603,7 @@ Allow the adaptor to reject `n` attempts at a single step before
 $(doc_external("TS/TSSetMaxStepRejections"))
 """
 function set_max_step_rejections!(ts::AbstractTS{PetscLib}, n::Integer) where {PetscLib}
-    LibPETSc.TSSetMaxStepRejections(getlib(PetscLib), ts, PetscLib.PetscInt(n))
+    LibPETSc.TSSetMaxStepRejections(getlib(PetscLib), ts, inttype(PetscLib)(n))
     return ts
 end
 
@@ -622,8 +611,10 @@ end
     set_error_if_step_fails!(ts::AbstractTS, flag::Bool)
 
 With `flag = true`, PETSc's default, a step that fails for good makes
-[`solve!`](@ref) and [`step!`](@ref) throw a `PetscError`. With `false` they
-return normally and [`converged_reason`](@ref) says why the run stopped, so
+[`solve!`](@ref) and [`step!`](@ref) throw: a [`ConvergenceError`](@ref), or a
+`PetscError` with `check = false`. With `false` PETSc raises no error: they
+still throw a `ConvergenceError` under `check = true`, and with `check = false`
+they return normally and [`converged_reason`](@ref) says why the run stopped, so
 check it. Returns `ts`.
 
 # External Links
@@ -656,7 +647,7 @@ Set the time with [`set_time!`](@ref) alongside it. Returns `ts`.
 $(doc_external("TS/TSSetStepNumber"))
 """
 function set_step_number!(ts::AbstractTS{PetscLib}, n::Integer) where {PetscLib}
-    LibPETSc.TSSetStepNumber(getlib(PetscLib), ts, PetscLib.PetscInt(n))
+    LibPETSc.TSSetStepNumber(getlib(PetscLib), ts, inttype(PetscLib)(n))
     return ts
 end
 
@@ -698,7 +689,7 @@ function set_tolerances!(
     vrtol::Union{Nothing, AbstractPetscVec{PetscLib}} = nothing,
 ) where {PetscLib}
     petsclib = getlib(PetscLib)
-    PetscReal = PetscLib.PetscReal
+    PetscReal = realtype(PetscLib)
     cur_atol, _, cur_rtol, _ = LibPETSc.TSGetTolerances(petsclib, ts)
     null_vec = LibPETSc.PetscVec(petsclib)
     LibPETSc.TSSetTolerances(
@@ -871,9 +862,7 @@ end
 Integrate `ts`, starting from `u` and returning it. 
 The second form uses the solution vector already set on `ts` and returns `ts`.
 
-`u` is registered with `TSSetSolution` before the solve. 
-Passing it to `TSSolve` alone leaves the stepper reading an uninitialized solution vector,
-which the implicit methods see as an initial condition of zero.
+`u` is registered with `TSSetSolution` before the solve.
 
 The options passed to the [`TS`](@ref) constructor are applied at the first
 `setup!`, `solve!` or `step!` by default; its `options_at` keyword says when.
@@ -941,10 +930,11 @@ end
     reset!(ts::AbstractTS)
 
 Release the work vectors and matrices `ts` allocated, keeping the callbacks
-and the options.
+and the options. The solution vector and the per-component tolerances `vatol` and
+`vrtol` are dropped too, so `solve!(ts)` needs [`set_solution!`](@ref) again.
 
 The clock is not part of that state: the time and the step count survive, so
-set them with [`set_time!`](@ref) and [`set_max_time!`](@ref) before integrating again.
+set them with [`set_time!`](@ref) and [`set_step_number!`](@ref) before integrating again.
 
 # External Links
 $(doc_external("TS/TSReset"))
@@ -970,7 +960,7 @@ function interpolate!(
     ts::AbstractTS{PetscLib},
     t,
 ) where {PetscLib}
-    LibPETSc.TSInterpolate(getlib(PetscLib), ts, PetscLib.PetscReal(t), u)
+    LibPETSc.TSInterpolate(getlib(PetscLib), ts, realtype(PetscLib)(t), u)
     return u
 end
 
@@ -984,346 +974,3 @@ out-of-place [`interpolate!`](@ref), with the same limits.
 $(doc_external("TS/TSInterpolate"))
 """
 interpolate(ts::AbstractTS, t) = interpolate!(similar(solution(ts)), ts, t)
-
-# Callbacks
-# ----------------------------------------------------------------------------
-#
-# Each setter stores the Julia function in the TS's state and hands PETSc a
-# `@cfunction` trampoline plus a pointer to that state as the context, so the
-# closure lives as long as the PETSc object (src/callbacks.jl). Every
-# trampoline runs the user's function through `run_callback`.
-
-"""
-    set_rhs_function!(f!, ts::AbstractTS, r = nothing)
-
-Set the right-hand side ``G`` of an explicit problem ``du/dt = G(t, u)``.
-
-`f!` is called as `f!(F, ts, t, u)`, filling the vector `F`.
-
-`r` is an optional template vector for the residual.
-
-$(doc_callback())
-
-# External Links
-$(doc_external("TS/TSSetRHSFunction"))
-
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works.
-"""
-function set_rhs_function! end
-
-mutable struct TSSetRHSFunctionFn{PetscLib, PetscReal} end
-function (::TSSetRHSFunctionFn{PetscLib, PetscReal})(
-    ts_ptr::CTS,
-    t::PetscReal,
-    u_ptr::CVec,
-    F_ptr::CVec,
-    ctx::Ptr{Cvoid},
-) where {PetscLib, PetscReal}
-    return run_callback("rhs_function!") do
-        ts = unsafe_pointer_to_objref(ctx)::TSState
-        actual_ts = TS{PetscLib}(ts_ptr, getlib(PetscLib).age; own = false)
-        u = PetscVec{PetscLib}(u_ptr, getlib(PetscLib).age; own = false)
-        F = PetscVec{PetscLib}(F_ptr, getlib(PetscLib).age; own = false)
-        ts.rhs_function!(F, actual_ts, t, u)
-    end
-end
-
-LibPETSc.@for_petsc function set_rhs_function!(
-    f!,
-    ts::AbstractTS{$PetscLib},
-    r::Union{Nothing, AbstractPetscVec{$PetscLib}} = nothing,
-)
-    fptr = @cfunction(
-        TSSetRHSFunctionFn{$PetscLib, $PetscReal}(),
-        LibPETSc.PetscErrorCode,
-        (CTS, $PetscReal, CVec, CVec, Ptr{Cvoid})
-    )
-    ts.rhs_function! = f!
-    LibPETSc.TSSetRHSFunction($PetscLib, ts, r, fptr, state_pointer(ts))
-    return ts
-end
-
-"""
-    set_rhs_jacobian!(updateJ!, ts::AbstractTS, A, P = A)
-
-Set the Jacobian of the right-hand side ``G``.
-
-`updateJ!` is called as `updateJ!(A, P, ts, t, u)`, filling the Jacobian `A`
-and the preconditioning matrix `P`.
-
-$(doc_callback())
-
-# External Links
-$(doc_external("TS/TSSetRHSJacobian"))
-
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works.
-"""
-function set_rhs_jacobian! end
-
-mutable struct TSSetRHSJacobianFn{PetscLib, PetscReal} end
-function (::TSSetRHSJacobianFn{PetscLib, PetscReal})(
-    ts_ptr::CTS,
-    t::PetscReal,
-    u_ptr::CVec,
-    A_ptr::CMat,
-    P_ptr::CMat,
-    ctx::Ptr{Cvoid},
-) where {PetscLib, PetscReal}
-    return run_callback("rhs_jacobian!") do
-        ts = unsafe_pointer_to_objref(ctx)::TSState
-        actual_ts = TS{PetscLib}(ts_ptr, getlib(PetscLib).age; own = false)
-        u = PetscVec{PetscLib}(u_ptr, getlib(PetscLib).age; own = false)
-        A = PetscMat{PetscLib}(A_ptr, getlib(PetscLib).age; own = false)
-        P = PetscMat{PetscLib}(P_ptr, getlib(PetscLib).age; own = false)
-        ts.rhs_jacobian!(A, P, actual_ts, t, u)
-    end
-end
-
-LibPETSc.@for_petsc function set_rhs_jacobian!(
-    updateJ!,
-    ts::AbstractTS{$PetscLib},
-    A::AbstractPetscMat{$PetscLib},
-    P::AbstractPetscMat{$PetscLib} = A,
-)
-    fptr = @cfunction(
-        TSSetRHSJacobianFn{$PetscLib, $PetscReal}(),
-        LibPETSc.PetscErrorCode,
-        (CTS, $PetscReal, CVec, CMat, CMat, Ptr{Cvoid})
-    )
-    ts.rhs_jacobian! = updateJ!
-    LibPETSc.TSSetRHSJacobian(
-        $PetscLib,
-        ts,
-        A,
-        P,
-        fptr,
-        state_pointer(ts),
-    )
-    return ts
-end
-
-"""
-    set_ifunction!(f!, ts::AbstractTS, r = nothing)
-
-Set the residual ``F`` of an implicit problem ``F(t, u, du/dt) = 0``.
-
-`f!` is called as `f!(F, ts, t, u, u_t)`, filling the vector `F`.
-
-$(doc_callback())
-
-# External Links
-$(doc_external("TS/TSSetIFunction"))
-
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works.
-"""
-function set_ifunction! end
-
-mutable struct TSSetIFunctionFn{PetscLib, PetscReal} end
-function (::TSSetIFunctionFn{PetscLib, PetscReal})(
-    ts_ptr::CTS,
-    t::PetscReal,
-    u_ptr::CVec,
-    udot_ptr::CVec,
-    F_ptr::CVec,
-    ctx::Ptr{Cvoid},
-) where {PetscLib, PetscReal}
-    return run_callback("ifunction!") do
-        ts = unsafe_pointer_to_objref(ctx)::TSState
-        actual_ts = TS{PetscLib}(ts_ptr, getlib(PetscLib).age; own = false)
-        u = PetscVec{PetscLib}(u_ptr, getlib(PetscLib).age; own = false)
-        u_t = PetscVec{PetscLib}(udot_ptr, getlib(PetscLib).age; own = false)
-        F = PetscVec{PetscLib}(F_ptr, getlib(PetscLib).age; own = false)
-        ts.ifunction!(F, actual_ts, t, u, u_t)
-    end
-end
-
-LibPETSc.@for_petsc function set_ifunction!(
-    f!,
-    ts::AbstractTS{$PetscLib},
-    r::Union{Nothing, AbstractPetscVec{$PetscLib}} = nothing,
-)
-    fptr = @cfunction(
-        TSSetIFunctionFn{$PetscLib, $PetscReal}(),
-        LibPETSc.PetscErrorCode,
-        (CTS, $PetscReal, CVec, CVec, CVec, Ptr{Cvoid})
-    )
-    ts.ifunction! = f!
-    LibPETSc.TSSetIFunction($PetscLib, ts, r, fptr, state_pointer(ts))
-    return ts
-end
-
-"""
-    set_ijacobian!(updateJ!, ts::AbstractTS, A, P = A)
-
-Set the Jacobian of the implicit residual ``F``.
-
-`updateJ!` is called as `updateJ!(A, P, ts, t, u, u_t, shift)` and should fill
-`A` with ``dF/du + shift * dF/du_t``.
-
-$(doc_callback())
-
-# External Links
-$(doc_external("TS/TSSetIJacobian"))
-
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works.
-"""
-function set_ijacobian! end
-
-mutable struct TSSetIJacobianFn{PetscLib, PetscReal} end
-function (::TSSetIJacobianFn{PetscLib, PetscReal})(
-    ts_ptr::CTS,
-    t::PetscReal,
-    u_ptr::CVec,
-    udot_ptr::CVec,
-    shift::PetscReal,
-    A_ptr::CMat,
-    P_ptr::CMat,
-    ctx::Ptr{Cvoid},
-) where {PetscLib, PetscReal}
-    return run_callback("ijacobian!") do
-        ts = unsafe_pointer_to_objref(ctx)::TSState
-        actual_ts = TS{PetscLib}(ts_ptr, getlib(PetscLib).age; own = false)
-        u = PetscVec{PetscLib}(u_ptr, getlib(PetscLib).age; own = false)
-        u_t = PetscVec{PetscLib}(udot_ptr, getlib(PetscLib).age; own = false)
-        A = PetscMat{PetscLib}(A_ptr, getlib(PetscLib).age; own = false)
-        P = PetscMat{PetscLib}(P_ptr, getlib(PetscLib).age; own = false)
-        ts.ijacobian!(A, P, actual_ts, t, u, u_t, shift)
-    end
-end
-
-LibPETSc.@for_petsc function set_ijacobian!(
-    updateJ!,
-    ts::AbstractTS{$PetscLib},
-    A::AbstractPetscMat{$PetscLib},
-    P::AbstractPetscMat{$PetscLib} = A,
-)
-    fptr = @cfunction(
-        TSSetIJacobianFn{$PetscLib, $PetscReal}(),
-        LibPETSc.PetscErrorCode,
-        (CTS, $PetscReal, CVec, CVec, $PetscReal, CMat, CMat, Ptr{Cvoid})
-    )
-    ts.ijacobian! = updateJ!
-    LibPETSc.TSSetIJacobian(
-        $PetscLib,
-        ts,
-        A,
-        P,
-        fptr,
-        state_pointer(ts),
-    )
-    return ts
-end
-
-"""
-    set_monitor!(f, ts::AbstractTS)
-
-Call `f` before the first step and after every accepted step.
-
-`f` is called as `f(ts, step, t, u)`, where `step` counts the steps taken, `t`
-is the time reached and `u` holds the solution there.
-`u` is owned by `ts` and must not be destroyed.
-
-Only one monitor can be set this way; a second call replaces the first. 
-The monitors PETSc installs from the options database, such as `-ts_monitor`, 
-are unaffected.
-
-$(doc_callback())
-
-# External Links
-$(doc_external("TS/TSMonitorSet"))
-
-The callback comes first (docs/src/man/naming.md §8.1), so `do` block syntax
-works.
-"""
-function set_monitor! end
-
-mutable struct TSMonitorSetFn{PetscLib, PetscInt, PetscReal} end
-function (::TSMonitorSetFn{PetscLib, PetscInt, PetscReal})(
-    ts_ptr::CTS,
-    step::PetscInt,
-    t::PetscReal,
-    u_ptr::CVec,
-    ctx::Ptr{Cvoid},
-) where {PetscLib, PetscInt, PetscReal}
-    return run_callback("monitor") do
-        ts = unsafe_pointer_to_objref(ctx)::TSState
-        actual_ts = TS{PetscLib}(ts_ptr, getlib(PetscLib).age; own = false)
-        u = PetscVec{PetscLib}(u_ptr, getlib(PetscLib).age; own = false)
-        ts.monitor(actual_ts, step, t, u)
-    end
-end
-
-LibPETSc.@for_petsc function set_monitor!(f, ts::AbstractTS{$PetscLib})
-    fptr = @cfunction(
-        TSMonitorSetFn{$PetscLib, $PetscInt, $PetscReal}(),
-        LibPETSc.PetscErrorCode,
-        (CTS, $PetscInt, $PetscReal, CVec, Ptr{Cvoid})
-    )
-    ts.monitor = f
-    LibPETSc.TSMonitorSet($PetscLib, ts, fptr, state_pointer(ts))
-    return ts
-end
-
-"""
-    set_pre_step!(f!, ts::AbstractTS)
-
-Call `f!(ts)` at the start of every step [`solve!`](@ref) takes, before the
-step is attempted. Unlike a monitor, `f!` may change the state of the run,
-for example the time step. [`step!`](@ref) does not call it.
-
-A second call replaces the first. Returns `ts`.
-
-$(doc_callback())
-
-# External Links
-$(doc_external("TS/TSSetPreStep"))
-"""
-function set_pre_step! end
-
-"""
-    set_post_step!(f!, ts::AbstractTS)
-
-Call `f!(ts)` after every step [`solve!`](@ref) accepts. Unlike a monitor, `f!` may change the state of the run: the solution from
-[`solution`](@ref), auxiliary fields, the time step. [`step!`](@ref) does not
-call it.
-
-A second call replaces the first. Returns `ts`.
-
-$(doc_callback())
-
-# External Links
-$(doc_external("TS/TSSetPostStep"))
-"""
-function set_post_step! end
-
-# PETSc passes the pre- and post-step hooks no context, only the TS: the state
-# is found from the TS pointer
-mutable struct TSStepHookFn{PetscLib, Hook} end
-function (::TSStepHookFn{PetscLib, Hook})(ts_ptr::CTS) where {PetscLib, Hook}
-    # the return value is ignored: these hooks never took an error code. The
-    # lookup is inside run_callback too, so that nothing throws through PETSc.
-    run_callback(String(Hook)) do
-        actual_ts = TS{PetscLib}(ts_ptr, getlib(PetscLib).age; own = false)
-        state = object_state(actual_ts)::TSState
-        getfield(state, Hook)(actual_ts)
-        return nothing
-    end
-end
-
-LibPETSc.@for_petsc function set_pre_step!(f!, ts::AbstractTS{$PetscLib})
-    fptr = @cfunction(TSStepHookFn{$PetscLib, :pre_step!}(), LibPETSc.PetscErrorCode, (CTS,))
-    ts.pre_step! = f!
-    LibPETSc.TSSetPreStep($PetscLib, ts, fptr)
-    return ts
-end
-
-LibPETSc.@for_petsc function set_post_step!(f!, ts::AbstractTS{$PetscLib})
-    fptr = @cfunction(TSStepHookFn{$PetscLib, :post_step!}(), LibPETSc.PetscErrorCode, (CTS,))
-    ts.post_step! = f!
-    LibPETSc.TSSetPostStep($PetscLib, ts, fptr)
-    return ts
-end

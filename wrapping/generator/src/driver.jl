@@ -26,7 +26,8 @@ function plan_files(api::API, r::Rules)
     return plans
 end
 
-const _RULE_KEYWORDS = Set(["petsclib", "MPI", "end", "Int", "for", "in", "p", "own", "false", "true", "C_NULL", "Array", "Ref", "Ptr", "Cvoid", "unsafe_wrap", "length", "div", "max", "min", "sum"])
+const _RULE_KEYWORDS = Set(["petsclib", "MPI", "end", "Int", "for", "in", "p", "own", "false", "true", "C_NULL", "Array", "Ref", "Ptr", "Cvoid", "unsafe_wrap", "length", "div", "max", "min", "sum",
+                            "abs", "binomial", "throw", "ArgumentError", "NORM_1_AND_2"])
 
 """Every identifier in a size/prelude/len rule must be an argument, an output, a wrapper, or a known name."""
 function validate_rules(r::Rules, api::API, fn::Fn, args::Vector{FArg})
@@ -43,9 +44,9 @@ function validate_rules(r::Rules, api::API, fn::Fn, args::Vector{FArg})
         for a in args
             push!(names, a.name * "_")
         end
-        for key in ("size", "prelude", "len")
+        for key in ("size", "prelude", "len", "check")
             haskey(ov, key) || continue
-            expr = replace(String(ov[key]), r"#[^\n]*" => "")          # drop comments
+            expr = replace(String(ov[key]), r"#[^\n]*" => "", r"\"[^\"]*\"" => "\"\"")   # drop comments and strings
             for m in eachmatch(r"(?<![\w.])([A-Za-z_]\w*)(\s*\()?", expr)   # skip `Mod.name` members
                 id, call = m.captures
                 if call !== nothing
@@ -135,9 +136,9 @@ function generate(; api_json::AbstractString, petsc_dir::AbstractString, outdir:
     verbose && println("  indexed $(length(docs.blocks)) manual pages in $(round(time()-t0, digits=1)) s")
     mkpath(outdir)
 
-    prologue = read(joinpath(wrapping_dir, "prologue.jl"), String)
-    structs = read(joinpath(wrapping_dir, "structs.jl"), String)
-    petscbool = read(joinpath(wrapping_dir, "petscbool.jl"), String)
+    prologue = read(joinpath(wrapping_dir, "templates", "prologue.jl"), String)
+    structs = read(joinpath(wrapping_dir, "templates", "structs.jl"), String)
+    petscbool = read(joinpath(wrapping_dir, "templates", "petscbool.jl"), String)
     # typedefs the prologue already defines (PetscInt, PetscScalar, ... are library dependent) or hand-defined
     typedef_exclude = Set(["PetscGeom", "PetscInt32", "PetscBool", "PetscComplex"]) ∪ defined_names(prologue)
     known = defined_names(prologue) ∪ defined_names(structs) ∪ Set(["PetscBool", "PETSC_TRUE", "PETSC_FALSE"])
@@ -198,7 +199,7 @@ function generate(; api_json::AbstractString, petsc_dir::AbstractString, outdir:
         write_typedefs(io, td_names, td_values, [petscbool])
     end
     write(joinpath(outdir, "struct_wrappers.jl"), structs)
-    write(joinpath(outdir, "petscarray.jl"), read(joinpath(wrapping_dir, "petscarray.jl"), String))
+    write(joinpath(outdir, "petscarray.jl"), read(joinpath(wrapping_dir, "templates", "petscarray.jl"), String))
     open(joinpath(outdir, "opaque_types.jl"), "w") do io
         write_opaque_types(io, collect(opaque))
     end

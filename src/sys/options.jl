@@ -1,14 +1,26 @@
 # Custom display for REPL
 function Base.show(io::IO, v::AbstractPetscOptions{PetscLib}) where {PetscLib}
-    if v.ptr == C_NULL
-        println(io, "PETSc Options (null pointer)")
+    if v.age == -1
+        println(io, "PETSc Options (destroyed)")
         return
     end
-    
+
     # Try to display options, but handle errors gracefully
     try
-        println(io, "PETSc Options database:")
-        LibPETSc.PetscOptionsView(PetscLib, v, C_NULL)  # NULL viewer: PETSc prints to stdout
+        copts = LibPETSc.PetscOptionsGetAll(PetscLib, v)
+        all = try
+            unsafe_string(copts)
+        finally
+            LibPETSc.PetscFree(PetscLib, copts)
+        end
+        # a null handle is PETSc's global database
+        println(io, v.ptr == C_NULL ? "PETSc global options database:" : "PETSc Options database:")
+        # one option per line, with its value if it has one, sorted as PetscOptionsView sorts
+        lines = String[]
+        for tok in split(all)
+            isoption(tok) || isempty(lines) ? push!(lines, tok) : (lines[end] *= " " * tok)
+        end
+        foreach(l -> println(io, "  ", l), sort!(lines))
     catch
         println(io, "PETSc Options (not yet initialized)")
     end
@@ -43,13 +55,11 @@ julia> opt = PETSc.PetscOptions(
                          pc_mg_levels = 1,
                          false_opt = false,
                      )
-#PETSc Option Table entries:
--ksp_monitor
--ksp_view
--pc_mg_levels 1
--pc_type mg
-#End of PETSc Option Table entries
-
+PETSc Options database:
+  -ksp_monitor
+  -ksp_view
+  -pc_mg_levels 1
+  -pc_type mg
 
 julia> opt["ksp_monitor"]
 ""
@@ -89,6 +99,19 @@ function LibPETSc.PetscOptions(petsclib::PetscLibType; kwargs...)
 
     return opts
 end
+
+"""
+    global_options(petsclib::PetscLibType)
+
+PETSc's global options database for `petsclib`: the one `PetscInitialize`,
+`PETSC_OPTIONS` and `initialize(; options)` fill, and that every PETSc object
+reads unless an options database was pushed on top of it. Read and set entries
+with `opts[key]`, `get(opts, key, default)` and `opts[key] = val`.
+
+$(doc_borrowed())
+"""
+global_options(petsclib::PetscLibType) =
+    LibPETSc.PetscOptions{typeof(petsclib)}(C_NULL, petsclib.age; own = false)
 
 """
     destroy!(opts::AbstractPetscOptions)
@@ -133,6 +156,55 @@ function Base.getindex(opts::AbstractPetscOptions{PetscLib}, key) where {PetscLi
 end
 
 """
+    get(opts::AbstractPetscOptions, key, default)
+
+The value of option `-key` in `opts`, or `default` when the option is not set.
+The type of `default` picks how PETSc reads the value: an `Integer` default gives an `Int`, an `AbstractFloat` one a `Float64`, a `Bool` one a `Bool` (a flag given without a value is `true`).
+Any other default gives the value as a `String`, `""` for a flag given without a value.
+A value PETSc can't read as the requested type throws.
+Reading an option marks it used, so PETSc leaves it out of the unused options it lists at finalize.
+
+```julia
+db = PETSc.global_options(petsclib)
+N  = get(db, :N, 32)          # -N 64 gives 64
+dt = get(db, :dt, 0.01)       # -dt 1e-3 gives 0.001
+```
+"""
+function Base.get(opts::AbstractPetscOptions{PetscLib}, key, default) where {PetscLib}
+    val = LibPETSc.PetscOptionsGetString(PetscLib, opts, C_NULL, string('-', key))
+    return val === false ? default : val
+end
+
+function Base.get(opts::AbstractPetscOptions{PetscLib}, key, default::Integer) where {PetscLib}
+    val, set = LibPETSc.PetscOptionsGetInt(PetscLib, opts, "", string('-', key))
+    set == LibPETSc.PETSC_TRUE && return Int(val)
+    check_not_bare_flag(opts, key)
+    return default
+end
+
+function Base.get(opts::AbstractPetscOptions{PetscLib}, key, default::AbstractFloat) where {PetscLib}
+    val, set = LibPETSc.PetscOptionsGetReal(PetscLib, opts, "", string('-', key))
+    set == LibPETSc.PETSC_TRUE && return Float64(val)
+    check_not_bare_flag(opts, key)
+    return default
+end
+
+# PETSc's numeric readers report `-key` given without a value as not set
+function check_not_bare_flag(opts::AbstractPetscOptions{PetscLib}, key) where {PetscLib}
+    LibPETSc.PetscOptionsHasName(PetscLib, opts, "", string('-', key)) &&
+        throw(ArgumentError("option -$key needs a number"))
+    return nothing
+end
+
+function Base.get(opts::AbstractPetscOptions{PetscLib}, key, default::Bool) where {PetscLib}
+    val, set = LibPETSc.PetscOptionsGetBool(PetscLib, opts, "", string('-', key))
+    return set == LibPETSc.PETSC_TRUE ? val == LibPETSc.PETSC_TRUE : default
+end
+
+# An option starts with '-' followed by a name; "-0.5" or "-.5" is a value, as PETSc reads it
+isoption(s) = length(s) > 1 && s[1] == '-' && !(isdigit(s[2]) || s[2] == '.')
+
+"""
     parse_options(args::Vector{String})
 
 Parse the `args` vector into a `NamedTuple` that can be used as the options for
@@ -142,9 +214,6 @@ the PETSc solvers.
 julia --project file.jl -ksp_monitor -pc_type mg -ksp_view -da_refine=1
 ```
 """
-# An option starts with '-' followed by a name; "-0.5" or "-.5" is a value, as PETSc reads it
-isoption(s) = length(s) > 1 && s[1] == '-' && !(isdigit(s[2]) || s[2] == '.')
-
 function parse_options(args::Vector{String})
     i = 1
     opts = Dict{Symbol, Union{String, Nothing}}()
@@ -240,7 +309,7 @@ end
 # throws, so the database holds only what the user set.
 function with_layered_options(f, ::Type{PetscLib}, entries) where {PetscLib}
     petsclib = getlib(PetscLib)
-    db = LibPETSc.PetscOptions{PetscLib}(C_NULL, petsclib.age; own = false)
+    db = global_options(petsclib)
     ours = get!(Dict{String, Union{Nothing, String}}, layered_keys, PetscLib)
     undo = Tuple{String, Bool, Union{Missing, Nothing, String}}[]
     try
@@ -314,11 +383,9 @@ julia> parse_option(opt, :tup, (1, 1, 1))
 (1, 2, 3)
 
 julia> parse_option(opt, :string_tup, (1, 1, 1))
-tokens = SubString{String}["1", "2", "3"]
 (1, 2, 3)
 
 julia> parse_option(opt, :string_int, (1, 1, 1))
-tokens = SubString{String}["4"]
 (4, 4, 4)
 
 julia> parse_option(opt, :int, (1, 1, 1))

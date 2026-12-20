@@ -1,5 +1,5 @@
-# Per-function argument overrides MINED from the hand-edited wrappers by bootstrap_rules.jl.
-# Regenerated wholesale by that script: do not edit by hand, use rules/args.toml instead.
+# Per-function argument overrides mined once from the hand-edited wrappers that preceded the generator.
+# Do not edit by hand: use rules/args.toml instead, which wins on conflicts.
 
 [DMDACreate1d.lx]
 nullable = true

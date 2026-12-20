@@ -401,7 +401,7 @@ end
         @test corners.upper[1] == 20
         @test corners.size[1]  == 20
         @test corners.nextra[1] == 1
-        # A 1D DMStag answers with 1-tuples (naming.md §12).
+        # A 1D DMStag answers with 1-tuples.
         @test corners.size isa NTuple{1, Int}
 
         @test ghost_corners.lower[1] == 1
@@ -445,7 +445,7 @@ end
 
         ind = PETSc.local_indices(dm_ghosted);
         @test ind.center.x[3] == 5
-        # A 1D DMStag keys `center`/`vertex` by `x` only (naming.md §12).
+        # A 1D DMStag keys `center`/`vertex` by `x` only.
         @test keys(ind.center) === (:x,)
 
     
@@ -977,4 +977,30 @@ end
         @test PETSc.set_uniform_coordinates!(dm, (0.0,), (2.0,)) === dm
         PETSc.destroy!(dm)
     end
+end
+
+# DMDA and DMStag check `points_per_proc` the same way
+@testset "points_per_proc of the wrong element type" begin
+    petsclib = PETSc.petsclibs[1]
+    PETSc.initialize(petsclib)
+    nb = (PETSc.DM_BOUNDARY_NONE,)
+    wrong = (Int32[4],)
+    @test_throws "points_per_proc[1] must be an Array{Int64}" PETSc.DMStag(
+        petsclib, MPI.COMM_SELF, nb, (4,), (1, 1); points_per_proc = wrong)
+    @test_throws "points_per_proc[1] must be an Array{Int64}" PETSc.DMDA(
+        petsclib, MPI.COMM_SELF, nb, (4,), 1; points_per_proc = wrong)
+end
+
+# Semi-coarsening for multigrid goes through the constructor options, as the manual says
+@testset "refinement factors from constructor options" begin
+    petsclib = PETSc.petsclibs[1]
+    PETSc.initialize(petsclib)
+    none2 = (PETSc.DM_BOUNDARY_NONE, PETSc.DM_BOUNDARY_NONE)
+    dm = PETSc.DMStag(petsclib, MPI.COMM_SELF, none2, (8, 8), (0, 1, 1); stag_refine_x = 1)
+    @test LibPETSc.DMStagGetRefinementFactor(petsclib, dm) == (1, 2, 2)
+    coarse = LibPETSc.DMCoarsen(petsclib, dm, MPI.COMM_SELF)
+    @test LibPETSc.DMStagGetGlobalSizes(petsclib, coarse)[1:2] == (8, 4)
+    da = PETSc.DMDA(petsclib, MPI.COMM_SELF, none2, (9, 9), 1; da_refine_y = 1)
+    @test LibPETSc.DMDAGetRefinementFactor(petsclib, da) == (2, 1, 2)
+    foreach(PETSc.destroy!, (da, coarse, dm))
 end

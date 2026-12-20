@@ -7,7 +7,10 @@
 # environment with PETSc.jl (dev'd) and MPI.jl, whose LocalPreferences.toml points
 # set_library! at that PETSc, and without loading CUDA.jl or AMDGPU.jl:
 #
-#   julia --project=ENV test/gpu/host_access.jl cuda    # or hip
+#   PETSC_OPTIONS="-use_gpu_aware_mpi 0" julia --project=ENV test/gpu/host_access.jl cuda    # or hip
+#
+# The option keeps PETSc's GPU-aware MPI check from resetting Julia's signal
+# handlers, which PETSc.jl puts back only when a GPU package is loaded.
 
 using Test
 using PETSc, MPI

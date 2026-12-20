@@ -1296,7 +1296,7 @@ end
 end 
 
 """
-	wIntv::PetscReal = PetscDTAltVInterior(petsclib::PetscLibType, N::PetscInt, k::PetscInt, w::Vector{PetscReal}, v::Vector{PetscReal}) 
+	wIntv::Vector{PetscReal} = PetscDTAltVInterior(petsclib::PetscLibType, N::PetscInt, k::PetscInt, w::Vector{PetscReal}, v::Vector{PetscReal}) 
 Compute the interior product of a k-form with a vector
 
 Input Parameters:
@@ -1320,22 +1320,21 @@ function PetscDTAltVInterior(petsclib::PetscLibType, N::Integer, k::Integer, w::
 end
 
 @for_petsc function PetscDTAltVInterior(petsclib::$UnionPetscLib, N::$PetscInt, k::$PetscInt, w::Vector{$PetscReal}, v::Vector{$PetscReal} )
-	wIntv_ = Ref{$PetscReal}()
+	wIntv = Vector{$PetscReal}(undef, binomial(N, k - 1))
 
     @chk ccall(
                (:PetscDTAltVInterior, $petsc_library),
                PetscErrorCode,
                ($PetscInt, $PetscInt, Ptr{$PetscReal}, Ptr{$PetscReal}, Ptr{$PetscReal}),
-               N, k, w, v, wIntv_,
+               N, k, w, v, wIntv,
               )
 
-	wIntv = wIntv_[]
 
 	return wIntv
 end 
 
 """
-	intvMat::PetscReal = PetscDTAltVInteriorMatrix(petsclib::PetscLibType, N::PetscInt, k::PetscInt, v::Vector{PetscReal}) 
+	intvMat::Vector{PetscReal} = PetscDTAltVInteriorMatrix(petsclib::PetscLibType, N::PetscInt, k::PetscInt, v::Vector{PetscReal}) 
 Compute the matrix of the linear transformation induced on a k-form by the interior product with a vector
 
 Input Parameters:
@@ -1358,16 +1357,15 @@ function PetscDTAltVInteriorMatrix(petsclib::PetscLibType, N::Integer, k::Intege
 end
 
 @for_petsc function PetscDTAltVInteriorMatrix(petsclib::$UnionPetscLib, N::$PetscInt, k::$PetscInt, v::Vector{$PetscReal} )
-	intvMat_ = Ref{$PetscReal}()
+	intvMat = Vector{$PetscReal}(undef, binomial(N, k - 1) * binomial(N, k))
 
     @chk ccall(
                (:PetscDTAltVInteriorMatrix, $petsc_library),
                PetscErrorCode,
                ($PetscInt, $PetscInt, Ptr{$PetscReal}, Ptr{$PetscReal}),
-               N, k, v, intvMat_,
+               N, k, v, intvMat,
               )
 
-	intvMat = intvMat_[]
 
 	return intvMat
 end 
@@ -1410,7 +1408,7 @@ end
 end 
 
 """
-	Lstarw::PetscReal = PetscDTAltVPullback(petsclib::PetscLibType, N::PetscInt, M::PetscInt, L::Vector{PetscReal}, k::PetscInt, w::Vector{PetscReal}) 
+	Lstarw::Vector{PetscReal} = PetscDTAltVPullback(petsclib::PetscLibType, N::PetscInt, M::PetscInt, L::Vector{PetscReal}, k::PetscInt, w::Vector{PetscReal}) 
 Compute the pullback of a k-form under a linear transformation of the coordinate space
 
 Input Parameters:
@@ -1436,22 +1434,21 @@ function PetscDTAltVPullback(petsclib::PetscLibType, N::Integer, M::Integer, L::
 end
 
 @for_petsc function PetscDTAltVPullback(petsclib::$UnionPetscLib, N::$PetscInt, M::$PetscInt, L::Vector{$PetscReal}, k::$PetscInt, w::Vector{$PetscReal} )
-	Lstarw_ = Ref{$PetscReal}()
+	Lstarw = Vector{$PetscReal}(undef, binomial(N, abs(k)))
 
     @chk ccall(
                (:PetscDTAltVPullback, $petsc_library),
                PetscErrorCode,
                ($PetscInt, $PetscInt, Ptr{$PetscReal}, $PetscInt, Ptr{$PetscReal}, Ptr{$PetscReal}),
-               N, M, L, k, w, Lstarw_,
+               N, M, L, k, w, Lstarw,
               )
 
-	Lstarw = Lstarw_[]
 
 	return Lstarw
 end 
 
 """
-	Lstar::PetscReal = PetscDTAltVPullbackMatrix(petsclib::PetscLibType, N::PetscInt, M::PetscInt, L::Vector{PetscReal}, k::PetscInt) 
+	Lstar::Vector{PetscReal} = PetscDTAltVPullbackMatrix(petsclib::PetscLibType, N::PetscInt, M::PetscInt, L::Vector{PetscReal}, k::PetscInt) 
 Compute the pullback matrix for k-forms under a linear transformation
 
 Input Parameters:
@@ -1476,22 +1473,21 @@ function PetscDTAltVPullbackMatrix(petsclib::PetscLibType, N::Integer, M::Intege
 end
 
 @for_petsc function PetscDTAltVPullbackMatrix(petsclib::$UnionPetscLib, N::$PetscInt, M::$PetscInt, L::Vector{$PetscReal}, k::$PetscInt )
-	Lstar_ = Ref{$PetscReal}()
+	Lstar = Vector{$PetscReal}(undef, binomial(N, abs(k)) * binomial(M, abs(k)))
 
     @chk ccall(
                (:PetscDTAltVPullbackMatrix, $petsc_library),
                PetscErrorCode,
                ($PetscInt, $PetscInt, Ptr{$PetscReal}, $PetscInt, Ptr{$PetscReal}),
-               N, M, L, k, Lstar_,
+               N, M, L, k, Lstar,
               )
 
-	Lstar = Lstar_[]
 
 	return Lstar
 end 
 
 """
-	starw::PetscReal = PetscDTAltVStar(petsclib::PetscLibType, N::PetscInt, k::PetscInt, pow::PetscInt, w::Vector{PetscReal}) 
+	starw::Vector{PetscReal} = PetscDTAltVStar(petsclib::PetscLibType, N::PetscInt, k::PetscInt, pow::PetscInt, w::Vector{PetscReal}) 
 Apply a power of the Hodge star operator, which maps k-forms to (N-k) forms, to a k-form
 
 Input Parameters:
@@ -1515,22 +1511,21 @@ function PetscDTAltVStar(petsclib::PetscLibType, N::Integer, k::Integer, pow::In
 end
 
 @for_petsc function PetscDTAltVStar(petsclib::$UnionPetscLib, N::$PetscInt, k::$PetscInt, pow::$PetscInt, w::Vector{$PetscReal} )
-	starw_ = Ref{$PetscReal}()
+	starw = Vector{$PetscReal}(undef, binomial(N, k))
 
     @chk ccall(
                (:PetscDTAltVStar, $petsc_library),
                PetscErrorCode,
                ($PetscInt, $PetscInt, $PetscInt, Ptr{$PetscReal}, Ptr{$PetscReal}),
-               N, k, pow, w, starw_,
+               N, k, pow, w, starw,
               )
 
-	starw = starw_[]
 
 	return starw
 end 
 
 """
-	awedgeb::PetscReal = PetscDTAltVWedge(petsclib::PetscLibType, N::PetscInt, j::PetscInt, k::PetscInt, a::Vector{PetscReal}, b::Vector{PetscReal}) 
+	awedgeb::Vector{PetscReal} = PetscDTAltVWedge(petsclib::PetscLibType, N::PetscInt, j::PetscInt, k::PetscInt, a::Vector{PetscReal}, b::Vector{PetscReal}) 
 Compute the wedge product of a j-form and a k-form, giving a (j+k) form
 
 Input Parameters:
@@ -1556,22 +1551,21 @@ function PetscDTAltVWedge(petsclib::PetscLibType, N::Integer, j::Integer, k::Int
 end
 
 @for_petsc function PetscDTAltVWedge(petsclib::$UnionPetscLib, N::$PetscInt, j::$PetscInt, k::$PetscInt, a::Vector{$PetscReal}, b::Vector{$PetscReal} )
-	awedgeb_ = Ref{$PetscReal}()
+	awedgeb = Vector{$PetscReal}(undef, binomial(N, j + k))
 
     @chk ccall(
                (:PetscDTAltVWedge, $petsc_library),
                PetscErrorCode,
                ($PetscInt, $PetscInt, $PetscInt, Ptr{$PetscReal}, Ptr{$PetscReal}, Ptr{$PetscReal}),
-               N, j, k, a, b, awedgeb_,
+               N, j, k, a, b, awedgeb,
               )
 
-	awedgeb = awedgeb_[]
 
 	return awedgeb
 end 
 
 """
-	awedgeMat::PetscReal = PetscDTAltVWedgeMatrix(petsclib::PetscLibType, N::PetscInt, j::PetscInt, k::PetscInt, a::Vector{PetscReal}) 
+	awedgeMat::Vector{PetscReal} = PetscDTAltVWedgeMatrix(petsclib::PetscLibType, N::PetscInt, j::PetscInt, k::PetscInt, a::Vector{PetscReal}) 
 Compute the matrix defined by the wedge product with a given j-form that maps k-forms to (j+k)-forms
 
 Input Parameters:
@@ -1595,16 +1589,15 @@ function PetscDTAltVWedgeMatrix(petsclib::PetscLibType, N::Integer, j::Integer, 
 end
 
 @for_petsc function PetscDTAltVWedgeMatrix(petsclib::$UnionPetscLib, N::$PetscInt, j::$PetscInt, k::$PetscInt, a::Vector{$PetscReal} )
-	awedgeMat_ = Ref{$PetscReal}()
+	awedgeMat = Vector{$PetscReal}(undef, binomial(N, j + k) * binomial(N, k))
 
     @chk ccall(
                (:PetscDTAltVWedgeMatrix, $petsc_library),
                PetscErrorCode,
                ($PetscInt, $PetscInt, $PetscInt, Ptr{$PetscReal}, Ptr{$PetscReal}),
-               N, j, k, a, awedgeMat_,
+               N, j, k, a, awedgeMat,
               )
 
-	awedgeMat = awedgeMat_[]
 
 	return awedgeMat
 end 

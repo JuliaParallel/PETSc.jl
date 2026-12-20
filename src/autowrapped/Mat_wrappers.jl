@@ -26361,7 +26361,7 @@ end
 end 
 
 """
-	diagU::PetscScalar = MatSuperluDistGetDiagU(petsclib::PetscLibType, F::AbstractPetscMat) 
+	diagU::Vector{PetscScalar} = MatSuperluDistGetDiagU(petsclib::PetscLibType, F::AbstractPetscMat) 
 Get the diagonal of the U factor of a `MATSOLVERSUPERLU_DIST` factored matrix.
 
 Collective
@@ -26385,16 +26385,15 @@ end
 
 @for_petsc function MatSuperluDistGetDiagU(petsclib::$UnionPetscLib, F::AbstractPetscMat )
 	F.ptr == C_NULL && throw_null_handle(F, "MatSuperluDistGetDiagU", "F")
-	diagU_ = Ref{$PetscScalar}()
+	diagU = Vector{$PetscScalar}(undef, MatGetSize(petsclib, F)[1])
 
     @chk ccall(
                (:MatSuperluDistGetDiagU, $petsc_library),
                PetscErrorCode,
                (CMat, Ptr{$PetscScalar}),
-               F, diagU_,
+               F, diagU,
               )
 
-	diagU = diagU_[]
 
 	return diagU
 end 

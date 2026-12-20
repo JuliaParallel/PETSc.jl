@@ -30,7 +30,7 @@ end
 """
     set_field!(dm::AbstractPetscDM, field::Integer, fe; label = nothing)
 
-Attach `fe`, a `PetscFE` (or another discretization object), as the `field`-th
+Attach `fe`, a `PetscFE`, as the `field`-th
 field of `dm` (0-based field index, matching PETSc). `label` restricts the field
 to the points of a `DMLabel`; the default puts it on the whole mesh.
 
@@ -61,10 +61,10 @@ also returns the number PETSc gives the boundary.  `label` is a `DMLabel` from
 [`label`](@ref).  `bcfunc_ptr` / `bcfunc_t_ptr` are `@cfunction(...)` results
 matching PETSc's boundary callback signature.
 
-`petsclib` is not an argument: the `dm` carries it as a type parameter (§8).
+`petsclib` is not an argument: the `dm` carries it as a type parameter.
 
 The `values` are label values PETSc issued and `field` is the number
-[`set_field!`](@ref) gave the field, so both keep PETSc's numbering (§12.1).
+[`set_field!`](@ref) gave the field, so both keep PETSc's numbering.
 
 # External Links
 $(doc_external("DM/DMAddBoundary"))
@@ -105,7 +105,7 @@ end
 Project a collection of pointwise functions into the global vector `X` and
 return `X`.
 
-The written vector comes first and `petsclib` is not an argument (§8).
+The written vector comes first and `petsclib` is not an argument.
 
 `funcs` holds one `@cfunction` pointer per field, matching PETSc's
 `PetscSimplePointFn` signature. `ctxs` is a matching vector of context pointers,
@@ -144,9 +144,9 @@ end
 Compute the L² error between the global vector `X` and the pointwise exact
 functions `funcs` (one per field, matching `PetscSimplePointFn` signature).
 `ctxs` is a matching vector of context pointers, or `nothing` to use `C_NULL`
-for every field.  Requires that [`set_exact_solution!`](@ref) has been called.
+for every field.
 
-`petsclib` is not an argument: the `dm` carries it as a type parameter (§8).
+`petsclib` is not an argument: the `dm` carries it as a type parameter.
 
 # External Links
 $(doc_external("DM/DMComputeL2Diff"))
@@ -186,14 +186,6 @@ function l2diff(
     return l2diff(dm, time, fptrs, cptrs, X)
 end
 
-# `dm_create_global_vec`/`dm_create_local_vec` here and `DMGlobalVec`/`DMLocalVec` in
-# dm.jl were the same two calls under two names. Both pairs collapse onto
-# `global_vec`/`local_vec`, defined once in src/dm.jl.
-
-# `global_to_local!(dm, gvec, lvec; mode)` lived here as a second shape of the
-# same call. §8 collapses both onto `global_to_local!(lvec, dm, gvec; mode)`,
-# defined once in src/dm.jl.
-
 """
     set_auxiliary_vec!(dm, aux_local)
 
@@ -203,8 +195,8 @@ The auxiliary field values are forwarded to all pointwise functions as the `a` a
 function set_auxiliary_vec!(dm::AbstractPetscDM{PetscLib}, aux_local) where {PetscLib}
     petsclib = getlib(PetscLib)
     LibPETSc.DMSetAuxiliaryVec(petsclib, dm,
-        Ptr{Cvoid}(C_NULL),
-        PetscLib.PetscInt(0), PetscLib.PetscInt(0),
+        LibPETSc.DMLabel(petsclib),
+        inttype(PetscLib)(0), inttype(PetscLib)(0),
         aux_local)
     return dm
 end
@@ -215,7 +207,7 @@ end
 Project a function of the fields in the input vector `U` into the FE space of `dm`,
 writing the result into `X`, and return `X`.
 
-The written vector comes first and `petsclib` is not an argument (§8).
+The written vector comes first and `petsclib` is not an argument.
 
 `funcs` is a vector of `Ptr{Cvoid}` function pointers
 (one per field in `dm`), each with the `PetscPointFn` / `@residual_fn` signature.
@@ -240,7 +232,7 @@ function project_field!(
     fptrs = Ptr{Cvoid}[Ptr{Cvoid}(f) for f in funcs]
     GC.@preserve fptrs capture_callback_errors() do
         LibPETSc.DMProjectField(
-            getlib(PetscLib), dm, PetscLib.PetscReal(time), U, pointer(fptrs), mode, X,
+            getlib(PetscLib), dm, realtype(PetscLib)(time), U, pointer(fptrs), mode, X,
         )
     end
     return X
@@ -261,7 +253,7 @@ PetscWeakFormSetIndexBdResidual(wf, label, val, field, 0, 0, f0, 0, NULL);
 the boundary integrand (`PetscBdPointFn` signature, with the outward normal `n[]`
 between `x[]` and `numConstants`).
 
-`petsclib` is not an argument: the `dm` carries it as a type parameter (§8).
+`petsclib` is not an argument: the `dm` carries it as a type parameter.
 
 # External Links
 $(doc_external("DM/DMAddBoundary"))

@@ -3724,7 +3724,7 @@ end
 end 
 
 """
-	x::PetscReal,y::PetscReal = PetscDrawSPAddPoint(petsclib::PetscLibType, sp::PetscDrawSP) 
+	PetscDrawSPAddPoint(petsclib::PetscLibType, sp::PetscDrawSP, x::Vector{PetscReal}, y::Vector{PetscReal}) 
 Adds another point to each of the scatter plot point curves.
 
 Not Collective
@@ -3741,29 +3741,25 @@ See also: `PetscDrawSPAddPoints()`, `PetscDrawSP`, `PetscDrawSPCreate()`, `Petsc
 # External Links
 $(_doc_external("Draw/PetscDrawSPAddPoint"))
 """
-function PetscDrawSPAddPoint(petsclib::PetscLibType, sp::PetscDrawSP)
-    throw(MethodError(PetscDrawSPAddPoint, (petsclib, sp)))
+function PetscDrawSPAddPoint(petsclib::PetscLibType, sp::PetscDrawSP, x::AbstractVector{<:Number}, y::AbstractVector{<:Number})
+    throw(MethodError(PetscDrawSPAddPoint, (petsclib, sp, x, y)))
 end
 
-@for_petsc function PetscDrawSPAddPoint(petsclib::$UnionPetscLib, sp::PetscDrawSP )
-	x_ = Ref{$PetscReal}()
-	y_ = Ref{$PetscReal}()
+@for_petsc function PetscDrawSPAddPoint(petsclib::$UnionPetscLib, sp::PetscDrawSP, x::Vector{$PetscReal}, y::Vector{$PetscReal} )
 
     @chk ccall(
                (:PetscDrawSPAddPoint, $petsc_library),
                PetscErrorCode,
                (PetscDrawSP, Ptr{$PetscReal}, Ptr{$PetscReal}),
-               sp, x_, y_,
+               sp, x, y,
               )
 
-	x = x_[]
-	y = y_[]
 
-	return x,y
+	return nothing
 end 
 
 """
-	x::PetscReal,y::PetscReal,z::PetscReal = PetscDrawSPAddPointColorized(petsclib::PetscLibType, sp::PetscDrawSP) 
+	PetscDrawSPAddPointColorized(petsclib::PetscLibType, sp::PetscDrawSP, x::Vector{PetscReal}, y::Vector{PetscReal}, z::Vector{PetscReal}) 
 Adds another point to each of the scatter plots as well as a numeric value to be used to colorize the scatter point.
 
 Not Collective
@@ -3781,27 +3777,21 @@ See also: `PetscDrawSPAddPoints()`, `PetscDrawSP`, `PetscDrawSPCreate()`, `Petsc
 # External Links
 $(_doc_external("Draw/PetscDrawSPAddPointColorized"))
 """
-function PetscDrawSPAddPointColorized(petsclib::PetscLibType, sp::PetscDrawSP)
-    throw(MethodError(PetscDrawSPAddPointColorized, (petsclib, sp)))
+function PetscDrawSPAddPointColorized(petsclib::PetscLibType, sp::PetscDrawSP, x::AbstractVector{<:Number}, y::AbstractVector{<:Number}, z::AbstractVector{<:Number})
+    throw(MethodError(PetscDrawSPAddPointColorized, (petsclib, sp, x, y, z)))
 end
 
-@for_petsc function PetscDrawSPAddPointColorized(petsclib::$UnionPetscLib, sp::PetscDrawSP )
-	x_ = Ref{$PetscReal}()
-	y_ = Ref{$PetscReal}()
-	z_ = Ref{$PetscReal}()
+@for_petsc function PetscDrawSPAddPointColorized(petsclib::$UnionPetscLib, sp::PetscDrawSP, x::Vector{$PetscReal}, y::Vector{$PetscReal}, z::Vector{$PetscReal} )
 
     @chk ccall(
                (:PetscDrawSPAddPointColorized, $petsc_library),
                PetscErrorCode,
                (PetscDrawSP, Ptr{$PetscReal}, Ptr{$PetscReal}, Ptr{$PetscReal}),
-               sp, x_, y_, z_,
+               sp, x, y, z,
               )
 
-	x = x_[]
-	y = y_[]
-	z = z_[]
 
-	return x,y,z
+	return nothing
 end 
 
 """
@@ -5166,7 +5156,7 @@ end
 end 
 
 """
-	x::PetscReal,y::PetscReal,v::PetscReal = PetscDrawTensorContourPatch(petsclib::PetscLibType, draw::PetscDraw, m::Cint, n::Cint, min::PetscReal, max::PetscReal) 
+	PetscDrawTensorContourPatch(petsclib::PetscLibType, draw::PetscDraw, m::Cint, n::Cint, x::Vector{PetscReal}, y::Vector{PetscReal}, min::PetscReal, max::PetscReal, v::Vector{PetscReal}) 
 draws a rectangular patch of a contour plot
 for a two-dimensional array.
 
@@ -5192,27 +5182,21 @@ See also: `PetscDraw`, `PetscDrawTensorContour()`
 # External Links
 $(_doc_external("Draw/PetscDrawTensorContourPatch"))
 """
-function PetscDrawTensorContourPatch(petsclib::PetscLibType, draw::PetscDraw, m::Cint, n::Cint, min::Real, max::Real)
-    throw(MethodError(PetscDrawTensorContourPatch, (petsclib, draw, m, n, min, max)))
+function PetscDrawTensorContourPatch(petsclib::PetscLibType, draw::PetscDraw, m::Cint, n::Cint, x::AbstractVector{<:Number}, y::AbstractVector{<:Number}, min::Real, max::Real, v::AbstractVector{<:Number})
+    throw(MethodError(PetscDrawTensorContourPatch, (petsclib, draw, m, n, x, y, min, max, v)))
 end
 
-@for_petsc function PetscDrawTensorContourPatch(petsclib::$UnionPetscLib, draw::PetscDraw, m::Cint, n::Cint, min::$PetscReal, max::$PetscReal )
-	x_ = Ref{$PetscReal}()
-	y_ = Ref{$PetscReal}()
-	v_ = Ref{$PetscReal}()
+@for_petsc function PetscDrawTensorContourPatch(petsclib::$UnionPetscLib, draw::PetscDraw, m::Cint, n::Cint, x::Vector{$PetscReal}, y::Vector{$PetscReal}, min::$PetscReal, max::$PetscReal, v::Vector{$PetscReal} )
 
     @chk ccall(
                (:PetscDrawTensorContourPatch, $petsc_library),
                PetscErrorCode,
                (PetscDraw, Cint, Cint, Ptr{$PetscReal}, Ptr{$PetscReal}, $PetscReal, $PetscReal, Ptr{$PetscReal}),
-               draw, m, n, x_, y_, min, max, v_,
+               draw, m, n, x, y, min, max, v,
               )
 
-	x = x_[]
-	y = y_[]
-	v = v_[]
 
-	return x,y,v
+	return nothing
 end 
 
 """

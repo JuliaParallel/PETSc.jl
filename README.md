@@ -5,6 +5,7 @@
 [![doc stable](https://img.shields.io/badge/docs-stable-blue.svg)](https://juliaparallel.github.io/PETSc.jl/stable/)
 [![doc dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://juliaparallel.github.io/PETSc.jl/dev/)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.18274809.svg)](https://doi.org/10.5281/zenodo.18274809)
+[![status](https://joss.theoj.org/papers/3cb8ae47296d4cb32ad2e77087b9d2f5/status.svg)](https://joss.theoj.org/papers/3cb8ae47296d4cb32ad2e77087b9d2f5)
 
 > Coming from 0.4 or 0.5? 0.5 and 0.6 are breaking releases; see [Upgrading](https://juliaparallel.github.io/PETSc.jl/stable/guide/upgrading/) and the [release notes](CHANGELOG.md).
 
